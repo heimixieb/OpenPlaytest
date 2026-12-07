@@ -1,0 +1,43 @@
+# syntax=docker/dockerfile:1
+FROM ubuntu:24.04
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    DISPLAY=:99 \
+    WINEPREFIX=/wineprefix \
+    NVIDIA_DRIVER_CAPABILITIES=graphics,utility,display
+
+RUN dpkg --add-architecture i386 \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends \
+        ca-certificates ffmpeg libvulkan1 libvulkan1:i386 mesa-vulkan-drivers \
+        mesa-vulkan-drivers:i386 python3 python3-venv scrot vulkan-tools \
+        wine wine32:i386 wine64 xauth xdotool xvfb \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --create-home playtest \
+    && install -d -o playtest -g playtest /work /wineprefix
+
+RUN <<'BUILD'
+cat > /usr/local/bin/headless-wine <<'SCRIPT'
+#!/bin/sh
+set -eu
+
+if [ -d /opt/dxvk/x64 ] && [ -d /opt/dxvk/x32 ]; then
+    wineboot -u
+    find /opt/dxvk/x64 -maxdepth 1 -name '*.dll' \
+        -exec cp {} "$WINEPREFIX/drive_c/windows/system32/" \;
+    find /opt/dxvk/x32 -maxdepth 1 -name '*.dll' \
+        -exec cp {} "$WINEPREFIX/drive_c/windows/syswow64/" \;
+    export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:+$WINEDLLOVERRIDES;}d3d8,d3d9,d3d10core,d3d11,dxgi=n,b"
+fi
+exec "$@"
+SCRIPT
+chmod 0755 /usr/local/bin/headless-wine
+BUILD
+
+USER playtest
+WORKDIR /work
+
+# Mount a prepared Wine prefix at /wineprefix, or mount a DXVK release at /opt/dxvk.
+# Override CMD with the game command or use the OpenPlaytest local runner on this display.
+ENTRYPOINT ["xvfb-run", "-a", "-n", "99", "-s", "-screen 0 1280x720x24", "headless-wine"]
+CMD ["wine", "--version"]

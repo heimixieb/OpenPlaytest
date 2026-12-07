@@ -1,0 +1,61 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "openplaytest"
+version = "0.1.0-alpha.1"
+description = "Playwright for Games: virtual-display & headless AI playtesting harness with semantic UI tree, dual-side blackbox, ring-buffer replay, MCP, and Lumine 2."
+readme = "README.md"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.10"
+authors = [{ name = "OpenPlaytest Contributors" }]
+keywords = [
+    "game-testing",
+    "ai-playtesting",
+    "mcp",
+    "lumine2",
+    "qa-automation",
+    "headless-gaming",
+    "semantic-ui-tree",
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: Apache Software License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Games/Entertainment",
+    "Topic :: Software Development :: Testing",
+]
+dependencies = []
+
+[project.optional-dependencies]
+vision = ["pillow>=10.0", "mss>=9.0"]
+mcp = ["mcp>=1.0"]
+lumine2 = ["httpx>=0.27"]
+video = ["imageio>=2.34", "imageio-ffmpeg>=0.5"]
+dev = ["ruff>=0.8", "pytest>=8.0"]
+all = ["openplaytest[vision,mcp,lumine2,video]"]
+
+[project.scripts]
+openplaytest = "openplaytest.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+target-version = "py310"
+line-length = 100
+src = ["src", "tests", "examples"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+ignore = ["E501"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src", "."]
+testpaths = ["tests"]

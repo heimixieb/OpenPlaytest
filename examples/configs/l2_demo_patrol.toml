@@ -1,0 +1,36 @@
+project_name = "TownSquare Demo"
+
+[runner]
+backend = "local"
+client_cmd = ["python", "-m", "examples.demo_game.buggy_demo"]
+client_log_path = "runs/demo-client.log"
+server_log_path = "runs/demo-server.log"
+
+[adapter]
+level = "L2"
+port = 19731
+
+[blackbox]
+capture_hz = 5.0
+client_error_patterns = ['\bAttributeError\b']
+relogin_deadlock_check = false
+
+[sentinels]
+stuck_seconds = 1.0
+
+[brain]
+kind = "scripted"
+script_steps = [
+    { op = "wait", seconds = 0.2 },
+    { op = "invoke", action = "open_buggy_panel" },
+    { op = "invoke", action = "send_unknown_rpc" },
+    { op = "wait", seconds = 0.2 },
+    { op = "invoke", action = "reset_scene" },
+    { op = "invoke", action = "walk_into_wall" },
+    { op = "move_keys", keys = ["w"], seconds = 1.4 },
+    { op = "invoke", action = "leak_memory" },
+    { op = "wait", seconds = 0.2 },
+]
+
+[report]
+output_dir = "runs/l2-demo"

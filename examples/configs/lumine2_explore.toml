@@ -1,0 +1,23 @@
+project_name = "Lumine 2 Exploration"
+
+[runner]
+backend = "linux_xvfb_wine"
+display = ":99"
+resolution = "1280x720"
+use_dxvk = true
+# Set client_cmd to the game launch command for your Wine environment.
+
+[adapter]
+level = "L0"
+
+[brain]
+kind = "lumine2"
+lumine2_base_url = "http://127.0.0.1:8000"
+lumine2_model = "Lumine2"
+lumine2_goal = "Explore the starting area, inspect menus, and progress through the tutorial."
+lumine2_hz = 5.0
+lumine2_max_steps = 150
+lumine2_dry_run = true
+
+[report]
+output_dir = "runs/lumine2"

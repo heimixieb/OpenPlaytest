@@ -1,0 +1,149 @@
+"""Zero-dependency TOML/JSON configuration loader for OpenPlaytest."""
+
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from openplaytest.types import AdapterLevel
+
+try:
+    import tomllib  # Python 3.11+
+except ModuleNotFoundError:  # pragma: no cover - Python 3.10 fallback
+    tomllib = None  # type: ignore[assignment]
+
+
+@dataclass(slots=True)
+class RunnerConfig:
+    backend: str = "local"  # "local" | "windows_vdd" | "linux_xvfb_wine"
+    client_cmd: list[str] = field(default_factory=list)
+    server_cmd: list[str] = field(default_factory=list)
+    cwd: str = "."
+    env: dict[str, str] = field(default_factory=dict)
+    display: str = ":99"
+    resolution: str = "1280x720"
+    wine_prefix: str = ""
+    use_dxvk: bool = True
+    ready_timeout_sec: float = 60.0
+    client_log_path: str = ""
+    server_log_path: str = ""
+
+
+@dataclass(slots=True)
+class BlackboxConfig:
+    ring_buffer_sec: float = 30.0
+    capture_hz: float = 2.0
+    client_error_patterns: list[str] = field(
+        default_factory=lambda: [
+            r"Traceback \(most recent call last\)",
+            r"\b(Exception|Error|FATAL|PANIC|NullReferenceException)\b",
+        ]
+    )
+    server_error_patterns: list[str] = field(
+        default_factory=lambda: [
+            r"\b(ERROR|FATAL|PANIC|rpc ignored|deadlock|save failed)\b",
+        ]
+    )
+    correlation_window_sec: float = 5.0
+    relogin_deadlock_check: bool = True
+
+
+@dataclass(slots=True)
+class SentinelConfig:
+    enable_stuck: bool = True
+    stuck_seconds: float = 5.0
+    enable_visual_glitch: bool = True
+    uniform_frame_threshold: float = 0.96
+    enable_perf: bool = True
+    min_fps: float = 15.0
+    max_memory_growth_mb: float = 512.0
+
+
+@dataclass(slots=True)
+class AdapterConfig:
+    level: AdapterLevel = AdapterLevel.L0
+    host: str = "127.0.0.1"
+    port: int = 19731
+    token: str = ""
+    timeout_sec: float = 10.0
+
+
+@dataclass(slots=True)
+class BrainConfig:
+    kind: str = "scripted"  # "scripted" | "mcp" | "lumine2"
+    script_steps: list[dict[str, Any]] = field(default_factory=list)
+    lumine2_base_url: str = "http://127.0.0.1:8000"
+    lumine2_model: str = "Lumine2"
+    lumine2_goal: str = "Explore the game naturally, interact with menus and gameplay, and progress."
+    lumine2_hz: float = 5.0
+    lumine2_max_steps: int = 150
+    lumine2_dry_run: bool = False
+
+
+@dataclass(slots=True)
+class ReportConfig:
+    output_dir: str = "runs"
+    generate_html: bool = True
+    generate_markdown: bool = True
+    generate_json: bool = True
+
+
+@dataclass(slots=True)
+class PlaytestConfig:
+    project_name: str = "UntitledGame"
+    runner: RunnerConfig = field(default_factory=RunnerConfig)
+    blackbox: BlackboxConfig = field(default_factory=BlackboxConfig)
+    sentinels: SentinelConfig = field(default_factory=SentinelConfig)
+    adapter: AdapterConfig = field(default_factory=AdapterConfig)
+    brain: BrainConfig = field(default_factory=BrainConfig)
+    report: ReportConfig = field(default_factory=ReportConfig)
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any]) -> PlaytestConfig:
+        runner_raw = dict(raw.get("runner", {}))
+        blackbox_raw = dict(raw.get("blackbox", {}))
+        sentinels_raw = dict(raw.get("sentinels", {}))
+        adapter_raw = dict(raw.get("adapter", {}))
+        brain_raw = dict(raw.get("brain", {}))
+        report_raw = dict(raw.get("report", {}))
+
+        if "level" in adapter_raw and isinstance(adapter_raw["level"], str):
+            adapter_raw["level"] = AdapterLevel(adapter_raw["level"].upper())
+
+        return cls(
+            project_name=str(raw.get("project_name", "UntitledGame")),
+            runner=RunnerConfig(**runner_raw),
+            blackbox=BlackboxConfig(**blackbox_raw),
+            sentinels=SentinelConfig(**sentinels_raw),
+            adapter=AdapterConfig(**adapter_raw),
+            brain=BrainConfig(**brain_raw),
+            report=ReportConfig(**report_raw),
+        )
+
+
+def load_config(path: str | Path) -> PlaytestConfig:
+    """Load a `.toml` or `.json` playtest configuration with env overrides."""
+    cfg_path = Path(path)
+    text = cfg_path.read_text(encoding="utf-8")
+    if cfg_path.suffix.lower() == ".json":
+        raw = json.loads(text)
+    elif cfg_path.suffix.lower() == ".toml":
+        if tomllib is None:
+            raise RuntimeError("Reading .toml requires Python 3.11+ (or use .json on Python 3.10).")
+        raw = tomllib.loads(text)
+    else:
+        raise ValueError(f"Unsupported config format: {cfg_path.suffix} (expected .toml or .json)")
+
+    cfg = PlaytestConfig.from_dict(raw)
+
+    # Allow CI/cloud env overrides without editing files
+    if env_url := os.environ.get("OPENPLAYTEST_LUMINE2_URL"):
+        cfg.brain.lumine2_base_url = env_url
+    if env_out := os.environ.get("OPENPLAYTEST_OUTPUT_DIR"):
+        cfg.report.output_dir = env_out
+    if env_token := os.environ.get("OPENPLAYTEST_ADAPTER_TOKEN"):
+        cfg.adapter.token = env_token
+    return cfg

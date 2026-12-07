@@ -1,0 +1,224 @@
+"""Detect stuck play, visual glitches, and performance regressions."""
+
+from __future__ import annotations
+
+from collections import Counter
+from math import dist
+from typing import Any
+
+from openplaytest.config import SentinelConfig
+from openplaytest.core.blackbox import normalize_fingerprint
+from openplaytest.types import (
+    Finding,
+    FindingCategory,
+    FrameSample,
+    GameStateSnapshot,
+    Severity,
+    UIElement,
+)
+
+
+def _uniform_frame_kind(frame: FrameSample) -> str | None:
+    red, green, blue = frame.mean_rgb
+    mean = (red + green + blue) / 3
+    if mean < 12:
+        return "Solid black frame"
+    if mean > 245:
+        return "Solid white frame"
+    if abs(red - green) < 10 and abs(green - blue) < 10 and 60 <= red <= 210:
+        return "Blank gray panel"
+    if red > 200 and green < 40 and blue > 200:
+        return "Missing-texture magenta frame"
+    return None
+
+
+def _glyph_node(nodes: list[UIElement]) -> UIElement | None:
+    for node in nodes:
+        if any(glyph in node.text or glyph in node.name for glyph in ("□", "\ufffd")):
+            return node
+        if match := _glyph_node(node.children):
+            return match
+    return None
+
+
+class SentinelEngine:
+    def __init__(self, cfg: SentinelConfig) -> None:
+        self.cfg = cfg
+        self._first_ts: float | None = None
+        self._fps_series: list[dict[str, float]] = []
+        self._memory_series: list[dict[str, float]] = []
+        self._frame_count = 0
+        self._fps_count = 0
+        self._fps_total = 0.0
+        self._fps_min: float | None = None
+        self._fps_max: float | None = None
+        self._memory_baseline: float | None = None
+        self._memory_peak: float | None = None
+        self._frame_anchor: tuple[str, float] | None = None
+        self._position_anchor: tuple[tuple[float, float, float], float] | None = None
+        self._stuck_reported = False
+        self._triggered: Counter[str] = Counter()
+
+    def observe(
+        self,
+        frame: FrameSample | None = None,
+        state: GameStateSnapshot | None = None,
+        active_input: bool = False,
+    ) -> list[Finding]:
+        findings: list[Finding] = []
+        if frame is not None:
+            self._frame_count += 1
+
+        if self.cfg.enable_stuck:
+            self._observe_stuck(frame, state, active_input, findings)
+        if self.cfg.enable_visual_glitch:
+            self._observe_visual(frame, state, findings)
+        if state is not None:
+            self._observe_perf(state, findings)
+        return findings
+
+    def _observe_stuck(
+        self,
+        frame: FrameSample | None,
+        state: GameStateSnapshot | None,
+        active_input: bool,
+        findings: list[Finding],
+    ) -> None:
+        if not active_input:
+            self._frame_anchor = None
+            self._position_anchor = None
+            self._stuck_reported = False
+            return
+
+        durations: list[tuple[float, float, str]] = []
+        if frame is not None:
+            if self._frame_anchor is None or self._frame_anchor[0] != frame.phash:
+                self._frame_anchor = (frame.phash, frame.ts)
+            durations.append((frame.ts - self._frame_anchor[1], frame.ts, "Frame hash"))
+        if state is not None:
+            if state.position is None:
+                self._position_anchor = None
+            else:
+                if (
+                    self._position_anchor is None
+                    or dist(state.position, self._position_anchor[0]) >= 0.05
+                ):
+                    self._position_anchor = (state.position, state.ts)
+                durations.append((state.ts - self._position_anchor[1], state.ts, "Position"))
+        if not durations:
+            return
+
+        duration, ts, signal = max(durations)
+        if duration < self.cfg.stuck_seconds:
+            self._stuck_reported = False
+        elif not self._stuck_reported:
+            self._stuck_reported = True
+            self._emit(
+                findings, Severity.P2, FindingCategory.STUCK, "Stuck during active input",
+                f"{signal} remained unchanged for {duration:.2f} s during active input", ts,
+            )
+
+    def _observe_visual(
+        self,
+        frame: FrameSample | None,
+        state: GameStateSnapshot | None,
+        findings: list[Finding],
+    ) -> None:
+        if frame is not None and frame.dominant_ratio >= self.cfg.uniform_frame_threshold:
+            if kind := _uniform_frame_kind(frame):
+                self._emit(
+                    findings, Severity.P1, FindingCategory.VISUAL_GLITCH, kind,
+                    f"{kind} with dominant color ratio {frame.dominant_ratio:.1%}", frame.ts,
+                )
+        if state is not None and (node := _glyph_node(state.ui_tree)) is not None:
+            self._emit(
+                findings, Severity.P2, FindingCategory.VISUAL_GLITCH, "Missing UI glyph",
+                f"Replacement glyph in UI element {node.id!r}: {node.name!r} {node.text!r}",
+                state.ts,
+            )
+
+    def _observe_perf(self, state: GameStateSnapshot, findings: list[Finding]) -> None:
+        if self._first_ts is None:
+            self._first_ts = state.ts
+        relative_ts = round(state.ts - self._first_ts, 3)
+        if (fps := state.fps) is not None:
+            self._fps_series.append({"t": relative_ts, "fps": round(fps, 2)})
+            del self._fps_series[:-200]
+            self._fps_count += 1
+            self._fps_total += fps
+            self._fps_min = fps if self._fps_min is None else min(self._fps_min, fps)
+            self._fps_max = fps if self._fps_max is None else max(self._fps_max, fps)
+            if self.cfg.enable_perf and fps < self.cfg.min_fps:
+                self._emit(
+                    findings, Severity.P2, FindingCategory.PERF_REGRESSION, "Low FPS",
+                    f"FPS {fps:.2f} is below the {self.cfg.min_fps:.2f} minimum", state.ts,
+                )
+
+        if (memory := state.memory_mb) is None:
+            return
+        self._memory_series.append({"t": relative_ts, "mb": round(memory, 2)})
+        del self._memory_series[:-200]
+        if self._memory_baseline is None:
+            self._memory_baseline = memory
+        previous_peak = self._memory_peak
+        if previous_peak is not None and memory <= previous_peak:
+            return
+        self._memory_peak = memory
+        threshold = self.cfg.max_memory_growth_mb
+        growth = memory - self._memory_baseline
+        if self.cfg.enable_perf and growth >= threshold:
+            previous_growth = (
+                previous_peak - self._memory_baseline if previous_peak is not None else None
+            )
+            severity = Severity.P1 if growth >= 2 * threshold else Severity.P2
+            if previous_growth is None or previous_growth < threshold or (
+                severity == Severity.P1 and previous_growth < 2 * threshold
+            ):
+                self._emit(
+                    findings, severity, FindingCategory.PERF_REGRESSION, "Memory growth",
+                    f"Peak memory grew by {growth:.2f} MB above baseline", state.ts,
+                )
+
+    def _emit(
+        self,
+        findings: list[Finding],
+        severity: Severity,
+        category: FindingCategory,
+        title: str,
+        message: str,
+        ts: float,
+    ) -> None:
+        self._triggered[category.value] += 1
+        findings.append(
+            Finding(
+                fingerprint=normalize_fingerprint("sentinel", category, message),
+                severity=severity,
+                category=category,
+                title=title,
+                source="sentinel",
+                first_seen_ts=ts,
+                last_seen_ts=ts,
+                sample_message=message,
+            )
+        )
+
+    def telemetry_summary(self) -> dict[str, Any]:
+        return {
+            "fps_min": self._fps_min,
+            "fps_avg": self._fps_total / self._fps_count if self._fps_count else None,
+            "fps_max": self._fps_max,
+            "memory_baseline_mb": self._memory_baseline,
+            "memory_peak_mb": self._memory_peak,
+            "frame_count": self._frame_count,
+            "fps_series": [sample.copy() for sample in self._fps_series],
+            "memory_series": [sample.copy() for sample in self._memory_series],
+            "min_fps_threshold": self.cfg.min_fps,
+            "memory_growth_threshold_mb": self.cfg.max_memory_growth_mb,
+            "sentinel_counts": {
+                category.value: self._triggered[category.value]
+                for category in (
+                    FindingCategory.STUCK, FindingCategory.VISUAL_GLITCH,
+                    FindingCategory.PERF_REGRESSION,
+                )
+            },
+        }

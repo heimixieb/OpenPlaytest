@@ -1,0 +1,15 @@
+project_name = "L0 Quickstart"
+
+[runner]
+backend = "local"
+# Set client_cmd and client_log_path for the game under test.
+
+[adapter]
+level = "L0"
+
+[brain]
+kind = "scripted"
+script_steps = [{ kind = "wait", seconds = 2.0 }]
+
+[report]
+output_dir = "runs/l0"
