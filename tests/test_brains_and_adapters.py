@@ -280,6 +280,7 @@ class Lumine2Tests(unittest.TestCase):
 
 
 class ConfigTests(unittest.TestCase):
+    @unittest.skipIf(sys.version_info < (3, 11), "Reading .toml requires Python 3.11+ tomllib")
     def test_load_all_example_toml_configs(self) -> None:
         config_dir = Path(__file__).resolve().parents[1] / "examples" / "configs"
         paths = sorted(config_dir.glob("*.toml"))

@@ -218,8 +218,9 @@ jobs:
           godot_dir="$HOME/.cache/openplaytest/godot"
           archive=Godot_v4.3-stable_linux.x86_64.zip
           mkdir -p "$godot_dir"
-          curl --fail --location --retry 3 "https://github.com/godotengine/godot/releases/download/4.3-stable/$archive.sha512" --output "$RUNNER_TEMP/$archive.sha512"
-          (cd "$RUNNER_TEMP" && sha512sum -c "$archive.sha512")
+          curl --fail --location --retry 3 "https://github.com/godotengine/godot/releases/download/4.3-stable/SHA512-SUMS.txt" --output "$RUNNER_TEMP/SHA512-SUMS.txt"
+          grep -E "[[:space:]]+$archive\$" "$RUNNER_TEMP/SHA512-SUMS.txt" > "$RUNNER_TEMP/$archive.sha512"
+          test -s "$RUNNER_TEMP/$archive.sha512"
           curl --fail --location --retry 3 \
             "https://github.com/godotengine/godot/releases/download/4.3-stable/$archive" \
             --output "$RUNNER_TEMP/$archive"
@@ -245,7 +246,9 @@ jobs:
         env:
           OPENPLAYTEST_ADAPTER_ENABLED: '1'
           OPENPLAYTEST_OUTPUT_DIR: runs/godot4
-        run: openplaytest run examples/configs/godot4_sample.toml
+        run: |
+          export OPENPLAYTEST_ADAPTER_TOKEN="$(python -c 'import secrets; print(secrets.token_hex(24))')"
+          openplaytest run examples/configs/godot4_sample.toml
       - name: Upload Godot reports
         if: ${{ !cancelled() && steps.godot-playtest.outcome != 'skipped' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

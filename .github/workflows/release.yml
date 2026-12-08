@@ -12,6 +12,8 @@ jobs:
   build-and-verify:
     timeout-minutes: 30
     runs-on: ubuntu-latest
+    outputs:
+      is_prerelease: ${{ steps.validate_version.outputs.is_prerelease }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -48,6 +50,7 @@ jobs:
                       raise SystemExit(f"Guardrail for {path}: expected exit {expected}, got {actual}")
           PY
       - name: Validate tag and distribution version
+        id: validate_version
         env:
           TAG_NAME: ${{ github.ref_name }}
         run: |
@@ -62,7 +65,12 @@ jobs:
               normalized = tag.removeprefix("v")
               if normalized != version or Version(normalized) != Version(version):
                   raise SystemExit(f"Tag {tag!r} does not match project version {version!r}")
-          print(f"validated version={Version(version)} prerelease={Version(version).is_prerelease or Version(version).is_devrelease}")
+          parsed = Version(version)
+          is_pre = parsed.is_prerelease or parsed.is_devrelease
+          if out := os.environ.get("GITHUB_OUTPUT"):
+              with Path(out).open("a", encoding="utf-8") as fh:
+                  fh.write(f"is_prerelease={'true' if is_pre else 'false'}\n")
+          print(f"validated version={parsed} prerelease={is_pre}")
           PY
       - name: Build and validate distributions
         run: |
@@ -122,14 +130,9 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           prerelease=()
-          prerelease=$(python - <<'PY'
-          import os, tomllib
-          from pathlib import Path
-          from packaging.version import Version
-          version = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
-          print("--prerelease" if (Version(version).is_prerelease or Version(version).is_devrelease) else "")
-          PY
-          )
+          if [[ "${{ needs.build-and-verify.outputs.is_prerelease }}" == "true" ]]; then
+            prerelease=(--prerelease)
+          fi
 
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release edit "$GITHUB_REF_NAME" --title "OpenPlaytest $GITHUB_REF_NAME" "${prerelease[@]}"
