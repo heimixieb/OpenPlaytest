@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import re
 import secrets
@@ -13,7 +14,7 @@ from contextlib import ExitStack
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from time import monotonic, time
+from time import monotonic, sleep, time
 from typing import TYPE_CHECKING, Any
 
 from openplaytest.config import PlaytestConfig
@@ -28,6 +29,15 @@ _PLACEHOLDER = re.compile(
     r"\{(client_id|port|token|client_log|server_log|output_dir|role|shared_room_file)\}"
 )
 _SEVERITY_RANK = {severity: rank for rank, severity in enumerate(Severity)}
+
+
+def _integer_parameter(value: Any, name: str) -> int:
+    """Accept integral numeric config values without truncating fractional values."""
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{name} must be an integer")
+    return value
 
 
 @dataclass(slots=True)
@@ -50,6 +60,9 @@ class MultiClientConfig:
     shared_server: bool = True
     stop_on_p0: bool = False
     roles: list[dict[str, Any] | RoleSpec] = field(default_factory=list)
+    best_effort_barrier: bool = False
+    port_bind_retries: int = 3
+    startup_settle_sec: float = 0.1
 
 
 @dataclass(slots=True)
@@ -68,6 +81,8 @@ class ClientSlotResult:
     patrol_result: PatrolResult | None = None
     role: str = "default"
     brain_name: str = ""
+    barrier_failed: bool = False
+    barrier_error: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(replace(self, patrol_result=None))
@@ -90,6 +105,8 @@ class StressResult:
     aggregated_findings: list[Finding]
     report_paths: dict[str, str]
     sync_events: list[dict[str, Any]] = field(default_factory=list)
+    barrier_failed: bool = False
+    barrier_errors: list[str] = field(default_factory=list)
 
     @property
     def elapsed_sec(self) -> float:
@@ -120,6 +137,8 @@ class StressResult:
             "p1_count": self.p1_count,
             "report_paths": dict(self.report_paths),
             "sync_events": list(self.sync_events),
+            "barrier_failed": self.barrier_failed,
+            "barrier_errors": list(self.barrier_errors),
         }
 
 
@@ -140,12 +159,18 @@ class _BarrierBrain:
         inner_brain: BrainDriver,
         barrier: threading.Barrier | None,
         metadata: dict[str, Any],
+        best_effort_barrier: bool = False,
     ) -> None:
         self.inner_brain = inner_brain
         self.barrier = barrier
         self.metadata = metadata
         self.name = inner_brain.name
         self.entered = False
+        self.best_effort_barrier = best_effort_barrier
+        self.barrier_failed = False
+        self.barrier_error = ""
+        self.cancel_event = metadata.get("cancel_event")
+        self.stop_event = self.cancel_event
 
     def run(self, context: PatrolContext) -> list[StepResult]:
         self.entered = True
@@ -153,7 +178,12 @@ class _BarrierBrain:
             try:
                 self.barrier.wait()
             except threading.BrokenBarrierError:
-                pass
+                self.barrier_failed = True
+                self.barrier_error = "Start barrier timed out or was broken"
+                if not self.best_effort_barrier:
+                    raise RuntimeError(self.barrier_error) from None
+        if self.cancel_event is not None and self.cancel_event.is_set():
+            return []
         try:
             for key, value in self.metadata.items():
                 setattr(context, key, value)
@@ -166,16 +196,85 @@ def _expand(template: str, values: dict[str, str]) -> str:
     return _PLACEHOLDER.sub(lambda match: values.get(match[1], match[0]), template)
 
 
-def _allocate_ports(clients: int, base_port: int) -> list[int]:
+def _allocate_ports(
+    clients: int, base_port: int, claimed_ports: set[int] | None = None
+) -> list[int]:
+    clients = _integer_parameter(clients, "clients")
+    base_port = _integer_parameter(base_port, "base_port")
     if base_port:
         return list(range(base_port, base_port + clients))
     with ExitStack() as stack:
         ports = []
+        claimed = claimed_ports if claimed_ports is not None else set()
         for _ in range(clients):
-            listener = stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_STREAM))
-            listener.bind(("127.0.0.1", 0))
-            ports.append(listener.getsockname()[1])
+            for _attempt in range(128):
+                listener = stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_STREAM))
+                listener.bind(("127.0.0.1", 0))
+                port = listener.getsockname()[1]
+                if port not in claimed:
+                    claimed.add(port)
+                    ports.append(port)
+                    break
+            else:
+                raise RuntimeError("Could not allocate an unclaimed local port")
         return ports
+
+
+def _tail_log(path: str, limit: int = 8192) -> str:
+    try:
+        with Path(path).open("rb") as stream:
+            stream.seek(0, 2)
+            stream.seek(max(0, stream.tell() - limit))
+            return stream.read(limit).decode("utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def _runner_exit_detail(runner: LocalProcessRunner, startup: Any, log_path: str) -> str:
+    """Collect return codes from runner-managed process handles and its log tail."""
+    codes = []
+    pending = [(runner, 0)]
+    seen: set[int] = set()
+    while pending:
+        value, depth = pending.pop()
+        if id(value) in seen:
+            continue
+        seen.add(id(value))
+        poll = getattr(value, "poll", None)
+        if callable(poll):
+            code = poll()
+            if code is not None:
+                codes.append(code)
+        elif depth < 4:
+            if isinstance(value, dict):
+                children = value.values()
+            elif isinstance(value, (list, tuple)):
+                children = value
+            else:
+                children = list(getattr(value, "__dict__", {}).values())
+                slots = getattr(type(value), "__slots__", ())
+                if isinstance(slots, str):
+                    slots = (slots,)
+                children.extend(getattr(value, name, None) for name in slots)
+            pending.extend((child, depth + 1) for child in children)
+    if isinstance(startup, dict):
+        codes.extend(startup[key] for key in ("returncode", "return_code", "exit_code")
+                     if startup.get(key) is not None)
+    detail = f"return_codes={codes}"
+    tail = _tail_log(log_path)
+    return f"{detail}; log tail: {tail}" if tail else detail
+
+
+def _cancellation_kwargs(factory: Any, stop: threading.Event) -> dict[str, Any]:
+    parameters = inspect.signature(factory).parameters
+    return {name: stop for name in ("cancel_event", "stop_event") if name in parameters}
+
+
+def _port_conflict(detail: str) -> bool:
+    return any(marker in detail.lower() for marker in (
+        "address already in use", "eaddrinuse", "errno 98", "errno 48", "winerror 10048",
+        "only one usage of each socket address",
+    ))
 
 
 def _aggregate_findings(slots: list[ClientSlotResult]) -> list[Finding]:
@@ -262,8 +361,18 @@ class MultiClientOrchestrator:
     ) -> None:
         self.base_config = base_config
         self.multi_cfg = replace(multi_cfg) if multi_cfg is not None else MultiClientConfig()
+        for name in ("clients", "base_port", "port_bind_retries"):
+            setattr(self.multi_cfg, name, _integer_parameter(getattr(self.multi_cfg, name), name))
         if not 0 <= self.multi_cfg.base_port <= 65535:
             raise ValueError("base_port must be between 0 and 65535")
+        if (isinstance(self.multi_cfg.port_bind_retries, bool)
+                or not isinstance(self.multi_cfg.port_bind_retries, int)
+                or self.multi_cfg.port_bind_retries < 0):
+            raise ValueError("port_bind_retries must be a nonnegative integer")
+        if not 0 <= self.multi_cfg.startup_settle_sec <= 5:
+            raise ValueError("startup_settle_sec must be between 0 and 5")
+        self._port_lock = threading.Lock()
+        self._claimed_ports: set[int] = set()
         if not self.multi_cfg.roles:
             self._validate_client_count(self.multi_cfg.clients)
 
@@ -276,6 +385,8 @@ class MultiClientOrchestrator:
     def run(self) -> StressResult:
         cfg = self.multi_cfg
         role_specs = [role if isinstance(role, RoleSpec) else RoleSpec(**role) for role in cfg.roles]
+        role_specs = [replace(role, count=_integer_parameter(role.count, "role.count"))
+                      for role in role_specs]
         if not role_specs:
             role_specs = [RoleSpec(count=cfg.clients)]
         if any(role.count < 0 for role in role_specs):
@@ -286,7 +397,8 @@ class MultiClientOrchestrator:
         coordinator = SyncCoordinator()
         started_ts = time()
         run_id = datetime.fromtimestamp(started_ts, timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
-        ports = _allocate_ports(clients, cfg.base_port)
+        self._claimed_ports = set()
+        ports = _allocate_ports(clients, cfg.base_port, self._claimed_ports)
         output_dir = (Path(self.base_config.report.output_dir) / run_id).resolve()
         logs_dir = output_dir / "logs"
         logs_dir.mkdir(parents=True)
@@ -326,6 +438,7 @@ class MultiClientOrchestrator:
                     runner_cfg,
                     backend="local",
                     client_cmd=[],
+                    server_cmd=[_expand(arg, shared_values) for arg in runner_cfg.server_cmd],
                     server_log_path=server_log,
                     env={key: _expand(value, shared_values) for key, value in runner_cfg.env.items()},
                 )
@@ -335,8 +448,14 @@ class MultiClientOrchestrator:
             if shared_server is not None:
                 try:
                     startup = shared_server.start()
-                    if startup.get("ok") is False:
+                    if isinstance(startup, dict) and startup.get("ok") is False:
                         raise RuntimeError(startup.get("detail") or "Runner failed to start")
+                    sleep(cfg.startup_settle_sec)
+                    if not shared_server.is_alive():
+                        raise RuntimeError(
+                            "Shared server exited during startup: "
+                            + _runner_exit_detail(shared_server, startup, server_log)
+                        )
                 except Exception as exc:
                     for slot in slots:
                         slot.error = f"Shared server failed to start: {exc}"
@@ -376,6 +495,9 @@ class MultiClientOrchestrator:
             aggregated_findings=_aggregate_findings(slots),
             report_paths={},
             sync_events=coordinator.events(),
+            barrier_failed=any(slot.barrier_failed for slot in slots),
+            barrier_errors=[f"client-{slot.client_id}: {slot.barrier_error}"
+                            for slot in slots if slot.barrier_failed],
         )
         _write_reports(result, output_dir)
         return result
@@ -391,6 +513,60 @@ class MultiClientOrchestrator:
         coordinator: SyncCoordinator,
         stop: threading.Event,
     ) -> None:
+        started = monotonic()
+        cfg = self.multi_cfg
+        if not cfg.shared_server:
+            server_log = str(Path(slot.output_dir) / "server.log")
+        try:
+            for attempt in range(cfg.port_bind_retries + 1):
+                slot.error = ""
+                brain_entered = False
+                if not cfg.base_port:
+                    try:
+                        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+                            probe.bind(("127.0.0.1", slot.port))
+                    except OSError as exc:
+                        slot.error = str(exc)
+                if not slot.error:
+                    brain_entered = self._run_slot_attempt(
+                        slot, role, token, server_log, shared_room_file,
+                        barrier, coordinator, stop,
+                    )
+                detail = slot.error
+                if not slot.ok:
+                    detail += "\n" + _tail_log(server_log)
+                    detail += "\n" + _tail_log(
+                        str(Path(server_log).with_name(f"client-{slot.client_id}.log"))
+                    )
+                if not _port_conflict(detail):
+                    break
+                slot.ok = False
+                slot.error = detail.strip()
+                if (cfg.base_port or attempt == cfg.port_bind_retries
+                        or slot.barrier_failed or stop.is_set() or brain_entered):
+                    break
+                with self._port_lock:
+                    slot.port = _allocate_ports(1, 0, self._claimed_ports)[0]
+                slot.patrol_result = None
+        except Exception as exc:
+            slot.ok = False
+            slot.error = str(exc) or type(exc).__name__
+        finally:
+            slot.elapsed_sec = monotonic() - started
+            if barrier is not None and not slot.ok:
+                barrier.abort()
+
+    def _run_slot_attempt(
+        self,
+        slot: ClientSlotResult,
+        role: RoleSpec,
+        token: str,
+        server_log: str,
+        shared_room_file: str,
+        barrier: threading.Barrier | None,
+        coordinator: SyncCoordinator,
+        stop: threading.Event,
+    ) -> bool:
         cfg = self.multi_cfg
         base = self.base_config
         started = monotonic()
@@ -398,7 +574,7 @@ class MultiClientOrchestrator:
         try:
             if stop.wait(slot.client_id * cfg.stagger_sec):
                 slot.error = "Skipped after another client reported a P0 finding"
-                return
+                return False
 
             client_log = str(Path(server_log).with_name(f"client-{slot.client_id}.log"))
             values = {
@@ -428,7 +604,9 @@ class MultiClientOrchestrator:
                 runner=replace(
                     base.runner,
                     client_cmd=[_expand(arg, values) for arg in client_cmd],
-                    server_cmd=[] if cfg.shared_server else list(base.runner.server_cmd),
+                    server_cmd=[] if cfg.shared_server else [
+                        _expand(arg, values) for arg in base.runner.server_cmd
+                    ],
                     env={key: _expand(value, values) for key, value in base.runner.env.items()},
                     client_log_path=client_log,
                     server_log_path=server_log,
@@ -444,19 +622,29 @@ class MultiClientOrchestrator:
             if config.brain.kind == "agent":
                 from openplaytest.brains.agent import AgentBrain
 
-                brain = AgentBrain()
+                brain = AgentBrain(**_cancellation_kwargs(AgentBrain, stop))
             elif config.brain.kind == "lumine2":
-                brain = Lumine2Brain()
+                brain = Lumine2Brain(**_cancellation_kwargs(Lumine2Brain, stop))
             else:
-                brain = ScriptedPatrolBrain()
+                brain = ScriptedPatrolBrain(**_cancellation_kwargs(ScriptedPatrolBrain, stop))
             slot.brain_name = brain.name
             metadata = {
                 "sync_coordinator": coordinator,
                 "role_name": slot.role,
                 "client_label": f"client-{slot.client_id}",
+                "cancel_event": stop,
+                "stop_event": stop,
             }
-            barrier_brain = _BarrierBrain(brain, barrier, metadata)
-            orchestrator = PatrolOrchestrator(config, brain=barrier_brain)
+            for key in ("cancel_event", "stop_event"):
+                try:
+                    setattr(brain, key, stop)
+                except AttributeError:
+                    pass
+            barrier_brain = _BarrierBrain(brain, barrier, metadata, cfg.best_effort_barrier)
+            orchestrator = PatrolOrchestrator(
+                config, brain=barrier_brain,
+                **_cancellation_kwargs(PatrolOrchestrator, stop),
+            )
             for key, value in metadata.items():
                 try:
                     setattr(orchestrator, key, value)
@@ -477,8 +665,13 @@ class MultiClientOrchestrator:
             slot.error = str(exc) or type(exc).__name__
         finally:
             slot.elapsed_sec = monotonic() - started
-            if barrier is not None and (barrier_brain is None or not barrier_brain.entered):
-                barrier.abort()
+            if barrier_brain is not None and barrier_brain.barrier_failed:
+                slot.barrier_failed = True
+                slot.barrier_error = barrier_brain.barrier_error
+                slot.error = "; ".join(filter(None, (slot.error, slot.barrier_error)))
+                if not cfg.best_effort_barrier:
+                    slot.ok = False
+        return barrier_brain is not None and barrier_brain.entered
 
 
 def build_demo_stress_config(

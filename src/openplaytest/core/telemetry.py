@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import sys
 from collections import defaultdict
 from collections.abc import Iterator
@@ -40,6 +41,7 @@ def _process_tree(pid: int, parents: dict[int, int]) -> Iterator[int]:
 def _linux_process_tree_rss_mb(pid: int) -> float | None:
     parents: dict[int, int] = {}
     rss_kib: dict[int, int] = {}
+    unreadable = 0
     for directory in Path("/proc").iterdir():
         if not directory.name.isdecimal():
             continue
@@ -47,6 +49,14 @@ def _linux_process_tree_rss_mb(pid: int) -> float | None:
         try:
             status = (directory / "status").read_text(encoding="utf-8", errors="replace")
         except (FileNotFoundError, ProcessLookupError):
+            if process == pid:
+                return None
+            continue
+        except OSError as exc:
+            if process == pid:
+                logging.getLogger(__name__).warning("Cannot read target PID %s RSS: %s", pid, exc)
+                return None
+            unreadable += 1
             continue
         for line in status.splitlines():
             if line.startswith("PPid:"):
@@ -55,6 +65,11 @@ def _linux_process_tree_rss_mb(pid: int) -> float | None:
                 rss_kib[process] = int(line.split()[1])
     if pid not in parents:
         return None
+    if unreadable:
+        logging.getLogger(__name__).warning(
+            "Partial RSS visibility for PID %s: %s unreadable /proc entries may hide descendants",
+            pid, unreadable,
+        )
     return sum(rss_kib.get(process, 0) for process in _process_tree(pid, parents)) / 1024
 
 

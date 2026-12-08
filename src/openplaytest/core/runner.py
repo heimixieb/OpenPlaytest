@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import ctypes
 import os
+import signal
 import socket
+import stat
+import struct
 import subprocess
 import sys
 import time
-from collections import deque
+from contextlib import nullcontext
+from ctypes import wintypes
 from pathlib import Path
 from typing import Any
 
@@ -28,8 +33,26 @@ def _read_log_tail(path: str, tail_lines: int) -> list[str]:
     if not path or tail_lines <= 0:
         return []
     try:
-        with Path(path).open(encoding="utf-8", errors="replace") as log:
-            return [line.rstrip("\r\n") for line in deque(log, maxlen=tail_lines)]
+        with Path(path).open("rb") as log:
+            start = max(0, log.seek(0, os.SEEK_END) - 128 * 1024)
+            if start:
+                log.seek(start - 1)
+                partial = log.read(1) != b"\n"
+            else:
+                log.seek(0)
+                partial = False
+            data = log.read(128 * 1024)
+            if partial:
+                _, separator, remainder = data.partition(b"\n")
+                if separator:
+                    data = remainder
+            lines = data.split(b"\n")
+            if lines[-1] == b"":
+                lines.pop()
+            return [
+                line.rstrip(b"\r").decode("utf-8", errors="replace")
+                for line in lines[-tail_lines:]
+            ]
     except OSError:
         return []
 
@@ -42,6 +65,77 @@ def to_wine_path(posix_path: str | Path) -> str:
     return "Z:" + path.replace("/", "\\")
 
 
+class _JobBasicLimits(ctypes.Structure):
+    _fields_ = [
+        ("per_process_time", ctypes.c_int64), ("per_job_time", ctypes.c_int64),
+        ("flags", wintypes.DWORD), ("min_working_set", ctypes.c_size_t),
+        ("max_working_set", ctypes.c_size_t), ("active_process_limit", wintypes.DWORD),
+        ("affinity", ctypes.c_size_t), ("priority", wintypes.DWORD),
+        ("scheduling_class", wintypes.DWORD),
+    ]
+
+
+class _JobExtendedLimits(ctypes.Structure):
+    _fields_ = [
+        ("basic", _JobBasicLimits), ("io_counters", ctypes.c_uint64 * 6),
+        ("process_memory_limit", ctypes.c_size_t), ("job_memory_limit", ctypes.c_size_t),
+        ("peak_process_memory", ctypes.c_size_t), ("peak_job_memory", ctypes.c_size_t),
+    ]
+
+
+def _windows_job_api() -> Any:
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    handle, dword = wintypes.HANDLE, wintypes.DWORD
+    signatures = (
+        (kernel.CreateJobObjectW, (ctypes.c_void_p, wintypes.LPCWSTR), handle),
+        (kernel.SetInformationJobObject, (handle, ctypes.c_int, ctypes.c_void_p, dword), wintypes.BOOL),
+        (kernel.AssignProcessToJobObject, (handle, handle), wintypes.BOOL),
+        (kernel.CloseHandle, (handle,), wintypes.BOOL),
+    )
+    for function, argtypes, restype in signatures:
+        function.argtypes = argtypes
+        function.restype = restype
+    return kernel
+
+
+def _launch_windows(cmd: list[str], options: dict[str, Any]) -> tuple[subprocess.Popen[bytes], Any]:
+    try:
+        kernel = _windows_job_api()
+        resume = ctypes.WinDLL("ntdll").NtResumeProcess
+        resume.argtypes = (wintypes.HANDLE,)
+        resume.restype = ctypes.c_long
+        job = kernel.CreateJobObjectW(None, None)
+    except (AttributeError, OSError):
+        return subprocess.Popen(cmd, **options), None
+    if not job:
+        return subprocess.Popen(cmd, **options), None
+
+    keep_job = False
+    try:
+        limits = _JobExtendedLimits()
+        limits.basic.flags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if not kernel.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits)):
+            return subprocess.Popen(cmd, **options), None
+        # Suspend the initial thread so no descendants can escape before assignment.
+        process = subprocess.Popen(cmd, creationflags=0x00000004, **options)
+        try:
+            assigned = kernel.AssignProcessToJobObject(job, int(process._handle))
+            if resume(int(process._handle)) != 0:
+                raise OSError("Could not resume child process")
+        except BaseException:
+            process.kill()
+            process.wait()
+            raise
+        if assigned:
+            keep_job = True
+            return process, (kernel, job)
+        # A restricted parent job can deny assignment. Keep direct-child cleanup.
+        return process, None
+    finally:
+        if not keep_job:
+            kernel.CloseHandle(job)
+
+
 class LocalProcessRunner:
     backend = "local"
 
@@ -51,6 +145,7 @@ class LocalProcessRunner:
         self.client: subprocess.Popen[bytes] | None = None
         self._started = False
         self._startup_exit_codes: dict[str, int] = {}
+        self._jobs: dict[subprocess.Popen[bytes], tuple[Any, int]] = {}
 
     def _environment(self) -> dict[str, str]:
         return {**os.environ, **self.cfg.env}
@@ -58,26 +153,48 @@ class LocalProcessRunner:
     def _launch(self, cmd: list[str], log_path: str = "") -> subprocess.Popen[bytes] | None:
         if not cmd:
             return None
-        env = self._environment()
-        if not log_path:
-            return subprocess.Popen(cmd, cwd=self.cfg.cwd, env=env)
-        path = Path(log_path)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("ab") as log:
-            return subprocess.Popen(
-                cmd, cwd=self.cfg.cwd, env=env, stdout=log, stderr=subprocess.STDOUT
-            )
+        path = Path(log_path) if log_path else None
+        if path is not None:
+            path.parent.mkdir(parents=True, exist_ok=True)
+        with (path.open("ab") if path is not None else nullcontext()) as log:
+            options = {"cwd": self.cfg.cwd, "env": self._environment()}
+            if log is not None:
+                options.update(stdout=log, stderr=subprocess.STDOUT)
+            if os.name != "nt":
+                return subprocess.Popen(cmd, start_new_session=True, **options)
+            process, job = _launch_windows(cmd, options)
+            if job is not None:
+                self._jobs[process] = job
+            return process
 
-    @staticmethod
-    def _terminate(process: subprocess.Popen[bytes] | None) -> None:
-        if process is None or process.poll() is not None:
+    def _terminate(self, process: subprocess.Popen[bytes] | None) -> None:
+        if process is None:
             return
-        process.terminate()
+        if os.name == "posix":
+            deadline = time.monotonic() + 5
+            try:
+                os.killpg(process.pid, signal.SIGTERM)
+                while time.monotonic() < deadline:
+                    process.poll()
+                    os.killpg(process.pid, 0)
+                    time.sleep(0.05)
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait(timeout=5)
+            return
+
+        job = self._jobs.pop(process, None)
+        if job is not None:
+            kernel, handle = job
+            kernel.CloseHandle(handle)
+        elif process.poll() is None:
+            process.terminate()
         try:
             process.wait(timeout=5)
         except subprocess.TimeoutExpired:
             process.kill()
-            process.wait()
+            process.wait(timeout=5)
 
     def _metadata(self) -> dict[str, Any]:
         return {
@@ -202,17 +319,34 @@ class LinuxXvfbWineRunner(LocalProcessRunner):
             resolution += "x24"
         return ["Xvfb", display, "-screen", "0", resolution, "-nolisten", "tcp"]
 
+    def _display_paths(self) -> tuple[Path, Path]:
+        display = self.cfg.display.split(".", 1)[0]
+        number = display.removeprefix(":")
+        if not display.startswith(":") or not number.isascii() or not number.isdecimal():
+            raise ValueError(f"Invalid local Xvfb display: {self.cfg.display!r}")
+        number = str(int(number))
+        return Path(f"/tmp/.X11-unix/X{number}"), Path(f"/tmp/.X{number}-lock")
+
     def _wait_for_display(self) -> None:
         if self.xvfb is None:
             raise RuntimeError("Xvfb has not been started")
-        display_number = self.cfg.display.split(".", 1)[0].removeprefix(":")
-        address = f"/tmp/.X11-unix/X{display_number}"
+        address, lock = self._display_paths()
         deadline = time.monotonic() + self.cfg.ready_timeout_sec
         while self.xvfb.poll() is None:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
                 connection.settimeout(0.1)
                 try:
-                    connection.connect(address)
+                    with lock.open("rb") as stream:
+                        owner = stream.read(32).strip()
+                    if owner != str(self.xvfb.pid).encode("ascii"):
+                        raise RuntimeError(f"Xvfb does not own display {self.cfg.display}")
+                    if not stat.S_ISSOCK(address.lstat().st_mode):
+                        raise RuntimeError(f"Xvfb display path is not a socket: {address}")
+                    connection.connect(str(address))
+                    credentials = connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
+                    peer_pid, _, _ = struct.unpack("3i", credentials)
+                    if peer_pid != self.xvfb.pid or self.xvfb.poll() is not None:
+                        raise RuntimeError(f"Xvfb does not serve display {self.cfg.display}")
                     return
                 except OSError as exc:
                     if time.monotonic() >= deadline:
@@ -227,6 +361,9 @@ class LinuxXvfbWineRunner(LocalProcessRunner):
         self.stop()
         try:
             if sys.platform.startswith("linux") and (self.cfg.client_cmd or self.cfg.server_cmd):
+                address, lock = self._display_paths()
+                if os.path.lexists(address) or os.path.lexists(lock):
+                    raise RuntimeError(f"Xvfb display {self.cfg.display} is already reserved")
                 self.xvfb = self._launch(self.build_xvfb_cmd())
                 self._wait_for_display()
             return super().start()

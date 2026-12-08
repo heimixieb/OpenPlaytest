@@ -220,14 +220,15 @@ def make_synthetic_png_bytes(
 ) -> bytes:
     if width <= 0 or height <= 0:
         raise ValueError("PNG dimensions must be positive")
-    pixel = bytes(rgb)
+    rgb_ints = tuple(max(0, min(255, int(round(float(c))))) for c in rgb)
+    pixel = bytes(rgb_ints)
     row = pixel * width
     if not accent_pattern:
         return encode_rgb_to_png(width, height, row * height)
 
     left, right = width // 4, width - width // 4
     top, bottom = height // 4, height - height // 4
-    accent = bytes(channel ^ 0x80 for channel in rgb)
+    accent = bytes(channel ^ 0x80 for channel in rgb_ints)
     accent_row = pixel * left + accent * (right - left) + pixel * (width - right)
     return encode_rgb_to_png(
         width, height, row * top + accent_row * (bottom - top) + row * (height - bottom)
@@ -260,9 +261,9 @@ def _luminance_grid(width: int, height: int, data: bytes) -> list[list[float]]:
 def _find_window_for_target(
     target_pid: int | None, hwnd: int | None, window_title: str
 ) -> int | None:
-    if hwnd is not None:
-        return hwnd
-    if platform.system() != "Windows" or (not target_pid and not window_title):
+    if platform.system() != "Windows" or (
+        hwnd is None and target_pid is None and not window_title
+    ):
         return None
 
     best_hwnd = None
@@ -286,6 +287,19 @@ def _find_window_for_target(
         user32.GetWindowRect.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.RECT))
         user32.GetWindowRect.restype = wintypes.BOOL
 
+        def matches_pid(window: int) -> bool:
+            pid = wintypes.DWORD()
+            return bool(user32.GetWindowThreadProcessId(window, ctypes.byref(pid))) and (
+                pid.value == target_pid
+            )
+
+        if hwnd is not None:
+            user32.IsWindow.argtypes = (wintypes.HWND,)
+            user32.IsWindow.restype = wintypes.BOOL
+            if user32.IsWindow(hwnd) and (target_pid is None or matches_pid(hwnd)):
+                return hwnd
+            return None
+
         @callback_type
         def collect(window: int, _data: int) -> bool:
             nonlocal best_hwnd, best_area
@@ -293,11 +307,9 @@ def _find_window_for_target(
                 return True
 
             matches = False
-            if target_pid:
-                pid = wintypes.DWORD()
-                if user32.GetWindowThreadProcessId(window, ctypes.byref(pid)):
-                    matches = pid.value == target_pid
-            if not matches and title_query:
+            if target_pid is not None:
+                matches = matches_pid(window)
+            elif title_query:
                 length = user32.GetWindowTextLengthW(window)
                 if length > 0:
                     title = ctypes.create_unicode_buffer(length + 1)
@@ -347,7 +359,12 @@ def _grab_window_bbox_fallback(
         return None
 
 
-def _grab_win32_window(hwnd: int) -> tuple[int, int, bytes] | None:
+def _grab_win32_window(
+    hwnd: int,
+    *,
+    allow_desktop_fallback: bool = True,
+    capture_meta: dict[str, str] | None = None,
+) -> tuple[int, int, bytes] | None:
     if platform.system() != "Windows":
         return None
 
@@ -418,7 +435,7 @@ def _grab_win32_window(hwnd: int) -> tuple[int, int, bytes] | None:
         rgb[0::3] = pixels[2::4]
         rgb[1::3] = pixels[1::4]
         rgb[2::3] = pixels[0::4]
-        if not any(rgb):
+        if allow_desktop_fallback and not any(rgb):
             fallback = _grab_window_bbox_fallback(rect.left, rect.top, rect.right, rect.bottom)
             if fallback is not None:
                 fallback_width, fallback_height, data = fallback
@@ -427,6 +444,8 @@ def _grab_win32_window(hwnd: int) -> tuple[int, int, bytes] | None:
                     and fallback_height > 0
                     and len(data) == fallback_width * fallback_height * 3
                 ):
+                    if capture_meta is not None:
+                        capture_meta["backend"] = "win32_desktop_fallback"
                     return fallback
         return width, height, bytes(rgb)
     except (AttributeError, OSError, ValueError, ctypes.ArgumentError, OverflowError, MemoryError):
@@ -480,11 +499,19 @@ class ScreenCapturer:
         self.target_pid = target_pid
         self.hwnd = hwnd
 
-    def _grab(self, backend: str) -> tuple[int, int, bytes] | None:
+    def _grab(self, backend: str) -> tuple[int, int, bytes] | tuple[int, int, bytes, str] | None:
         try:
             if backend in {"win32_window", "printwindow"}:
                 hwnd = _find_window_for_target(self.target_pid, self.hwnd, self.window_title)
-                return _grab_win32_window(hwnd) if hwnd is not None else None
+                if hwnd is not None:
+                    capture_meta = {"backend": "win32_window"}
+                    grabbed = _grab_win32_window(
+                        hwnd, allow_desktop_fallback=self.allow_desktop_fallback,
+                        capture_meta=capture_meta,
+                    )
+                    if grabbed is not None:
+                        return (*grabbed, capture_meta["backend"])
+                return None
             if backend == "mss":
                 import mss
 
@@ -524,7 +551,9 @@ class ScreenCapturer:
     ) -> FrameSample:
         ts = time.time()
         frame_meta = dict(meta or {})
-        if synthetic_rgb is None and self.prefer_in_game_capture and self.adapter is not None:
+        synthetic = synthetic_rgb is not None or self.backend == "synthetic"
+        frame_meta.pop("capture_failed", None)
+        if not synthetic and self.prefer_in_game_capture and self.adapter is not None:
             try:
                 if getattr(self.adapter, "supports", lambda _: False)("capture_frame"):
                     result = self.adapter.capture_frame(max_width=960)
@@ -542,6 +571,7 @@ class ScreenCapturer:
                         )
                         frame_meta["capture_source"] = "rpc_capture_frame"
                         frame_meta["capture_backend"] = "rpc_capture_frame"
+                        frame_meta["backend"] = "rpc_capture_frame"
                         return FrameSample(
                             ts=ts, width=width, height=height,
                             phash=compute_phash_from_grid(_luminance_grid(aw, ah, sampled)),
@@ -554,23 +584,25 @@ class ScreenCapturer:
         backends = ("mss", "pillow") if self.backend == "auto" else (self.backend,)
         if (
             self.backend == "auto"
-            and (self.hwnd or self.target_pid or self.window_title)
+            and (self.hwnd is not None or self.target_pid is not None or self.window_title)
             and platform.system() == "Windows"
         ):
             backends = ("win32_window", "mss", "pillow") if self.allow_desktop_fallback else ("win32_window",)
-        if synthetic_rgb is None and (
+        if not synthetic and (
             not sys.platform.startswith("linux") or self.display or os.environ.get("DISPLAY")
         ):
             for backend in backends:
                 captured = self._grab(backend)
                 if captured is not None:
-                    width, height, data = captured
+                    width, height, data = captured[:3]
+                    actual_backend = captured[3] if len(captured) == 4 else backend
                     aw, ah, sampled = _downsample_rgb(width, height, data, *self.analysis_size)
                     pixels = memoryview(sampled)
                     mean, dominant = _rgb_statistics(
                         zip(pixels[::3], pixels[1::3], pixels[2::3], strict=True)
                     )
-                    frame_meta.setdefault("capture_backend", backend)
+                    frame_meta["capture_backend"] = actual_backend
+                    frame_meta["backend"] = actual_backend
                     return FrameSample(
                         ts=ts,
                         width=width,
@@ -582,8 +614,16 @@ class ScreenCapturer:
                         image_format="png",
                         meta=frame_meta,
                     )
+        if not synthetic:
+            frame_meta.update(
+                capture_failed=True, backend="capture_failed", capture_backend="capture_failed"
+            )
+            return FrameSample(
+                ts=ts, width=0, height=0, phash="", mean_rgb=(0.0, 0.0, 0.0),
+                dominant_ratio=0.0, image_bytes=b"", image_format="png", meta=frame_meta,
+            )
         red, green, blue = color = synthetic_rgb if synthetic_rgb is not None else (0, 0, 0)
-        frame_meta.setdefault("capture_backend", "synthetic")
+        frame_meta["capture_backend"] = "synthetic"
         width, height = self.width, self.height
         if width > 0 and height > 0 and width * height > 320 * 180:
             width, height = 320, 180
@@ -682,41 +722,97 @@ def _export_replay(frames: list[FrameSample], mp4_path: Path) -> bool:
 
 
 class RingBufferRecorder:
-    def __init__(self, max_seconds: float = 30.0) -> None:
-        if max_seconds < 0:
-            raise ValueError("max_seconds must be nonnegative")
+    def __init__(
+        self,
+        max_seconds: float = 30.0,
+        *,
+        max_frames: int = 300,
+        max_actions: int = 10_000,
+        max_total_bytes: int = 64 * 1024 * 1024,
+    ) -> None:
+        if not math.isfinite(max_seconds) or max_seconds < 0:
+            raise ValueError("max_seconds must be finite and nonnegative")
+        if any(type(limit) is not int or limit < 0 for limit in (max_frames, max_actions, max_total_bytes)):
+            raise ValueError("Recorder capacity limits must be nonnegative integers")
+        self.max_frames = max_frames
+        self.max_actions = max_actions
+        self.max_total_bytes = max_total_bytes
+        self._frame_sizes: deque[int] = deque()
+        self._action_sizes: deque[int] = deque()
+        self._total_bytes = 0
         self.max_seconds = max_seconds
         self.frames: deque[FrameSample] = deque()
         self.actions: deque[dict[str, Any]] = deque()
         self._latest_ts = float("-inf")
 
+    def _drop_frame(self) -> None:
+        self.frames.popleft()
+        self._total_bytes -= self._frame_sizes.popleft()
+
+    def _drop_action(self) -> None:
+        self.actions.popleft()
+        self._total_bytes -= self._action_sizes.popleft()
+
+    def _enforce_capacity(self) -> None:
+        while len(self.frames) > self.max_frames:
+            self._drop_frame()
+        while len(self.actions) > self.max_actions:
+            self._drop_action()
+        while self._total_bytes > self.max_total_bytes:
+            if not self.actions or (self.frames and self.frames[0].ts <= self.actions[0]["ts"]):
+                self._drop_frame()
+            else:
+                self._drop_action()
+
     def _advance(self, ts: float) -> float:
+        if not math.isfinite(ts):
+            raise ValueError("Recorder timestamps must be finite")
         self._latest_ts = max(self._latest_ts, ts)
         cutoff = self._latest_ts - self.max_seconds
         while self.frames and self.frames[0].ts < cutoff:
-            self.frames.popleft()
+            self._drop_frame()
         while self.actions and self.actions[0]["ts"] < cutoff:
-            self.actions.popleft()
+            self._drop_action()
         return cutoff
 
     def push_frame(self, frame: FrameSample) -> None:
-        if frame.ts >= self._advance(frame.ts):
+        if frame.ts < self._advance(frame.ts) or not self.max_frames:
+            return
+        size = len(frame.image_bytes) + len(json.dumps(frame.meta, ensure_ascii=True, default=str))
+        if size > self.max_total_bytes:
+            return
+        if self.frames and frame.ts < self.frames[-1].ts:
+            index = next(i for i, current in enumerate(self.frames) if current.ts > frame.ts)
+            self.frames.insert(index, frame)
+            self._frame_sizes.insert(index, size)
+        else:
             self.frames.append(frame)
-            if len(self.frames) > 1 and frame.ts < self.frames[-2].ts:
-                ordered = sorted(self.frames, key=lambda item: item.ts)
-                self.frames.clear()
-                self.frames.extend(ordered)
+            self._frame_sizes.append(size)
+        self._total_bytes += size
+        self._enforce_capacity()
 
     def record_action(
         self, action_type: str, payload: dict[str, Any], ts: float | None = None
     ) -> None:
         timestamp = time.time() if ts is None else ts
-        if timestamp >= self._advance(timestamp):
-            self.actions.append({"ts": timestamp, "type": action_type, "payload": dict(payload)})
-            if len(self.actions) > 1 and timestamp < self.actions[-2]["ts"]:
-                ordered = sorted(self.actions, key=lambda item: item["ts"])
-                self.actions.clear()
-                self.actions.extend(ordered)
+        if timestamp < self._advance(timestamp) or not self.max_actions:
+            return
+        encoded = json.dumps(
+            {"ts": timestamp, "type": action_type, "payload": dict(payload)}, ensure_ascii=True
+        )
+        size = len(encoded)
+        if size > self.max_total_bytes:
+            return
+        action = json.loads(encoded)
+        if self.actions and timestamp < self.actions[-1]["ts"]:
+            index = next(i for i, current in enumerate(self.actions) if current["ts"] > timestamp)
+            self.actions.insert(index, action)
+            self._action_sizes.insert(index, size)
+        else:
+            self.actions.append(action)
+            self._action_sizes.append(size)
+        self._total_bytes += size
+        self._enforce_capacity()
 
     def recent_actions(self, limit: int = 30) -> list[dict[str, Any]]:
         return list(self.actions)[-limit:] if limit > 0 else []
@@ -743,7 +839,11 @@ class RingBufferRecorder:
         ):
             raise ValueError("Clip label must be a single directory name")
         directory = Path(out_dir) / "clips" / label
-        directory.mkdir(parents=True, exist_ok=True)
+        directory.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            directory.mkdir()
+        except FileExistsError:
+            directory = Path(tempfile.mkdtemp(prefix=f"{label}-", dir=directory.parent))
         if trigger_ts is None:
             trigger_ts = self._latest_ts if self.frames or self.actions else time.time()
         start, end = trigger_ts - pre_sec, trigger_ts + post_sec

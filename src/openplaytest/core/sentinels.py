@@ -8,6 +8,7 @@ from copy import deepcopy
 from dataclasses import fields
 from hashlib import sha256
 from math import dist
+from time import monotonic
 from typing import Any
 
 from openplaytest.config import InvariantRule, SentinelConfig
@@ -85,6 +86,8 @@ class InvariantSentinel:
             for rule in cfg.invariants
         ]
         self._reported: set[int] = set()
+        self.rule_status: dict[str, str] = {}
+        self.unevaluable_rules: dict[str, str] = {}
         self._relogin_baseline: dict[int, Any] = {}
 
     def observe(self, state: GameStateSnapshot) -> list[Finding]:
@@ -94,6 +97,7 @@ class InvariantSentinel:
                 continue
             found, actual = _resolve_state_field(state, rule.field)
             if not found:
+                self._unevaluable(rule, f"Missing field: {rule.field}")
                 continue
 
             expected = rule.value
@@ -102,17 +106,24 @@ class InvariantSentinel:
                 expected_field = rule.other_field
                 found, expected = _resolve_state_field(state, expected_field)
                 if not found:
+                    self._unevaluable(rule, f"Missing comparison field: {expected_field}")
                     continue
 
             try:
                 holds = _COMPARISONS[rule.op](actual, expected)
-            except TypeError:
+            except TypeError as exc:
+                self._unevaluable(rule, f"Comparison failed: {exc}")
                 continue
+            self.rule_status[rule.name] = "passed" if holds else "violated"
             if not holds:
                 expected_label = f"{expected_field}={expected!r}" if expected_field else repr(expected)
                 message = f"{rule.field}={actual!r}, expected {rule.op} {expected_label}"
                 findings.append(self._violation(index, rule, state.ts, message))
         return findings
+
+    def _unevaluable(self, rule: InvariantRule, reason: str) -> None:
+        self.rule_status[rule.name] = "unevaluable"
+        self.unevaluable_rules.setdefault(rule.name, reason)
 
     def capture_relogin_baseline(self, state: GameStateSnapshot | None) -> None:
         self._relogin_baseline.clear()
@@ -123,6 +134,8 @@ class InvariantSentinel:
                 found, value = _resolve_state_field(state, rule.field)
                 if found:
                     self._relogin_baseline[index] = deepcopy(value)
+                else:
+                    self._unevaluable(rule, f"Missing baseline field: {rule.field}")
 
     def verify_relogin_invariants(self, state: GameStateSnapshot | None) -> list[Finding]:
         if state is None:
@@ -136,7 +149,11 @@ class InvariantSentinel:
                 continue
             rule = self._rules[index]
             found, current = _resolve_state_field(state, rule.field)
-            if not found or current != previous:
+            if not found:
+                self._unevaluable(rule, f"Missing relogin field: {rule.field}")
+                continue
+            self.rule_status[rule.name] = "passed" if current == previous else "violated"
+            if current != previous:
                 current_label = repr(current) if found else "<missing>"
                 message = f"{rule.field} before relogin: {previous!r}, after: {current_label}"
                 findings.append(self._violation(index, rule, state.ts, message))
@@ -175,6 +192,10 @@ class SentinelEngine:
         self._frame_anchor: tuple[str, float] | None = None
         self._position_anchor: tuple[tuple[float, float, float], float] | None = None
         self._stuck_reported = False
+        self._last_frame_ts: float | None = None
+        self._last_position_ts: float | None = None
+        self.max_gap_sec = getattr(cfg, "max_gap_sec", max(5.0, cfg.stuck_seconds * 0.5))
+        self._capture_failures = 0
         self._triggered: Counter[str] = Counter()
 
     def observe(
@@ -186,6 +207,8 @@ class SentinelEngine:
         findings: list[Finding] = []
         if frame is not None:
             self._frame_count += 1
+            if frame.meta.get("capture_failed"):
+                self._capture_failures += 1
 
         if self.cfg.enable_stuck:
             self._observe_stuck(frame, state, active_input, findings)
@@ -209,18 +232,49 @@ class SentinelEngine:
         active_input: bool,
         findings: list[Finding],
     ) -> None:
-        if not active_input:
+        capture_failed = frame is not None and bool(frame.meta.get("capture_failed"))
+        if capture_failed or not active_input:
             self._frame_anchor = None
             self._position_anchor = None
+            self._last_frame_ts = None
+            self._last_position_ts = None
             self._stuck_reported = False
             return
 
         durations: list[tuple[float, float, str]] = []
-        if frame is not None:
+        if frame is None:
+            if self._frame_anchor is not None:
+                self._stuck_reported = False
+            self._frame_anchor = None
+            self._last_frame_ts = None
+        else:
+            frame_ts = getattr(frame, "ts", None)
+            if frame_ts is None:
+                frame_ts = monotonic()
+            if self._last_frame_ts is not None and not (
+                0 <= frame_ts - self._last_frame_ts <= self.max_gap_sec
+            ):
+                self._frame_anchor = None
+                self._stuck_reported = False
+            self._last_frame_ts = frame_ts
             if self._frame_anchor is None or self._frame_anchor[0] != frame.phash:
-                self._frame_anchor = (frame.phash, frame.ts)
-            durations.append((frame.ts - self._frame_anchor[1], frame.ts, "Frame hash"))
-        if state is not None:
+                self._frame_anchor = (frame.phash, frame_ts)
+            durations.append((frame_ts - self._frame_anchor[1], frame_ts, "Frame hash"))
+        if state is None:
+            if self._position_anchor is not None:
+                self._stuck_reported = False
+            self._position_anchor = None
+            self._last_position_ts = None
+        else:
+            state_ts = getattr(state, "ts", None)
+            if state_ts is None:
+                state_ts = monotonic()
+            if self._last_position_ts is not None and not (
+                0 <= state_ts - self._last_position_ts <= self.max_gap_sec
+            ):
+                self._position_anchor = None
+                self._stuck_reported = False
+            self._last_position_ts = state_ts
             if state.position is None:
                 self._position_anchor = None
             else:
@@ -228,8 +282,8 @@ class SentinelEngine:
                     self._position_anchor is None
                     or dist(state.position, self._position_anchor[0]) >= 0.05
                 ):
-                    self._position_anchor = (state.position, state.ts)
-                durations.append((state.ts - self._position_anchor[1], state.ts, "Position"))
+                    self._position_anchor = (state.position, state_ts)
+                durations.append((state_ts - self._position_anchor[1], state_ts, "Position"))
         if not durations:
             return
 
@@ -249,6 +303,9 @@ class SentinelEngine:
         state: GameStateSnapshot | None,
         findings: list[Finding],
     ) -> None:
+        if frame is not None and frame.meta.get("capture_failed"):
+            self._frame_anchor = None
+            frame = None
         if frame is not None and frame.dominant_ratio >= self.cfg.uniform_frame_threshold:
             if kind := _uniform_frame_kind(frame):
                 self._emit(
@@ -335,6 +392,9 @@ class SentinelEngine:
             "memory_baseline_mb": self._memory_baseline,
             "memory_peak_mb": self._memory_peak,
             "frame_count": self._frame_count,
+            "capture_failures": self._capture_failures,
+            "invariant_rule_status": dict(self._invariants.rule_status),
+            "unevaluable_rules": dict(self._invariants.unevaluable_rules),
             "fps_series": [sample.copy() for sample in self._fps_series],
             "memory_series": [sample.copy() for sample in self._memory_series],
             "min_fps_threshold": self.cfg.min_fps,

@@ -129,7 +129,7 @@ def detect_windows_monitors() -> list[MonitorInfo]:
 def detect_windows_desktop() -> dict[str, Any]:
     """Identify the Windows desktop assigned to the calling thread."""
     if platform.system() != "Windows":
-        return {"name": "", "is_interactive_default": True, "warning": ""}
+        return {"name": "", "is_interactive_default": None, "warning": ""}
 
     name = ""
     try:
@@ -161,13 +161,12 @@ def detect_windows_desktop() -> dict[str, Any]:
         pass
 
     is_default = name.casefold() == "default"
-    warning = ""
-    if not is_default:
-        warning = (
-            "isolated desktop; DX9/DX11 GUI clients will crash (0xC000041D)"
-            if name
-            else "unreadable/non-interactive desktop; DX9/DX11 GUI clients may crash"
-        )
+    warning = (
+        "Thread desktop is Default. Verify session interactivity with a live GUI check."
+        if is_default
+        else "Thread desktop is not Default or could not be identified. "
+        "GUI client behavior depends on the live session."
+    )
     return {"name": name or "(unknown)", "is_interactive_default": is_default, "warning": warning}
 
 
@@ -204,9 +203,10 @@ def check_vdd_readiness() -> dict[str, Any]:
                 "DISPLAY is unset; set runner.backend to linux_xvfb_wine (e.g. runner.display = ':99') "
                 "or run under Xvfb for GUI games."
             )
-        elif not missing:
+        else:
             hints.append(
-                f"Linux headless display stack ready on DISPLAY={display} (Xvfb/wine/scrot/ffmpeg detected)."
+                f"DISPLAY={display} is configured. Verify connectivity and session "
+                "interactivity with a live X11 connection."
             )
     return {
         "os": system,
