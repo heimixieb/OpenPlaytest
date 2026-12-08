@@ -97,7 +97,8 @@ def test_png_scanline_filters(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_parse_ignore_region() -> None:
-    assert parse_ignore_region("0,0,1,1").to_pixel_box(6, 4) == (0, 0, 1, 1)
+    assert parse_ignore_region("0,0,1,1").to_pixel_box(6, 4) == (0, 0, 6, 4)
+    assert parse_ignore_region("0,0,2,2").to_pixel_box(6, 4) == (0, 0, 2, 2)
     assert parse_ignore_region("0,0,0.5,0.5").to_pixel_box(6, 4) == (0, 0, 3, 2)
     assert parse_ignore_region((0, 0, 0.5, 0.5)).normalized
     assert parse_ignore_region([-1, -1, 8, 3]).to_pixel_box(6, 4) == (0, 0, 6, 2)
@@ -224,7 +225,7 @@ def test_visual_gate_and_diff_bundle(tmp_path: Path, monkeypatch: pytest.MonkeyP
         before,
         after,
         max_visual_diff_pct=0.0,
-        ignore_regions=["0,0,1,1"],
+        ignore_regions=[IgnoreRegion(0, 0, 1, 1, normalized=False)],
         heatmap_dir=tmp_path / "immediate",
     )
     assert masked.passed

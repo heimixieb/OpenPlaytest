@@ -24,6 +24,11 @@ IMPLEMENT_MODULE(FDefaultModuleImpl, OpenPlaytestAdapter)
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
 #include "Engine/World.h"
+#include "Engine/GameViewportClient.h"
+#include "GameFramework/WorldSettings.h"
+#include "ImageUtils.h"
+#include "Misc/Base64.h"
+#include "UnrealClient.h"
 #include "GameFramework/Pawn.h"
 #include "HAL/PlatformMemory.h"
 #include "HAL/PlatformMisc.h"
@@ -567,7 +572,7 @@ private:
                 Id.Reset();
                 Error = TEXT("Invalid request ID");
             }
-            else if (!Request->TryGetStringField(TEXT("token"), SuppliedToken) ||
+            else if (Token.IsEmpty() || !Request->TryGetStringField(TEXT("token"), SuppliedToken) ||
                 !TokensMatch(Token, SuppliedToken))
             {
                 Error = TEXT("Invalid token");
@@ -627,6 +632,8 @@ private:
                 MakeShared<FJsonValueString>(TEXT("get_frame_stats")),
                 MakeShared<FJsonValueString>(TEXT("reload_or_relogin")),
                 MakeShared<FJsonValueString>(TEXT("shutdown")),
+                MakeShared<FJsonValueString>(TEXT("capture_frame")),
+                MakeShared<FJsonValueString>(TEXT("set_time_scale")),
             });
             Result.SetNumberField(TEXT("pid"), FPlatformProcess::GetCurrentProcessId());
             Result.SetStringField(TEXT("engine"), TEXT("unreal5"));
@@ -681,6 +688,27 @@ private:
             Result.SetNumberField(TEXT("fps"), FrameRate());
             Result.SetNumberField(TEXT("ts"), UnixTime());
         }
+        else if (Method.Equals(TEXT("capture_frame"), ESearchCase::CaseSensitive))
+        {
+            return CaptureFrame(World, Params, Result);
+        }
+        else if (Method.Equals(TEXT("set_time_scale"), ESearchCase::CaseSensitive))
+        {
+            double Scale = 0.0;
+            if (!Params.TryGetNumberField(TEXT("scale"), Scale) || !FMath::IsFinite(Scale))
+            {
+                return TEXT("Expected a finite scale");
+            }
+            AWorldSettings* WorldSettings = World ? World->GetWorldSettings() : nullptr;
+            if (!WorldSettings)
+            {
+                return TEXT("World settings unavailable");
+            }
+            const float Applied = WorldSettings->SetTimeDilation(
+                static_cast<float>(FMath::Clamp(Scale, 0.1, 10.0)));
+            Result.SetBoolField(TEXT("ok"), true);
+            Result.SetNumberField(TEXT("scale"), Applied);
+        }
         else if (Method.Equals(TEXT("reload_or_relogin"), ESearchCase::CaseSensitive))
         {
             if (!World)
@@ -699,6 +727,59 @@ private:
         {
             return FString::Printf(TEXT("Unknown method: %s"), *Method);
         }
+        return FString();
+    }
+
+    static FString CaptureFrame(UWorld* World, const FJsonObject& Params, FJsonObject& Result)
+    {
+        check(IsInGameThread());
+        double MaxWidth = 960.0;
+        FString Format = TEXT("png");
+        if ((Params.HasField(TEXT("max_width")) &&
+             !Params.TryGetNumberField(TEXT("max_width"), MaxWidth)) ||
+            !FMath::IsFinite(MaxWidth) || MaxWidth < 1.0 ||
+            (Params.HasField(TEXT("format")) && !Params.TryGetStringField(TEXT("format"), Format)) ||
+            Format != TEXT("png"))
+        {
+            return TEXT("Expected PNG format and a positive max_width");
+        }
+        UGameViewportClient* Client = World ? World->GetGameViewport() : nullptr;
+        FViewport* Viewport = Client ? Client->Viewport : nullptr;
+        if (!FApp::CanEverRender() || !Viewport)
+        {
+            return TEXT("Viewport capture unavailable");
+        }
+        const FIntPoint Size = Viewport->GetSizeXY();
+        TArray<FColor> Pixels;
+        if (Size.X <= 0 || Size.Y <= 0 || !Viewport->ReadPixels(Pixels) ||
+            static_cast<int64>(Pixels.Num()) != static_cast<int64>(Size.X) * Size.Y)
+        {
+            return TEXT("Viewport capture unavailable");
+        }
+        const int32 Width = FMath::Min(Size.X, static_cast<int32>(FMath::Clamp(MaxWidth, 1.0, 960.0)));
+        const int32 Height = FMath::Max(1, FMath::RoundToInt(static_cast<double>(Size.Y) * Width / Size.X));
+        TArray<FColor> Resized;
+        Resized.SetNumUninitialized(Width * Height);
+        for (int32 Y = 0; Y < Height; ++Y)
+        {
+            for (int32 X = 0; X < Width; ++X)
+            {
+                FColor Pixel = Pixels[(static_cast<int64>(Y) * Size.Y / Height) * Size.X +
+                                      static_cast<int64>(X) * Size.X / Width];
+                Pixel.A = 255;
+                Resized[Y * Width + X] = Pixel;
+            }
+        }
+        TArray<uint8> Png;
+        FImageUtils::CompressImageArray(Width, Height, Resized, Png);
+        if (Png.IsEmpty())
+        {
+            return TEXT("PNG encoding failed");
+        }
+        Result.SetNumberField(TEXT("width"), Width);
+        Result.SetNumberField(TEXT("height"), Height);
+        Result.SetStringField(TEXT("format"), TEXT("png"));
+        Result.SetStringField(TEXT("data_b64"), FBase64::Encode(Png));
         return FString();
     }
 
@@ -770,9 +851,8 @@ void UOpenPlaytestAdapterSubsystem::Initialize(FSubsystemCollectionBase& Collect
 {
     Super::Initialize(Collection);
 #if !UE_BUILD_SHIPPING
-    if (!(WITH_EDITOR ||
-        FPlatformMisc::GetEnvironmentVariable(TEXT("OPENPLAYTEST_ADAPTER_ENABLED")) == TEXT("1") ||
-        FParse::Param(FCommandLine::Get(), TEXT("OpenPlaytestAdapter"))))
+    if (FPlatformMisc::GetEnvironmentVariable(TEXT("OPENPLAYTEST_ADAPTER_ENABLED")) != TEXT("1") &&
+        !FParse::Param(FCommandLine::Get(), TEXT("OpenPlaytestAdapter")))
     {
         return;
     }
@@ -780,7 +860,7 @@ void UOpenPlaytestAdapterSubsystem::Initialize(FSubsystemCollectionBase& Collect
     FString Token = FPlatformMisc::GetEnvironmentVariable(TEXT("OPENPLAYTEST_ADAPTER_TOKEN"));
     if (Token.IsEmpty())
     {
-        UE_LOG(LogTemp, Warning, TEXT("OpenPlaytest adapter requires OPENPLAYTEST_ADAPTER_TOKEN"));
+        UE_LOG(LogTemp, Warning, TEXT("OpenPlaytest adapter requires a non-empty OPENPLAYTEST_ADAPTER_TOKEN"));
         return;
     }
     int32 Port = DefaultPort;

@@ -65,7 +65,22 @@ def _severity_counts(data: dict[str, Any]) -> dict[str, int]:
     return counts
 
 
-def evaluate_gate(data: dict[str, Any], fail_on: str = "P0") -> tuple[bool, str]:
+def _quarantined_failed_steps(data: dict[str, Any], quarantine_steps: set[str]) -> list[str]:
+    steps = data.get("steps") or data.get("step_results") or []
+    return [
+        step["name"]
+        for step in steps
+        if isinstance(step, dict)
+        and step.get("name") in quarantine_steps
+        and step.get("ok") is False
+    ]
+
+
+def evaluate_gate(
+    data: dict[str, Any],
+    fail_on: str = "P0",
+    quarantine_steps: set[str] | None = None,
+) -> tuple[bool, str]:
     threshold = fail_on.upper()
     if threshold == "NONE":
         return True, "Gate disabled (--fail-on none)"
@@ -85,12 +100,20 @@ def evaluate_gate(data: dict[str, Any], fail_on: str = "P0") -> tuple[bool, str]
             reasons.append(f"{failed_clients} failed client(s)")
     else:
         failed_steps = data.get("steps_total", 0) - data.get("steps_passed", 0)
+        quarantined = (
+            _quarantined_failed_steps(data, quarantine_steps)
+            if quarantine_steps is not None else []
+        )
+        failed_steps = max(0, failed_steps - len(quarantined))
         if failed_steps > 0:
             reasons.append(f"{failed_steps} failed step(s)")
     if data.get("ok") is False and not reasons:
-        reasons.append("stress reported failure" if is_stress else "patrol reported failure")
+        if is_stress or not quarantined:
+            reasons.append("stress reported failure" if is_stress else "patrol reported failure")
     if reasons:
         return False, f"Gate failed (--fail-on {threshold}): {', '.join(reasons)}"
+    if not is_stress and quarantined:
+        return True, f"Gate passed (--fail-on {threshold}); quarantined failed step(s): {', '.join(quarantined)}"
     return True, f"Gate passed (--fail-on {threshold})"
 
 
@@ -130,8 +153,9 @@ def render_pr_summary(
     title: str = "OpenPlaytest Report",
     fail_on: str = "P0",
     max_findings: int = 15,
+    quarantine_steps: set[str] | None = None,
 ) -> str:
-    _, verdict = evaluate_gate(data, fail_on)
+    _, verdict = evaluate_gate(data, fail_on, quarantine_steps)
     run_ok = data["ok"] if "ok" in data else evaluate_gate(data)[0]
     status, color = ("Passed", "brightgreen") if run_ok else ("Failed", "red")
     counts = _severity_counts(data)
@@ -171,6 +195,8 @@ def render_pr_summary(
         if is_stress:
             header += " Clients |"
             separator += " --- |"
+        header += " Message | Fingerprint |"
+        separator += " --- | --- |"
         lines.extend((header, separator))
         for finding in shown:
             cells = [finding.get(key, "") for key in ("severity", "category", "title", "source")]
@@ -178,6 +204,10 @@ def render_pr_summary(
             if is_stress:
                 client_ids = (finding.get("meta") or {}).get("client_ids") or []
                 cells.append(", ".join(map(str, client_ids)))
+            message = " ".join(str(finding.get("sample_message") or "").split())
+            if len(message) > 100:
+                message = message[:97] + "..."
+            cells.extend((message, str(finding.get("fingerprint") or "")[:10]))
             lines.append("| " + " | ".join(_markdown_text(cell) for cell in cells) + " |")
     if len(shown) < len(findings):
         lines.extend(("", f"... and {len(findings) - len(shown)} more"))
@@ -199,6 +229,11 @@ def render_pr_summary(
     ]
     if metrics:
         lines.extend(("", "## Telemetry", "", *metrics))
+    if quarantine_steps is not None and not is_stress:
+        quarantined = _quarantined_failed_steps(data, quarantine_steps)
+        if quarantined:
+            lines.extend(("", "## Quarantined Flaky Steps", ""))
+            lines.extend(f"- {_markdown_text(name)}" for name in quarantined)
     lines.extend(("", "## Gate verdict", "", verdict))
     return "\n".join(lines)
 

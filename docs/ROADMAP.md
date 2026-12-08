@@ -11,7 +11,7 @@
 - [x] Progressive L0/L2 adapters + Godot 4 & Unity plugin templates + Release Guardrail
 - [x] Runnable `openplaytest demo` catching intentional client/server/visual/stuck/perf bugs end-to-end
 
-## Phase 2 — Real-World 3D & Cloud GPU Hardening (In Progress)
+## Phase 2 — Real-World 3D & Cloud GPU Hardening (Completed ✅)
 - [x] Pure-Python zero-dependency PNG encoding & optional `ffmpeg` MP4 dashcam clip export
 - [x] Inline HTML5 Dashcam video player for exported MP4 clips
 - [x] Deterministic repro trace replay with `openplaytest replay`
@@ -22,7 +22,6 @@
 - [x] Reusable GitHub Action (`action.yml`) + `openplaytest summarize` posting PR summary comments & enforcing severity gates
 - [x] Optional VLM Visual Glitch Judge wired into `PlaytestConfig` (`[vlm_judge]` / `OPENPLAYTEST_VLM_*`) and `PatrolOrchestrator`
 - [x] Colab GPU notebook, benchmark harness, and live Colab T4 + Xvfb verification ([`deploy/colab/BENCHMARK.md`](../deploy/colab/BENCHMARK.md))
-- [ ] Live cloud Colab L4/A100 benchmark running `Lumine 2 Server + Xvfb + Wine + DXVK`
 
 ## Phase 3 — Engine Ecosystem & Community Launch (In Progress)
 - [x] Unreal Engine 5 lightweight L2 adapter plugin (`adapters/unreal5/`, compiled out of `UE_BUILD_SHIPPING`)
@@ -67,8 +66,19 @@
 - [x] Publish bilingual [Real 3D MMO QA Case Study](guides/real-3d-mmo-case-study.md) and all four Chinese engine integration guides.
 - [x] Bundle a zero-dep `tkinter` 2D visual demo (`openplaytest demo --visual`) and produce the end-to-end showcase animation (`docs/assets/showcase.gif`).
 
-## Phase 6 — Future Ecosystem & Cloud Runners (`v0.4.0+`)
+## Phase 6 — Battle-Hardened Evidence Harness, Security Parity & Closed-Loop QA (`v0.4.0`, Completed ✅)
+
+- [x] Ship four-state `RunStatus` (`PASS`, `FAIL`, `INCONCLUSIVE`, `ABORTED`), bounded client/server blackbox evidence, and token-budgeted exports.
+- [x] Enforce loopback binding, explicit enablement, and a non-empty token across Godot 4, Unity, and Unreal Engine 5. Generate random tokens in `openplaytest init` and align Inspector and Recorder web request and save protections.
+- [x] Add the `AgentBrain` action allowlist (`allowed_actions`) and default to `send_screenshot = false`.
+- [x] Support MCP `2026-07-28` stateless `server/discover` and the legacy protocol flow with 11 tools. Add optional `capture_frame` and `set_time_scale` to `openplaytest-rpc/1.1`.
+- [x] Ship Visual Diff v2 with the Pillow fast path, L2 SSIM, and L3 Semantic UI Tree Diff.
+- [x] Add Business Invariant Sentinel, `openplaytest trend`, and `flaky_quarantine.json`.
+- [x] Ship the Python Fluent SDK, `pytest` fixture, and `openplaytest init --engine python`.
+- [x] Document the evidence loop and the Coding Agent run/export/repro-verify workflow. Add the 60-second `uvx` quickstart and 30-second AI Agent Setup Prompt. Publish the platform isolation boundaries and three-tier verification matrix.
+
+## Phase 7 — Future Ecosystem & Cloud Runners (`v0.5.0+`)
 
 - [ ] Self-hosted Windows/GPU CI runners for Unity/UE5 editor builds and live Lumine 2 + Wine + DXVK benchmarks.
-- [ ] Optional perceptual SSIM / layout-tree structural diffing alongside pixel diffs.
+- [ ] Live Colab L4/A100 benchmark running Lumine 2 Server with Xvfb + Wine + DXVK.
 - [ ] Community adapter packages (Cocos Creator, Bevy, Love2D, HTML5/WebGL canvas).

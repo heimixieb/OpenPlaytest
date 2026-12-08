@@ -13,11 +13,16 @@ from openplaytest.core.llm_client import (
     LLMClientConfig,
     LLMClientError,
     OpenAICompatibleClient,
+    classify_endpoint_error,
 )
 from openplaytest.types import Finding
 
 DISCLAIMER = "AI Hypothesis — Requires Developer Verification"
 _SEVERITY_RANK = {"P0": 0, "P1": 1, "P2": 2}
+_ENDPOINT_HINT = (
+    "Check OPENPLAYTEST_TRIAGE_BASE_URL, OPENPLAYTEST_TRIAGE_MODEL, "
+    "and OPENPLAYTEST_TRIAGE_API_KEY."
+)
 _SYSTEM_PROMPT = (
     'Return a single JSON object with string fields "suspected_root_cause", "repro_summary", '
     '"suggested_fix", and "confidence". Confidence must be "low", "medium", or "high". '
@@ -39,12 +44,15 @@ class TriageResult:
     disclaimer: str = DISCLAIMER
     model: str = ""
     error: str = ""
+    endpoint_error: bool = False
 
     def __post_init__(self) -> None:
         self.is_hypothesis = True
 
     def to_dict(self) -> dict[str, Any]:
-        return {**asdict(self), "is_hypothesis": True}
+        item = asdict(self)
+        item.pop("endpoint_error")
+        return {**item, "is_hypothesis": True}
 
 
 def _log_tail(context: str | list[str] | None) -> str:
@@ -105,14 +113,15 @@ def triage_findings(
         client = OpenAICompatibleClient(client_cfg)
 
     finding_data = [
-        finding.to_dict() if isinstance(finding, Finding) else finding for finding in findings
+        (finding.to_dict() if isinstance(finding, Finding) else finding, finding)
+        for finding in findings
     ]
     prioritized = sorted(
-        (finding for finding in finding_data if finding.get("severity") in _SEVERITY_RANK),
-        key=lambda finding: _SEVERITY_RANK[finding["severity"]],
+        (entry for entry in finding_data if entry[0].get("severity") in _SEVERITY_RANK),
+        key=lambda entry: _SEVERITY_RANK[entry[0]["severity"]],
     )
     results: list[TriageResult] = []
-    for finding in prioritized:
+    for finding, original in prioritized:
         item = TriageResult(
             fingerprint=finding.get("fingerprint", ""),
             title=finding.get("title", ""),
@@ -147,10 +156,19 @@ def triage_findings(
             item.confidence = confidence
         except LLMBudgetExceededError:
             break
-        except (LLMClientError, ValueError) as exc:
+        except (LLMClientError, OSError, ValueError) as exc:
+            endpoint_error = classify_endpoint_error(exc)
             item.confidence = "low"
-            item.error = str(exc)
+            item.error = str(endpoint_error or exc)
+            item.endpoint_error = endpoint_error is not None
+        else:
+            if isinstance(original, Finding):
+                original.lifecycle_state = "triaged"
+            else:
+                original["lifecycle_state"] = "triaged"
         results.append(item)
+        if item.endpoint_error:
+            break
     return results
 
 
@@ -160,12 +178,24 @@ def triage_run(
     cfg: Any = None,
     client: OpenAICompatibleClient | None = None,
     out_dir: str | Path | None = None,
+    update_report: bool = False,
 ) -> dict[str, Any]:
     data, result_path = load_patrol_result_json(target)
     findings = data.get("findings", [])
     results = triage_findings(findings, cfg=cfg, client=client, base_dir=result_path.parent)
     items = [result.to_dict() for result in results]
-    by_fingerprint = {item["fingerprint"]: item for item in items}
+    failed = sum(bool(item["error"]) for item in items)
+    skipped = sum(finding.get("severity") in _SEVERITY_RANK for finding in findings) - len(items)
+    ok = failed == 0 and skipped == 0
+    error = ""
+    if results and results[-1].endpoint_error:
+        error = f"{results[-1].error}. {_ENDPOINT_HINT}"
+    elif failed:
+        error = next(item["error"] for item in items if item["error"])
+    elif skipped:
+        error = "Triage call budget exhausted."
+
+    by_fingerprint = {item["fingerprint"]: item for item in items if not item["error"]}
     for finding in findings:
         if (item := by_fingerprint.get(finding.get("fingerprint"))) is not None:
             finding["meta"] = {**(finding.get("meta") or {}), "triage": item}
@@ -175,14 +205,26 @@ def triage_run(
     json_path = dest / "triage_result.json"
     markdown_path = dest / "TRIAGE_REPORT.md"
     report_paths = {"json": str(json_path), "markdown": str(markdown_path)}
-    if out_dir is not None:
-        patrol_path = dest / "patrol_result.json"
-        patrol_path.write_text(
+    if update_report and ok:
+        result_path.write_text(
             json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
         )
-        report_paths["patrol_result"] = str(patrol_path)
+        report_paths["patrol_result"] = str(result_path)
+        rendered = _rerender_patrol_report(data, result_path.parent)
+        report_paths.update(rendered)
+    if out_dir is not None:
+        patrol_path = dest / "patrol_result.json"
+        if patrol_path.resolve() != result_path.resolve() or (ok and not update_report):
+            patrol_path.write_text(
+                json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+            )
+            report_paths.setdefault("patrol_result", str(patrol_path))
     payload = {
         "run_id": data.get("run_id", ""),
+        "ok": ok,
+        "failed": failed,
+        "skipped": skipped,
+        "error": error,
         "items": items,
         "disclaimer": DISCLAIMER,
         "output_dir": str(dest),
@@ -195,10 +237,91 @@ def triage_run(
     return payload
 
 
+def _rerender_patrol_report(data: dict[str, Any], out_dir: Path) -> dict[str, str]:
+    from openplaytest.config import ReportConfig
+    from openplaytest.core.report import ReportGenerator
+    from openplaytest.types import (
+        AdapterLevel,
+        Finding,
+        FindingCategory,
+        PatrolResult,
+        Severity,
+        StepResult,
+    )
+
+    steps = [
+        StepResult(
+            name=str(step.get("name", "")),
+            ok=bool(step.get("ok", False)),
+            elapsed_sec=float(step.get("elapsed_sec", 0.0)),
+            detail=str(step.get("detail", "")),
+            meta=dict(step.get("meta") or {}),
+        )
+        for step in data.get("steps", [])
+        if isinstance(step, dict)
+    ]
+    findings: list[Finding] = []
+    for item in data.get("findings", []):
+        if not isinstance(item, dict):
+            continue
+        try:
+            sev = Severity(item.get("severity", "P2"))
+        except ValueError:
+            sev = Severity.P2
+        try:
+            cat = FindingCategory(item.get("category", "client_error"))
+        except ValueError:
+            cat = FindingCategory.CLIENT_ERROR
+        findings.append(
+            Finding(
+                fingerprint=str(item.get("fingerprint", "")),
+                severity=sev,
+                category=cat,
+                title=str(item.get("title", "")),
+                source=str(item.get("source", "client")),
+                count=int(item.get("count", 1)),
+                first_seen_ts=float(item.get("first_seen_ts", 0.0)),
+                last_seen_ts=float(item.get("last_seen_ts", 0.0)),
+                sample_message=str(item.get("sample_message", "")),
+                client_context=list(item.get("client_context") or []),
+                server_context=list(item.get("server_context") or []),
+                screenshot_path=item.get("screenshot_path"),
+                replay_path=item.get("replay_path"),
+                repro_actions=list(item.get("repro_actions") or []),
+                meta=dict(item.get("meta") or {}),
+                lifecycle_state=item.get("lifecycle_state") or "detected",
+            )
+        )
+    try:
+        adapter_level = AdapterLevel(str(data.get("adapter_level", "L0")).upper())
+    except ValueError:
+        adapter_level = AdapterLevel.L0
+    patrol = PatrolResult(
+        run_id=str(data.get("run_id", "")),
+        ok=bool(data.get("ok", False)),
+        adapter_level=adapter_level,
+        brain_name=str(data.get("brain_name", "")),
+        started_ts=float(data.get("started_ts", 0.0)),
+        finished_ts=float(data.get("finished_ts", 0.0)),
+        output_dir=str(out_dir),
+        steps=steps,
+        findings=findings,
+        telemetry=dict(data.get("telemetry") or {}),
+        report_paths=dict(data.get("report_paths") or {}),
+        snapshots=dict(data.get("snapshots") or {}),
+    )
+    gen = ReportGenerator(
+        ReportConfig(generate_json=False, generate_markdown=True, generate_html=True)
+    )
+    return gen.generate(patrol, out_dir)
+
+
 def render_triage_markdown(payload: dict[str, Any]) -> str:
     lines = ["# Finding Triage", "", f"> **{DISCLAIMER}**", ""]
     if run_id := payload.get("run_id"):
         lines.extend([f"Run: `{run_id}`", ""])
+    if error := payload.get("error"):
+        lines.extend([f"Triage failed: {error}", ""])
     for item in payload.get("items", []):
         lines.extend(
             [

@@ -49,7 +49,9 @@ def _print_summary(result: PatrolResult) -> None:
 def _run(args: argparse.Namespace) -> int:
     from openplaytest.brains.base import PatrolOrchestrator
 
-    result = PatrolOrchestrator(load_config(args.config_path)).run()
+    result = PatrolOrchestrator(
+        load_config(args.config_path), quiet=getattr(args, "quiet", False)
+    ).run()
     _print_summary(result)
     return 0 if result.ok else 1
 
@@ -98,62 +100,70 @@ def _demo(args: argparse.Namespace) -> int:
 
     output_dir = args.out.resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
-    logs = Path(tempfile.mkdtemp(prefix="demo-logs-", dir=output_dir))
-    client_log, server_log = logs / "client.log", logs / "server.log"
-    with socket.socket() as listener:
-        listener.bind(("127.0.0.1", 0))
-        port = listener.getsockname()[1]
-    token = secrets.token_urlsafe(24)
-    demo_module = "openplaytest.demos.visual_demo" if getattr(args, "visual", False) else "openplaytest.demos.buggy_demo"
-    step_pause = 0.65 if getattr(args, "visual", False) else 0.2
-    cfg = PlaytestConfig.from_dict(
-        {
-            "project_name": "TownSquare Visual Demo" if getattr(args, "visual", False) else "TownSquare Demo",
-            "runner": {
-                "cwd": str(output_dir),
-                "client_cmd": [
-                    sys.executable,
-                    "-m",
-                    demo_module,
-                    "--port",
-                    str(port),
-                    "--client-log",
-                    str(client_log),
-                    "--server-log",
-                    str(server_log),
-                ],
-                "env": {
-                    "OPENPLAYTEST_ADAPTER_TOKEN": token,
+    with tempfile.TemporaryDirectory(prefix="openplaytest-demo-logs-") as temp_log_dir:
+        logs = Path(temp_log_dir)
+        client_log, server_log = logs / "client.log", logs / "server.log"
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            port = listener.getsockname()[1]
+        token = secrets.token_urlsafe(24)
+        demo_module = "openplaytest.demos.visual_demo" if getattr(args, "visual", False) else "openplaytest.demos.buggy_demo"
+        step_pause = 0.65 if getattr(args, "visual", False) else 0.2
+        cfg = PlaytestConfig.from_dict(
+            {
+                "project_name": "TownSquare Visual Demo" if getattr(args, "visual", False) else "TownSquare Demo",
+                "runner": {
+                    "cwd": str(output_dir),
+                    "client_cmd": [
+                        sys.executable,
+                        "-m",
+                        demo_module,
+                        "--port",
+                        str(port),
+                        "--client-log",
+                        str(client_log),
+                        "--server-log",
+                        str(server_log),
+                    ],
+                    "env": {
+                        "OPENPLAYTEST_ADAPTER_TOKEN": token,
+                    },
+                    "client_log_path": str(client_log),
+                    "server_log_path": str(server_log),
                 },
-                "client_log_path": str(client_log),
-                "server_log_path": str(server_log),
-            },
-            "adapter": {"level": "L2", "port": port, "token": token},
-            "blackbox": {
-                "capture_hz": 5.0,
-                "client_error_patterns": [r"\bAttributeError\b"],
-                "relogin_deadlock_check": False,
-            },
-            "sentinels": {"stuck_seconds": 1.0},
-            "brain": {
-                "script_steps": [
-                    {"op": "wait", "seconds": step_pause},
-                    {"op": "invoke", "action": "open_bag"},
-                    {"op": "wait", "seconds": step_pause},
-                    {"op": "invoke", "action": "open_buggy_panel"},
-                    {"op": "invoke", "action": "send_unknown_rpc"},
-                    {"op": "wait", "seconds": step_pause},
-                    {"op": "invoke", "action": "reset_scene"},
-                    {"op": "invoke", "action": "walk_into_wall"},
-                    {"op": "move_keys", "keys": ["w"], "seconds": 1.4},
-                    {"op": "invoke", "action": "leak_memory"},
-                    {"op": "wait", "seconds": step_pause},
-                ],
-            },
-            "report": {"output_dir": str(output_dir)},
-        }
-    )
-    result = PatrolOrchestrator(cfg).run()
+                "adapter": {"level": "L2", "port": port, "token": token},
+                "blackbox": {
+                    "capture_hz": 5.0,
+                    "client_error_patterns": [r"\bAttributeError\b"],
+                    "relogin_deadlock_check": False,
+                },
+                "sentinels": {"stuck_seconds": 1.0},
+                "brain": {
+                    "script_steps": [
+                        {"op": "wait", "seconds": step_pause},
+                        {"op": "snapshot", "label": "town_start"},
+                        {"op": "invoke", "action": "open_bag"},
+                        {"op": "wait", "seconds": step_pause},
+                        {"op": "invoke", "action": "open_buggy_panel"},
+                        {"op": "snapshot", "label": "after_buggy_panel"},
+                        {"op": "invoke", "action": "send_unknown_rpc"},
+                        {"op": "wait", "seconds": step_pause},
+                        {"op": "invoke", "action": "reset_scene"},
+                        {"op": "invoke", "action": "walk_into_wall"},
+                        {"op": "move_keys", "keys": ["w"], "seconds": 1.4},
+                        {"op": "invoke", "action": "leak_memory"},
+                        {"op": "wait", "seconds": step_pause},
+                    ],
+                },
+                "report": {"output_dir": str(output_dir)},
+            }
+        )
+        result = PatrolOrchestrator(cfg, quiet=getattr(args, "quiet", False)).run()
+        run_logs_dir = Path(result.output_dir) / "logs"
+        run_logs_dir.mkdir(parents=True, exist_ok=True)
+        for src in (client_log, server_log):
+            if src.is_file():
+                shutil.copy2(src, run_logs_dir / src.name)
     _print_summary(result)
     return 0
 
@@ -194,6 +204,14 @@ def _doctor(_args: argparse.Namespace) -> int:
         )
     for hint in vdd.get("hints") or []:
         print(f"Hint         {hint}")
+    from openplaytest.scaffold import INSECURE_DEFAULT_TOKENS
+
+    env_token = os.environ.get("OPENPLAYTEST_ADAPTER_TOKEN", "").strip()
+    if env_token and env_token.lower() in INSECURE_DEFAULT_TOKENS:
+        print(
+            "Warning      OPENPLAYTEST_ADAPTER_TOKEN uses a known placeholder token; "
+            "generate a unique per-run token."
+        )
     return 0 if supported else 1
 
 
@@ -273,10 +291,14 @@ def _summarize(args: argparse.Namespace) -> int:
         load_patrol_result_json,
         render_pr_summary,
     )
+    from openplaytest.core.trend import load_quarantine
 
     data, result_path = load_patrol_result_json(args.target)
-    passed, verdict = evaluate_gate(data, args.fail_on)
-    markdown = render_pr_summary(data, title=args.title, fail_on=args.fail_on)
+    quarantine_steps = load_quarantine(args.quarantine) if getattr(args, "quarantine", None) else None
+    passed, verdict = evaluate_gate(data, args.fail_on, quarantine_steps=quarantine_steps)
+    markdown = render_pr_summary(
+        data, title=args.title, fail_on=args.fail_on, quarantine_steps=quarantine_steps
+    )
     if args.out is not None:
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(markdown + "\n", encoding="utf-8")
@@ -304,6 +326,9 @@ def _export(args: argparse.Namespace) -> int:
         finding_fingerprint=args.finding,
         out_path=args.out,
         config_hint=args.config,
+        max_findings=args.max_findings,
+        max_context_lines=args.max_context_lines,
+        max_chars=args.max_chars,
     )
     if out is None:
         print(markdown, end="")
@@ -315,20 +340,33 @@ def _export(args: argparse.Namespace) -> int:
 def _diff(args: argparse.Namespace) -> int:
     from openplaytest.ci_summary import append_github_step_summary
     from openplaytest.core.diff import compare_runs, render_diff_markdown, write_diff_bundle
+    from openplaytest.core.trend import load_quarantine
 
+    quarantine_steps = load_quarantine(args.quarantine) if getattr(args, "quarantine", None) else None
     diff = compare_runs(
         args.baseline,
         args.candidate,
         fail_on_new=args.fail_on_new,
         max_visual_diff_pct=args.max_visual_diff,
+        min_ssim=getattr(args, "min_ssim", None),
+        include_keyframes=getattr(args, "include_keyframes", False),
         ignore_regions=args.ignore_region or None,
         heatmap_dir=(args.out / "visual_diffs") if args.out is not None else None,
+        quarantine_steps=quarantine_steps,
     )
     paths = {}
     if args.out is not None:
-        paths = write_diff_bundle(diff, args.out, title=args.title)
+        paths = write_diff_bundle(
+            diff,
+            args.out,
+            title=args.title,
+            embed_max_width=getattr(args, "embed_max_width", 960),
+            external_assets=getattr(args, "external_assets", False),
+        )
         for key, label in (("html", "HTML"), ("markdown", "Summary"), ("json", "JSON")):
             print(f"{label:<17} {paths[key]}")
+    for warning in getattr(diff, "warnings", []) or []:
+        print(f"Warning           {warning}", file=sys.stderr)
     if args.out is None or args.append_step_summary:
         markdown = render_diff_markdown(diff, title=args.title)
         if args.out is None:
@@ -659,6 +697,56 @@ def _repro_verify(args: argparse.Namespace) -> int:
     return 2
 
 
+def _trend(args: argparse.Namespace) -> int:
+    from openplaytest.core.trend import (
+        collect_trend,
+        export_quarantine,
+        render_trend_markdown,
+    )
+    from openplaytest.core.trend_report import generate_trend_html
+
+    report = collect_trend(
+        args.runs_dir, last=args.last, flaky_threshold=args.flaky_threshold
+    )
+    quarantined: set[str] = set()
+    quarantine_out: Path | None = None
+    if args.export_quarantine is not None:
+        quarantine_out = export_quarantine(report, args.export_quarantine)
+        quarantined = {
+            s.name for s in report.flaky_steps if 0.0 <= s.fail_rate <= 0.8
+        }
+        print(f"Quarantine        {quarantine_out}")
+
+    markdown = render_trend_markdown(report)
+    if args.out is not None:
+        out_path = args.out
+        if out_path.suffix.lower() == ".html":
+            out_dir = out_path.parent
+            html_path = out_path
+        else:
+            out_dir = out_path
+            html_path = out_dir / "trend_report.html"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        generate_trend_html(
+            report, html_path, title=args.title, quarantined_steps=quarantined
+        )
+        json_path = out_dir / "trend_result.json"
+        md_path = out_dir / "trend_summary.md"
+        json_path.write_text(
+            json.dumps(report.to_dict(), ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        md_path.write_text(markdown + "\n", encoding="utf-8")
+        print(f"HTML              {html_path}")
+        print(f"Summary           {md_path}")
+        print(f"JSON              {json_path}")
+    else:
+        print(markdown)
+    print(f"Runs analyzed     {report.runs_analyzed}")
+    print(f"Flaky steps       {len(report.flaky_steps)}")
+    return 0
+
+
 def _triage(args: argparse.Namespace) -> int:
     from openplaytest.config import TriageConfig
     from openplaytest.core.triage import triage_run
@@ -671,12 +759,23 @@ def _triage(args: argparse.Namespace) -> int:
         max_calls=args.max_calls,
         send_screenshot=args.send_screenshot,
     )
-    payload = triage_run(args.target, cfg=cfg, out_dir=args.out)
+    payload = triage_run(
+        args.target,
+        cfg=cfg,
+        out_dir=args.out,
+        update_report=getattr(args, "update_report", False),
+    )
     print(f"Disclaimer        {payload['disclaimer']}")
-    print(f"Triaged           {len(payload['items'])} finding(s)")
+    succeeded = sum(1 for item in payload["items"] if not item.get("error"))
+    print(
+        f"Triaged           {succeeded}/{len(payload['items'])} finding(s)"
+        + (f" (skipped {payload.get('skipped', 0)})" if payload.get("skipped") else "")
+    )
+    if payload.get("error"):
+        print(f"Error             {payload['error']}", file=sys.stderr)
     for name, path in sorted((payload.get("report_paths") or {}).items()):
         print(f"{name:<17} {path}")
-    return 0
+    return 0 if payload.get("ok", True) else 1
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -694,10 +793,12 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Launch the zero-dependency tkinter 2D visual TownSquare window",
     )
+    demo.add_argument("--quiet", action="store_true", help="Suppress live step progress output")
     demo.set_defaults(handler=_demo)
 
     run = commands.add_parser("run", help="Run a patrol from a TOML or JSON config")
     run.add_argument("config_path", type=Path)
+    run.add_argument("--quiet", action="store_true", help="Suppress live step progress output")
     run.set_defaults(handler=_run)
 
     init = commands.add_parser("init", help="Create an engine-specific starter project")
@@ -744,6 +845,7 @@ def main(argv: list[str] | None = None) -> int:
     summarize.add_argument("--fail-on", default="P0", help="Threshold: P0, P1, P2, or none")
     summarize.add_argument("--out", type=Path, default=None, help="Optional output Markdown file")
     summarize.add_argument("--title", default="OpenPlaytest Report")
+    summarize.add_argument("--quarantine", type=Path, default=None, help="Optional flaky_quarantine.json path")
     summarize.add_argument("--append-step-summary", action="store_true")
     summarize.set_defaults(handler=_summarize)
 
@@ -754,6 +856,21 @@ def main(argv: list[str] | None = None) -> int:
     export.add_argument("--out", type=Path, default=None, help="Optional output Markdown file")
     export.add_argument(
         "--config", default="openplaytest.toml", help="Config path hint for verification command"
+    )
+    export.add_argument(
+        "--max-findings", type=int, default=10, help="Maximum findings to include in export"
+    )
+    export.add_argument(
+        "--max-context-lines",
+        type=int,
+        default=30,
+        help="Maximum log context lines per side in export",
+    )
+    export.add_argument(
+        "--max-chars",
+        type=int,
+        default=None,
+        help="Maximum character budget (defaults: 60000 github-issue, 80000 agent-brief)",
     )
     export.set_defaults(handler=_export)
 
@@ -779,6 +896,34 @@ def main(argv: list[str] | None = None) -> int:
         type=float,
         default=None,
         help="Optional visual regression threshold (max allowed changed pixel percentage)",
+    )
+    diff.add_argument(
+        "--min-ssim",
+        type=float,
+        default=None,
+        help="Optional minimum perceptual SSIM score (0.0..1.0) required to pass",
+    )
+    diff.add_argument(
+        "--include-keyframes",
+        action="store_true",
+        help="Include finding clip keyframes when comparing visual snapshots",
+    )
+    diff.add_argument(
+        "--embed-max-width",
+        type=int,
+        default=960,
+        help="Max image width when embedding snapshots inside diff_report.html (0 disables resize)",
+    )
+    diff.add_argument(
+        "--external-assets",
+        action="store_true",
+        help="Reference snapshot files relative to diff_report.html instead of base64 embedding",
+    )
+    diff.add_argument(
+        "--quarantine",
+        type=Path,
+        default=None,
+        help="Optional flaky_quarantine.json path to annotate known flaky steps",
     )
     diff.add_argument(
         "--ignore-region",
@@ -878,7 +1023,34 @@ def main(argv: list[str] | None = None) -> int:
     triage.add_argument("--api-key", default="")
     triage.add_argument("--max-calls", type=int, default=10)
     triage.add_argument("--send-screenshot", action="store_true")
+    triage.add_argument(
+        "--update-report",
+        action="store_true",
+        help="Update the original patrol_result.json and re-render report.html in place on success",
+    )
     triage.set_defaults(handler=_triage)
+
+    trend = commands.add_parser(
+        "trend",
+        help="Aggregate historical patrol runs into a cross-build trend dashboard and flaky quarantine list",
+    )
+    trend.add_argument("runs_dir", type=Path, help="Directory containing historical patrol runs")
+    trend.add_argument("--last", type=int, default=30, help="Number of recent runs to include")
+    trend.add_argument("--out", type=Path, default=None, help="Output directory or HTML file path")
+    trend.add_argument("--title", default="OpenPlaytest Cross-Build Trend")
+    trend.add_argument(
+        "--export-quarantine",
+        type=Path,
+        default=None,
+        help="Optional output path for flaky_quarantine.json",
+    )
+    trend.add_argument(
+        "--flaky-threshold",
+        type=float,
+        default=0.0,
+        help="Minimum fail rate (0.0..1.0) for flaky step reporting",
+    )
+    trend.set_defaults(handler=_trend)
 
     args = parser.parse_args(argv)
     try:

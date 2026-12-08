@@ -8,7 +8,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.10", "3.11", "3.12"]
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -59,8 +59,14 @@ jobs:
 
           required = {
               "openplaytest/py.typed",
+              "openplaytest/sdk.py",
+              "openplaytest/pytest_plugin.py",
               "openplaytest/demos/buggy_demo.py",
               "openplaytest/demos/visual_demo.py",
+              "openplaytest/core/local_http.py",
+              "openplaytest/core/telemetry.py",
+              "openplaytest/core/trend.py",
+              "openplaytest/core/trend_report.py",
               "openplaytest/core/report_assets/observatory_tokens.css",
               "openplaytest/core/report_assets/report.css",
               "openplaytest/core/report_assets/report.js",
@@ -68,6 +74,8 @@ jobs:
               "openplaytest/core/report_assets/stress_report.js",
               "openplaytest/core/report_assets/diff_report.css",
               "openplaytest/core/report_assets/diff_report.js",
+              "openplaytest/core/report_assets/trend_report.css",
+              "openplaytest/core/report_assets/trend_report.js",
               "openplaytest/core/report_assets/inspector_web.html",
               "openplaytest/core/report_assets/recorder_web.html",
               "openplaytest/adapters/godot4/openplaytest_adapter.gd",
@@ -108,6 +116,30 @@ jobs:
               )
               if not (work_dir / "brief.md").stat().st_size:
                   raise SystemExit("export did not produce brief.md")
+              if sys.version_info >= (3, 11):
+                  project_dir = work_dir / "python-project"
+                  subprocess.run(
+                      [cli, "init", "--engine", "python", "--dir", project_dir],
+                      cwd=work_dir, env=env, check=True,
+                  )
+                  subprocess.run(
+                      [cli, "validate", project_dir / "openplaytest.toml"],
+                      cwd=work_dir, env=env, check=True,
+                  )
+                  trend_dir = work_dir / "trend"
+                  subprocess.run(
+                      [cli, "trend", demo_dir, "--out", trend_dir],
+                      cwd=work_dir, env=env, check=True,
+                  )
+                  if not (trend_dir / "trend_report.html").stat().st_size:
+                      raise SystemExit("trend did not produce trend_report.html")
+                  diff_dir = work_dir / "diff"
+                  subprocess.run(
+                      [cli, "diff", demo_dir, demo_dir, "--max-visual-diff", "1.0", "--out", diff_dir],
+                      cwd=work_dir, env=env, check=True,
+                  )
+                  if not (diff_dir / "diff_report.html").stat().st_size:
+                      raise SystemExit("diff did not produce diff_report.html")
           PY
       - name: Multi-client stress demo
         if: ${{ !cancelled() }}

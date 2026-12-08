@@ -1,5 +1,5 @@
 extends Node
-## Autoload bridge for openplaytest-rpc/1.0.
+## Autoload bridge for openplaytest-rpc/1.1.
 
 const PORT := 19731
 const MAX_LINE := 4 * 1024 * 1024
@@ -16,9 +16,12 @@ var _quit_requested := false
 
 func _ready() -> void:
 	set_process(false)
-	if not OS.has_feature("debug") and OS.get_environment("OPENPLAYTEST_ADAPTER_ENABLED") != "1":
+	if not OS.is_debug_build() or OS.get_environment("OPENPLAYTEST_ADAPTER_ENABLED") != "1":
 		return
 	_token = OS.get_environment("OPENPLAYTEST_ADAPTER_TOKEN")
+	if _token.is_empty():
+		push_warning("OpenPlaytest adapter requires a non-empty OPENPLAYTEST_ADAPTER_TOKEN.")
+		return
 	var port := PORT
 	var port_override := OS.get_environment("OPENPLAYTEST_ADAPTER_PORT").strip_edges()
 	if port_override.is_valid_int():
@@ -117,7 +120,8 @@ func _dispatch(line: String) -> Dictionary:
 		return _reply(null, null, "Invalid request ID")
 	if not method is String or not params is Dictionary:
 		return _reply(id, null, "Invalid request")
-	if not _token.is_empty() and request.get("token", "") != _token:
+	var supplied_token: Variant = request.get("token")
+	if _token.is_empty() or not supplied_token is String or supplied_token != _token:
 		return _reply(id, null, "Invalid token")
 	var scene := get_tree().current_scene
 	match method:
@@ -128,6 +132,7 @@ func _dispatch(line: String) -> Dictionary:
 				"capabilities": [
 					"get_state", "dump_ui", "invoke_action", "drain_errors",
 					"get_frame_stats", "reload_or_relogin", "shutdown",
+					"capture_frame", "set_time_scale",
 				],
 				"ts": Time.get_unix_time_from_system(),
 			})
@@ -162,6 +167,37 @@ func _dispatch(line: String) -> Dictionary:
 				"height": int(size.y),
 				"fps": Engine.get_frames_per_second(),
 			})
+		"capture_frame":
+			var max_width: Variant = params.get("max_width", 960)
+			if not (max_width is int or max_width is float) or not is_finite(float(max_width)) or max_width < 1:
+				return _reply(id, null, "Expected a positive max_width")
+			if params.get("format", "png") != "png":
+				return _reply(id, null, "Only PNG capture is supported")
+			if DisplayServer.get_name() == "headless" or get_viewport() == null:
+				return _reply(id, null, "Viewport capture unavailable")
+			if get_viewport().get_texture() == null:
+				return _reply(id, null, "Viewport texture unavailable")
+			var image := get_viewport().get_texture().get_image()
+			if image == null or image.is_empty():
+				return _reply(id, null, "Viewport capture unavailable")
+			var target_width := int(clamp(float(max_width), 1.0, 960.0))
+			if image.get_width() > target_width:
+				var target_height := maxi(1, int(round(float(image.get_height()) * target_width / image.get_width())))
+				image.resize(target_width, target_height, Image.INTERPOLATE_BILINEAR)
+			image.convert(Image.FORMAT_RGB8)
+			var png := image.save_png_to_buffer()
+			if png.is_empty():
+				return _reply(id, null, "PNG encoding failed")
+			return _reply(id, {
+				"width": image.get_width(), "height": image.get_height(),
+				"format": "png", "data_b64": Marshalls.raw_to_base64(png),
+			})
+		"set_time_scale":
+			var scale: Variant = params.get("scale")
+			if not (scale is int or scale is float) or not is_finite(float(scale)):
+				return _reply(id, null, "Expected a finite scale")
+			Engine.time_scale = clamp(float(scale), 0.1, 10.0)
+			return _reply(id, {"ok": true, "scale": Engine.time_scale})
 		"reload_or_relogin":
 			var err := get_tree().reload_current_scene()
 			return _reply(id, {

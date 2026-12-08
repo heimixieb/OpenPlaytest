@@ -44,6 +44,7 @@ class CaptureConfig:
     analysis_width: int = 64
     analysis_height: int = 36
     allow_desktop_fallback: bool = False
+    prefer_in_game_capture: bool = True
 
 
 @dataclass(slots=True)
@@ -54,6 +55,7 @@ class BlackboxConfig:
         default_factory=lambda: [
             r"Traceback \(most recent call last\)",
             r"\b(Exception|Error|FATAL|PANIC|NullReferenceException)\b",
+            r"\b\w+(?:Error|Exception)\s*:",
         ]
     )
     server_error_patterns: list[str] = field(
@@ -64,6 +66,19 @@ class BlackboxConfig:
     correlation_window_sec: float = 5.0
     relogin_deadlock_check: bool = True
     expected_scene_pattern: str = ""
+    max_context_lines: int = 50
+    max_line_chars: int = 400
+    max_sample_message_chars: int = 500
+
+
+@dataclass(slots=True)
+class InvariantRule:
+    name: str
+    field: str
+    op: str
+    value: Any = None
+    other_field: str = ""
+    severity: str = "P1"
 
 
 @dataclass(slots=True)
@@ -75,6 +90,7 @@ class SentinelConfig:
     enable_perf: bool = True
     min_fps: float = 15.0
     max_memory_growth_mb: float = 512.0
+    invariants: list[InvariantRule | dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -98,6 +114,7 @@ class BrainConfig:
     lumine2_hz: float = 5.0
     lumine2_max_steps: int = 150
     lumine2_dry_run: bool = False
+    time_scale: float = 1.0
 
 
 @dataclass(slots=True)
@@ -131,7 +148,12 @@ class AgentConfig:
     max_steps: int = 40
     max_llm_calls: int = 30
     timeout_sec: float = 30.0
-    send_screenshot: bool = True
+    # Enabling this sends game frames to the configured LLM endpoint.
+    send_screenshot: bool = False
+    max_action_seconds: float = 10.0
+    max_total_sec: float = 300.0
+    allowed_actions: list[str] = field(default_factory=list)
+    # Auxiliary defense only. Keyword matching is not a security sandbox.
     forbidden_keywords: list[str] = field(
         default_factory=lambda: ["delete", "logout", "purchase", "buy", "pay", "充值", "注销"]
     )

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import ctypes
+import os
 import platform
+import shutil
 from ctypes import wintypes
 from dataclasses import asdict, dataclass
 from typing import Any
@@ -190,12 +192,22 @@ def check_vdd_readiness() -> dict[str, Any]:
             hints.append("Extend the desktop to the virtual monitor in Windows Display settings.")
         hints.append("Set runner.backend to windows_vdd and select the virtual monitor in-game.")
     elif system == "Linux":
-        hints.extend(
-            [
-                "Install Xvfb, Wine, and Vulkan drivers, then install DXVK in the Wine prefix.",
-                "Set runner.backend to linux_xvfb_wine and configure runner.display (e.g. :99).",
-            ]
-        )
+        display = os.environ.get("DISPLAY", "").strip()
+        missing = [tool for tool in ("Xvfb", "wine", "scrot", "ffmpeg") if shutil.which(tool) is None]
+        if missing:
+            hints.append(
+                f"Optional Linux tools missing: {', '.join(missing)}. "
+                "Install what you need for headless Xvfb/Wine/capture/video workflows."
+            )
+        if not display:
+            hints.append(
+                "DISPLAY is unset; set runner.backend to linux_xvfb_wine (e.g. runner.display = ':99') "
+                "or run under Xvfb for GUI games."
+            )
+        elif not missing:
+            hints.append(
+                f"Linux headless display stack ready on DISPLAY={display} (Xvfb/wine/scrot/ffmpeg detected)."
+            )
     return {
         "os": system,
         "desktop": desktop,

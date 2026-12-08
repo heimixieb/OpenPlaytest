@@ -248,12 +248,23 @@ def _format_repro_timeline(actions: list[dict[str, Any]], started_ts: float) -> 
     )
 
 
-def _render_log_panel(title: str, lines: list[str], title_zh: str = "") -> str:
+def _render_log_panel(title: str, lines: list[str], title_zh: str = "", *, max_lines: int = 30) -> str:
     if not lines:
         body = '<div class="log-empty" data-zh="时间窗口内无关联日志。">No correlated lines in window.</div>'
     else:
+        shown = lines
+        omitted = 0
+        if len(lines) > max_lines:
+            head = max_lines // 2
+            tail = max_lines - head
+            shown = [*lines[:head], *lines[-tail:]]
+            omitted = len(lines) - max_lines
         rendered = []
-        for line in lines:
+        for idx, line in enumerate(shown):
+            if omitted and idx == max_lines // 2:
+                rendered.append(
+                    f'<div class="log-line">… ({omitted} more lines in patrol_result.json) …</div>'
+                )
             cls = "log-line err" if _ERROR_LINE_RE.search(line) else "log-line"
             rendered.append(f'<div class="{cls}">{escape(line)}</div>')
         body = "".join(rendered)
@@ -380,10 +391,10 @@ def _finding_card(
             finding.category.value,
             finding.source,
             finding.sample_message,
-            " ".join(finding.client_context),
-            " ".join(finding.server_context),
+            " ".join(finding.client_context[:4]),
+            " ".join(finding.server_context[:4]),
         ]
-    )
+    )[:600]
     open_attr = " open" if open_default else ""
     evidence = _render_evidence(finding, output)
     logs_html = (
@@ -508,15 +519,24 @@ def _html_report(result: PatrolResult, output: Path, markdown_summary: str) -> s
     max_step_sec = max((s.elapsed_sec for s in result.steps), default=0.001)
     step_rows = []
     for idx, step in enumerate(result.steps, start=1):
-        st_cls = "pass" if step.ok else "fail"
+        is_soft_fail = bool(
+            getattr(step, "soft_failed", False)
+            or (isinstance(step.data, dict) and step.data.get("soft_failed"))
+        )
+        st_cls = "soft-fail" if is_soft_fail else ("pass" if step.ok else "fail")
         pct = max(4.0, min(100.0, (step.elapsed_sec / max(max_step_sec, 0.001)) * 100.0))
         sub = step.detail or str(step.data.get("detail", "")) if isinstance(step.data, dict) else step.detail
         sub_html = f'<div class="step-detail mono">{escape(sub)}</div>' if sub else ""
+        soft_badge = (
+            '<span class="soft-fail-badge" data-zh="容错跳过">SOFT FAIL</span>'
+            if is_soft_fail
+            else ""
+        )
         step_rows.append(
             f'<div class="step-row">'
             f'<span class="step-idx mono num">#{idx}</span>'
             f'<div class="step-name-wrap">'
-            f'<div class="step-name"><span class="dot {st_cls}"></span>{escape(step.name)}</div>'
+            f'<div class="step-name"><span class="dot {st_cls}"></span>{escape(step.name)}{soft_badge}</div>'
             f"{sub_html}</div>"
             f'<div class="bar-track"><div class="bar-fill {st_cls}" style="width:{pct:.1f}%"></div></div>'
             f'<span class="step-time mono num">{step.elapsed_sec:.2f}s</span>'
@@ -569,9 +589,16 @@ def _html_report(result: PatrolResult, output: Path, markdown_summary: str) -> s
             "performance baselines stayed clean throughout this patrol run.</p></div>"
         )
 
-    verdict_cls = "pass" if result.ok else "fail"
-    verdict_label = "Passed" if result.ok else "Failed"
-    verdict_label_zh = "通过" if result.ok else "失败"
+    raw_status = str(getattr(result, "status", "") or ("PASS" if result.ok else "FAIL")).upper()
+    verdict_map = {
+        "PASS": ("pass", "Passed", "通过"),
+        "FAIL": ("fail", "Failed", "失败"),
+        "INCONCLUSIVE": ("inconclusive", "Inconclusive", "结果未定"),
+        "ABORTED": ("aborted", "Aborted", "已中止"),
+    }
+    verdict_cls, verdict_label, verdict_label_zh = verdict_map.get(
+        raw_status, ("pass", "Passed", "通过") if result.ok else ("fail", "Failed", "失败")
+    )
     summary_b64 = base64.b64encode(markdown_summary.encode("utf-8")).decode("ascii")
     run_id = escape(result.run_id)
     adapter = escape(result.adapter_level.value)

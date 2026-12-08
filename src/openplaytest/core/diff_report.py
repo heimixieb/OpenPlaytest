@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import base64
+import io
+import os
 from html import escape
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from urllib.parse import quote
 
 from openplaytest.core.report_assets import (
     LOGO_SVG as _LOGO_SVG,
@@ -229,22 +232,174 @@ def _render_diff_finding_card(finding: DiffFinding, open_default: bool = False) 
     )
 
 
-def _image_data_uri(path_str: str) -> str:
+def _image_data_uri(
+    path_str: str,
+    *,
+    max_width: int = 960,
+    external_dir: Path | None = None,
+) -> str:
     if not path_str:
         return ""
     path = Path(path_str)
     if not path.is_file():
         return ""
+    if external_dir is not None:
+        try:
+            rel = Path(os.path.relpath(path.resolve(), external_dir.resolve())).as_posix()
+            return quote(rel, safe="/")
+        except ValueError:
+            return path.resolve().as_uri()
     try:
         raw = path.read_bytes()
     except OSError:
         return ""
     suffix = path.suffix.lower().lstrip(".")
     mime = "jpeg" if suffix in {"jpg", "jpeg"} else (suffix or "png")
+    if max_width > 0 and (len(raw) > 120_000 or suffix == "png"):
+        try:
+            from PIL import Image
+
+            with Image.open(io.BytesIO(raw)) as img:
+                rgb = img.convert("RGB")
+                if rgb.width > max_width:
+                    new_h = max(1, int(round(rgb.height * (max_width / rgb.width))))
+                    rgb = rgb.resize((max_width, new_h), Image.Resampling.LANCZOS)
+                buf = io.BytesIO()
+                rgb.save(buf, format="JPEG", quality=82, optimize=True)
+                compressed = buf.getvalue()
+                if len(compressed) < len(raw):
+                    raw = compressed
+                    mime = "jpeg"
+        except Exception:
+            pass
     return f"data:image/{mime};base64,{base64.b64encode(raw).decode('ascii')}"
 
 
-def _render_visual_diff_section(diff: RunDiffResult) -> str:
+def _render_warnings_banner(diff: RunDiffResult) -> str:
+    warnings = list(getattr(diff, "warnings", []) or [])
+    if not warnings:
+        return ""
+    items = "".join(f"<li>{escape(str(w))}</li>" for w in warnings)
+    return (
+        '<div class="warn-banner" role="alert">'
+        '<div class="warn-banner-title" data-zh="门禁注意事项">Gate Warnings</div>'
+        f"<ul>{items}</ul>"
+        "</div>"
+    )
+
+
+def _render_ui_diff_section(diff: RunDiffResult) -> str:
+    ui_diffs: list[dict[str, Any]] = list(getattr(diff, "ui_diffs", []) or [])
+    if not ui_diffs:
+        return ""
+    cards: list[str] = []
+    total_changes = 0
+    for entry in ui_diffs:
+        label = str(entry.get("label", "snapshot"))
+        added = list(entry.get("added") or [])
+        removed = list(entry.get("removed") or [])
+        text_changed = list(entry.get("text_changed") or [])
+        role_changed = list(entry.get("role_changed") or [])
+        enabled_regressed = list(entry.get("enabled_regressed") or [])
+        bounds_shifted = list(entry.get("bounds_shifted") or [])
+        n_changes = (
+            len(added)
+            + len(removed)
+            + len(text_changed)
+            + len(role_changed)
+            + len(enabled_regressed)
+            + len(bounds_shifted)
+        )
+        total_changes += n_changes
+        rows: list[str] = []
+        for item in added:
+            elem_id = item.get("id", "") if isinstance(item, dict) else str(item)
+            detail = f"{item.get('role', '')} {item.get('text', '')}".strip() if isinstance(item, dict) else "Added in candidate"
+            rows.append(
+                f'<tr><td><span class="diff-chip fixed" data-zh="+新增节点">+ADDED</span></td>'
+                f'<td class="mono">{escape(str(elem_id))}</td>'
+                f'<td class="mono">{escape(detail)}</td></tr>'
+            )
+        for item in removed:
+            elem_id = item.get("id", "") if isinstance(item, dict) else str(item)
+            detail = f"{item.get('role', '')} {item.get('text', '')}".strip() if isinstance(item, dict) else "Missing in candidate"
+            rows.append(
+                f'<tr><td><span class="diff-chip new" data-zh="-节点消失">-REMOVED</span></td>'
+                f'<td class="mono">{escape(str(elem_id))}</td>'
+                f'<td class="mono">{escape(detail)}</td></tr>'
+            )
+        for item in enabled_regressed:
+            elem_id = item.get("id", "") if isinstance(item, dict) else str(item)
+            rows.append(
+                f'<tr><td><span class="diff-chip new" data-zh="禁用回归">DISABLED</span></td>'
+                f'<td class="mono">{escape(str(elem_id))}</td>'
+                f'<td class="mono">enabled: True → False</td></tr>'
+            )
+        for item in text_changed:
+            elem_id = item.get("id", "") if isinstance(item, dict) else str(item)
+            before = item.get("before", "") if isinstance(item, dict) else ""
+            after = item.get("after", "") if isinstance(item, dict) else ""
+            rows.append(
+                f'<tr><td><span class="diff-chip persisting" data-zh="文本变化">TEXT</span></td>'
+                f'<td class="mono">{escape(str(elem_id))}</td>'
+                f'<td class="mono">{escape(str(before))} → {escape(str(after))}</td></tr>'
+            )
+        for item in role_changed:
+            elem_id = item.get("id", "") if isinstance(item, dict) else str(item)
+            before = item.get("before", "") if isinstance(item, dict) else ""
+            after = item.get("after", "") if isinstance(item, dict) else ""
+            rows.append(
+                f'<tr><td><span class="diff-chip persisting" data-zh="角色变化">ROLE</span></td>'
+                f'<td class="mono">{escape(str(elem_id))}</td>'
+                f'<td class="mono">{escape(str(before))} → {escape(str(after))}</td></tr>'
+            )
+        for item in bounds_shifted:
+            elem_id = item.get("id", "") if isinstance(item, dict) else str(item)
+            before = item.get("before", "") if isinstance(item, dict) else ""
+            after = item.get("after", "") if isinstance(item, dict) else ""
+            rows.append(
+                f'<tr><td><span class="diff-chip persisting" data-zh="布局位移">SHIFTED</span></td>'
+                f'<td class="mono">{escape(str(elem_id))}</td>'
+                f'<td class="mono">{escape(str(before))} → {escape(str(after))}</td></tr>'
+            )
+        body = (
+            '<div class="table-wrap"><table class="delta-table"><thead><tr>'
+            '<th data-zh="类型">Change</th><th data-zh="节点 ID">Element</th><th data-zh="详情">Detail</th>'
+            f"</tr></thead><tbody>{''.join(rows)}</tbody></table></div>"
+            if rows
+            else '<div class="ui-diff-clean" data-zh="语义 UI 树结构完全一致">Semantic UI tree unchanged.</div>'
+        )
+        badge_cls = "changed" if n_changes else "unchanged"
+        cards.append(
+            f'<details class="ui-diff-card"{"" if n_changes == 0 else " open"}>'
+            "<summary>"
+            f'<span class="vdiff-label mono">{escape(label)}</span>'
+            f'<span class="vdiff-badge {badge_cls}" data-zh="{n_changes} 项结构变化">{n_changes} change(s)</span>'
+            "</summary>"
+            f'<div class="ui-diff-body">{body}</div>'
+            "</details>"
+        )
+    return (
+        '<section class="panel" id="ui-diff-section" aria-label="Semantic UI Tree Structural Diff">'
+        '<div class="panel-head">'
+        "<div>"
+        '<h2 class="panel-title" data-zh="L3 语义 UI 树结构对比">L3 Semantic UI Tree Structural Diff</h2>'
+        '<p class="panel-sub" data-zh="检测节点消失、禁用回归、文本/角色变更与布局位移（抗 3D 粒子/光照抖动）">'
+        "Detects missing nodes, disabled regressions, text/role edits, and layout shifts (immune to 3D shader/particle noise)</p>"
+        "</div>"
+        f'<span class="tag mono" data-zh="{len(ui_diffs)} 组快照 · {total_changes} 项变化">{len(ui_diffs)} snapshot(s) · {total_changes} change(s)</span>'
+        "</div>"
+        f'<div class="ui-diff-list">{"".join(cards)}</div>'
+        "</section>"
+    )
+
+
+def _render_visual_diff_section(
+    diff: RunDiffResult,
+    *,
+    embed_max_width: int = 960,
+    external_dir: Path | None = None,
+) -> str:
     items: list[Any] = list(getattr(diff, "visual_diffs", []) or [])
     if not items:
         return ""
@@ -258,9 +413,15 @@ def _render_visual_diff_section(diff: RunDiffResult) -> str:
         "size_mismatch": "尺寸不匹配",
     }
     max_limit = getattr(diff, "max_visual_diff_pct", None)
+    min_ssim = getattr(diff, "min_ssim", None)
     limit_pill = (
-        f'<span class="tag mono" data-zh="门禁阈值 ≤ {max_limit:.2f}%">Limit ≤ {max_limit:.2f}%</span>'
+        f'<span class="tag mono" data-zh="像素门禁 ≤ {max_limit:.2f}%">Limit ≤ {max_limit:.2f}%</span>'
         if max_limit is not None
+        else ""
+    )
+    ssim_pill = (
+        f'<span class="tag mono" data-zh="SSIM 门禁 ≥ {min_ssim:.3f}">SSIM ≥ {min_ssim:.3f}</span>'
+        if min_ssim is not None
         else ""
     )
     regressed_n = sum(1 for it in items if getattr(it, "status", "") in {"regressed", "size_mismatch"})
@@ -271,12 +432,30 @@ def _render_visual_diff_section(diff: RunDiffResult) -> str:
         label = str(getattr(item, "label", f"snapshot_{idx + 1}"))
         changed_pct = float(getattr(item, "changed_pct", 0.0))
         rmse = float(getattr(item, "rmse", 0.0))
+        ssim = getattr(item, "ssim", None)
         width = int(getattr(item, "width", 0))
         height = int(getattr(item, "height", 0))
         ignored_px = int(getattr(item, "ignored_pixels", 0))
-        base_uri = _image_data_uri(str(getattr(item, "baseline_path", "")))
-        cand_uri = _image_data_uri(str(getattr(item, "candidate_path", "")))
-        heat_uri = _image_data_uri(str(getattr(item, "heatmap_path", "")))
+        base_uri = _image_data_uri(
+            str(getattr(item, "baseline_path", "")),
+            max_width=embed_max_width,
+            external_dir=external_dir,
+        )
+        cand_uri = _image_data_uri(
+            str(getattr(item, "candidate_path", "")),
+            max_width=embed_max_width,
+            external_dir=external_dir,
+        )
+        heat_uri = _image_data_uri(
+            str(getattr(item, "heatmap_path", "")),
+            max_width=embed_max_width,
+            external_dir=external_dir,
+        )
+        ssim_html = (
+            f'<span>SSIM: <strong>{float(ssim):.4f}</strong></span>'
+            if ssim is not None
+            else ""
+        )
 
         can_split = bool(base_uri and cand_uri and status != "size_mismatch")
         default_view = "split" if can_split else ("side-by-side" if (base_uri or cand_uri) else "heatmap")
@@ -362,6 +541,7 @@ def _render_visual_diff_section(diff: RunDiffResult) -> str:
             '<div class="vdiff-metrics mono num">'
             f'<span><span data-zh="像素差异">Changed</span>: <strong>{changed_pct:.2f}%</strong></span>'
             f"<span>RMSE: <strong>{rmse:.2f}</strong></span>"
+            f"{ssim_html}"
             f"<span>{escape(dims)}</span>"
             "</div>"
             "</div>"
@@ -385,7 +565,7 @@ def _render_visual_diff_section(diff: RunDiffResult) -> str:
         "</div>"
         '<div style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap">'
         f'<span class="tag mono" data-zh="{len(items)} 张快照 · {regressed_n} 项退化">{len(items)} snapshot(s) · {regressed_n} regressed</span>'
-        f"{limit_pill}"
+        f"{limit_pill}{ssim_pill}"
         "</div>"
         "</div>"
         f'<div class="vdiff-list">{"".join(cards)}</div>'
@@ -413,7 +593,14 @@ def _telemetry_kpi_summary(deltas: list[TelemetryDelta]) -> tuple[str, str, str,
     return "Stable", "平稳", f"{len(deltas)} metric(s) neutral", f"{len(deltas)} 项指标持平", "accent"
 
 
-def render_diff_html(diff: RunDiffResult, *, title: str = "OpenPlaytest Regression Diff") -> str:
+def render_diff_html(
+    diff: RunDiffResult,
+    *,
+    title: str = "OpenPlaytest Regression Diff",
+    embed_max_width: int = 960,
+    external_assets: bool = False,
+    output_dir: str | Path | None = None,
+) -> str:
     """Render a self-contained Observatory Dark/Light HTML regression diff report."""
     from openplaytest.core.diff import render_diff_markdown
 
@@ -565,6 +752,7 @@ def render_diff_html(diff: RunDiffResult, *, title: str = "OpenPlaytest Regressi
     <span><strong data-zh="门禁结论:">Gate Verdict:</strong> {escape(diff.verdict)}</span>
     <span class="mono" style="color:var(--ink-muted)" data-zh="累计追踪：{len(all_findings)} 项去重缺陷">Total tracked: {len(all_findings)} unique finding(s)</span>
   </div>
+  {_render_warnings_banner(diff)}
 
   <section class="grid-2">
     <div class="panel">
@@ -593,7 +781,8 @@ def render_diff_html(diff: RunDiffResult, *, title: str = "OpenPlaytest Regressi
     </div>
   </section>
 
-  {_render_visual_diff_section(diff)}
+  {_render_visual_diff_section(diff, embed_max_width=embed_max_width, external_dir=Path(output_dir) if (external_assets and output_dir) else None)}
+  {_render_ui_diff_section(diff)}
 
   <section class="panel">
     <div class="panel-head">
@@ -639,10 +828,24 @@ def render_diff_html(diff: RunDiffResult, *, title: str = "OpenPlaytest Regressi
 
 
 def generate_diff_html(
-    diff: RunDiffResult, output_path: str | Path, *, title: str = "OpenPlaytest Regression Diff"
+    diff: RunDiffResult,
+    output_path: str | Path,
+    *,
+    title: str = "OpenPlaytest Regression Diff",
+    embed_max_width: int = 960,
+    external_assets: bool = False,
 ) -> Path:
     """Write the self-contained interactive HTML regression diff dashboard."""
     path = Path(output_path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(render_diff_html(diff, title=title), encoding="utf-8")
+    path.write_text(
+        render_diff_html(
+            diff,
+            title=title,
+            embed_max_width=embed_max_width,
+            external_assets=external_assets,
+            output_dir=path.parent,
+        ),
+        encoding="utf-8",
+    )
     return path

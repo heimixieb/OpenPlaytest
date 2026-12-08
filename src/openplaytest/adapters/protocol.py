@@ -154,6 +154,19 @@ class L2AdapterClient:
     def get_frame_stats(self) -> dict[str, Any]:
         return self._request("get_frame_stats")
 
+    def capture_frame(self, *, max_width: int = 960, fmt: str = "png") -> dict[str, Any] | None:
+        if not self.supports("capture_frame"):
+            return None
+        result = self._request("capture_frame", {"max_width": max_width, "format": fmt})
+        if not isinstance(result, dict):
+            raise RuntimeError("Expected a capture_frame result object")
+        return result
+
+    def set_time_scale(self, scale: float) -> dict[str, Any]:
+        if not self.supports("set_time_scale"):
+            return {"ok": False, "supported": False}
+        return self._request("set_time_scale", {"scale": float(scale)})
+
     def reload_or_relogin(self) -> dict[str, Any]:
         return self._request("reload_or_relogin")
 
@@ -195,14 +208,20 @@ class _ThreadedRPCServer(socketserver.ThreadingTCPServer):
         handlers: dict[str, Callable],
         capabilities: list[str] | tuple[str, ...] | None = None,
         engine: str = "python",
+        *,
+        require_token: bool,
     ) -> None:
         self.token = token.encode("utf-8")
+        self.require_token = require_token
         self.handlers = handlers
         self.capabilities = (
             list(capabilities)
             if capabilities is not None
             else sorted(handlers) or list(DEFAULT_CAPABILITIES)
         )
+        for optional in ("capture_frame", "set_time_scale"):
+            if optional in handlers and optional not in self.capabilities:
+                self.capabilities.append(optional)
         self.engine = engine
         self.stopping = threading.Event()
         self.connections: set[socket.socket] = set()
@@ -258,6 +277,8 @@ class _ThreadedRPCServer(socketserver.ThreadingTCPServer):
         request_id = request.get("id")
         if not isinstance(request_id, (str, int)) or isinstance(request_id, bool):
             return self.reply(None, error="Invalid request ID")
+        if self.require_token and not self.token:
+            return self.reply(request_id, error="Adapter token is required")
         token = request.get("token", "")
         if self.token and (
             not isinstance(token, str)
@@ -287,7 +308,11 @@ class _ThreadedRPCServer(socketserver.ThreadingTCPServer):
 
 
 class L2AdapterServer:
-    """Dispatch to handlers that receive one dictionary of method parameters."""
+    """Dispatch RPC requests on loopback.
+
+    A configured token is always checked. Pass require_token=True to reject
+    requests when no token is configured.
+    """
 
     def __init__(
         self,
@@ -297,12 +322,15 @@ class L2AdapterServer:
         handlers: dict[str, Callable] | None = None,
         capabilities: list[str] | tuple[str, ...] | None = None,
         engine: str = "python",
+        *,
+        require_token: bool = False,
     ) -> None:
         if host not in {"127.0.0.1", "localhost"}:
             raise ValueError("The L2 server only binds to IPv4 loopback")
         self._host = "127.0.0.1"
         self._port = port
         self._token = token
+        self._require_token = require_token
         self._handlers = dict(handlers or {})
         self._capabilities = None if capabilities is None else tuple(capabilities)
         self._engine = engine
@@ -320,7 +348,12 @@ class L2AdapterServer:
             if self._server is not None:
                 return
             server = _ThreadedRPCServer(
-                (self._host, self._port), self._token, self._handlers, self._capabilities, self._engine
+                (self._host, self._port),
+                self._token,
+                self._handlers,
+                self._capabilities,
+                self._engine,
+                require_token=self._require_token,
             )
             thread = threading.Thread(
                 target=server.serve_forever,

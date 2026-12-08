@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field
@@ -21,6 +22,11 @@ STATUS_STILL_REPRODUCING = "STILL_REPRODUCING"
 STATUS_INCONCLUSIVE = "INCONCLUSIVE"
 
 _SEVERITY_ORDER = ("P0", "P1", "P2", "INFO")
+_LOG_CATEGORIES = {"client_error", "server_error"}
+_LOG_TIMESTAMP = re.compile(
+    r"^\s*\[?(?:\d{4}-\d{2}-\d{2}[T ])?\d{2}:\d{2}:\d{2}"
+    r"(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?\]?\s+"
+)
 
 
 @dataclass
@@ -39,8 +45,12 @@ class ReproVerifyResult:
     detail: str = ""
     report_paths: dict[str, str] = field(default_factory=dict)
 
+    @property
+    def lifecycle_state(self) -> str:
+        return self.status.lower()
+
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        return {**asdict(self), "lifecycle_state": self.lifecycle_state}
 
 
 def select_target_finding(
@@ -51,7 +61,13 @@ def select_target_finding(
         raise ValueError("Baseline contains no findings")
     if finding_fingerprint is None:
         severity_rank = {severity: rank for rank, severity in enumerate(_SEVERITY_ORDER)}
-        return min(findings, key=lambda finding: severity_rank.get(finding.get("severity"), 4))
+        return min(
+            findings,
+            key=lambda finding: (
+                not (finding.get("replay_path") or finding.get("repro_actions")),
+                severity_rank.get(finding.get("severity"), len(_SEVERITY_ORDER)),
+            ),
+        )
 
     for finding in findings:
         if finding.get("fingerprint") == finding_fingerprint:
@@ -69,7 +85,7 @@ def select_target_finding(
 
 
 def build_repro_steps(
-    finding: dict[str, Any], baseline_dir: Path
+    finding: dict[str, Any], baseline_dir: Path, run_data: dict[str, Any] | None = None
 ) -> tuple[list[dict[str, Any]], str]:
     steps: list[dict[str, Any]] = []
     source = ""
@@ -82,11 +98,19 @@ def build_repro_steps(
                 source = str(resolved)
                 break
 
-    if not steps and (actions := finding.get("repro_actions")):
+    actions = finding.get("repro_actions")
+    inline_source = "patrol_result.json:repro_actions"
+    if not replay_path and not actions and run_data is not None:
+        actions = run_data.get("steps", [])
+        inline_source = "patrol_result.json:steps"
+
+    if not steps and actions:
         with TemporaryDirectory() as temp_dir:
             trace = Path(temp_dir) / "repro.jsonl"
             with trace.open("w", encoding="utf-8") as stream:
                 for action in actions:
+                    if not isinstance(action, dict):
+                        continue
                     event = action
                     if "type" not in action and "op" in action:
                         event = {"type": "script_step", "payload": action}
@@ -94,11 +118,33 @@ def build_repro_steps(
                             event["ts"] = action["ts"]
                     stream.write(json.dumps(event) + "\n")
             steps, _ = extract_steps_from_repro(trace)
-        source = "patrol_result.json:repro_actions"
+        source = inline_source
 
     if steps:
         steps.append({"op": "wait", "seconds": 0.2})
     return steps, source
+
+
+def _core_log_message(message: str | None) -> str:
+    return " ".join(_LOG_TIMESTAMP.sub("", message or "").casefold().split())
+
+
+def _matches_finding(baseline: dict[str, Any], candidate: Any) -> bool:
+    if candidate.fingerprint == baseline["fingerprint"]:
+        return True
+    category = baseline.get("category")
+    if candidate.category != category:
+        return False
+    if category in _LOG_CATEGORIES:
+        message = _core_log_message(baseline.get("sample_message"))
+        candidate_message = _core_log_message(getattr(candidate, "sample_message", None))
+        if message or candidate_message:
+            return bool(message) and message == candidate_message
+        title = (baseline.get("title") or "").strip()
+        if title.casefold() in {"client error", "server error", ""}:
+            return False
+        return candidate.title == title
+    return candidate.title == baseline["title"]
 
 
 def verify_reproduction(
@@ -122,7 +168,7 @@ def verify_reproduction(
         steps_replayed=0,
     )
     try:
-        repro_steps, result.repro_source = build_repro_steps(finding, result_path.parent)
+        repro_steps, result.repro_source = build_repro_steps(finding, result_path.parent, data)
     except (OSError, ValueError, KeyError, TypeError) as exc:
         result.detail = f"Could not extract reproduction steps: {exc}"
     else:
@@ -134,7 +180,9 @@ def verify_reproduction(
             )
             cfg.brain.kind = "scripted"
             cfg.brain.script_steps = repro_steps
-            cfg.blackbox.relogin_deadlock_check = False
+            category = (finding.get("category") or "").casefold()
+            if "deadlock" not in category and "deadlock" not in result.finding_title.casefold():
+                cfg.blackbox.relogin_deadlock_check = False
             if out_dir is not None:
                 cfg.report.output_dir = str(out_dir)
             patrol = (orchestrator_factory or PatrolOrchestrator)(cfg).run()
@@ -153,11 +201,7 @@ def verify_reproduction(
             result.matched_fingerprints = [
                 candidate.fingerprint
                 for candidate in patrol.findings
-                if candidate.fingerprint == result.finding_fingerprint
-                or (
-                    candidate.category == finding.get("category")
-                    and candidate.title == result.finding_title
-                )
+                if _matches_finding(finding, candidate)
             ]
             if result.matched_fingerprints:
                 result.status = STATUS_STILL_REPRODUCING
@@ -194,6 +238,7 @@ def render_repro_verify_markdown(result: ReproVerifyResult) -> str:
         "",
         f"- Finding: {result.finding_severity} {result.finding_title}",
         f"- Fingerprint: `{result.finding_fingerprint}`",
+        f"- Lifecycle: {result.lifecycle_state}",
         f"- Baseline: `{result.baseline_path}`",
         f"- Reproduction source: {result.repro_source or 'Unavailable'}",
         f"- Steps replayed: {result.steps_replayed}",

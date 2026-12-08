@@ -10,7 +10,7 @@ Virtual-display & headless AI playtesting harness combining:
 
 from __future__ import annotations
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 from openplaytest.types import (
     ActionChunk30Hz,

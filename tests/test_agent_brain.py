@@ -36,6 +36,7 @@ class AgentBrainTest(unittest.TestCase):
         context.adapter.get_state.side_effect = [
             GameStateSnapshot(ts=1, scene="Lobby"),
             GameStateSnapshot(ts=2, scene="Gallery"),
+            GameStateSnapshot(ts=2, scene="Gallery"),
             GameStateSnapshot(ts=3, scene="Gallery"),
         ]
         context.adapter.dump_ui.side_effect = [
@@ -46,7 +47,13 @@ class AgentBrainTest(unittest.TestCase):
         frame = FrameSample(
             ts=2, width=1, height=1, phash="", meta={"screenshot_path": "gallery.png"}
         )
-        context.capture_and_check.side_effect = [(None, []), (None, []), (frame, []), (None, [])]
+        context.capture_and_check.side_effect = [
+            (None, []),
+            (None, []),
+            (None, []),
+            (frame, []),
+            (None, []),
+        ]
         client = Mock(spec=OpenAICompatibleClient)
         decisions = [
             {"op": "click_element", "target": "open_gallery", "reason": "Explore the next room"},

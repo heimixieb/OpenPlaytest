@@ -68,6 +68,64 @@ continue to use `pong` and ignore the new fields. When a legacy server omits
 capabilities, and sets `capabilities_negotiated` to `False`. The inferred list may
 include optional methods that the legacy server does not implement.
 
+### Optional Frame Capture and Time Scale (1.1)
+
+These optional methods extend `openplaytest-rpc/1.1`. Discover them through `ping`
+and call them only when `supports("capture_frame")` or `supports("set_time_scale")`
+is true. A server may append either name to its `capabilities` array. Python
+`L2AdapterServer` automatically advertises each registered optional handler,
+including when an explicit capability list is supplied. Its existing default
+capabilities remain the same for servers without these handlers.
+
+| Method | Params | Result |
+| :--- | :--- | :--- |
+| `capture_frame` | `{"max_width": 960, "format": "png"}` | `{"width": 960, "height": 540, "format": "png", "data_b64": "<base64 PNG>"}` |
+| `set_time_scale` | `{"scale": 2.0}` | `{"ok": true, "scale": 2.0}` |
+
+`capture_frame` captures the rendered game viewport. Width and height are positive
+pixel dimensions matching the decoded image. `data_b64` contains standard Base64
+PNG bytes. `max_width` defaults to 960 and must be positive. Engine adapters cap
+capture width at 960 pixels, preserve aspect ratio with integer rounding, and
+avoid upscaling. They support `format="png"` and report other formats through the
+response envelope's `error`. A headless process or unavailable viewport returns a
+regular RPC error. Unity captures on the main thread after the rendered frame,
+including overlay UI.
+
+Pass an adapter to `ScreenCapturer(adapter=client)` or call `set_adapter(client)`.
+With `prefer_in_game_capture=True` (the default), supported RPC capture is tried
+before OS capture. PNG analysis uses the built-in zero-dependency RGB/RGBA decoder
+and existing image statistics. Successful frames carry
+`meta["capture_source"] = "rpc_capture_frame"`. Unsupported capture, a missing
+result, or any capture/decode error follows the existing OS capture path.
+Explicit synthetic input takes precedence. Set `prefer_in_game_capture=False`
+to select the existing OS capture path directly.
+
+`set_time_scale` accepts a finite numeric `scale`. Engine adapters clamp it to
+`[0.1, 10.0]` and return the applied value. Unreal Engine can further constrain
+that value through world settings. Use `1.0` to restore normal simulation speed.
+This controls engine simulation time. Frame timestamps use wall-clock time.
+
+The wire envelopes and version remain compatible with 1.0 and older 1.1 servers.
+Neither new capability is inferred from the protocol version or the legacy
+seven-capability fallback. When absent, Python `capture_frame()` returns `None`
+and `set_time_scale()` returns `{"ok": false, "supported": false}` without sending
+the optional RPC. A 1.0 client can ignore the added capability names.
+
+All engine adapter calls require explicit enablement, a non-empty shared token,
+and loopback access within a development/debug build. The new methods use the
+same authenticated dispatch as the existing methods.
+
+### Opt-In Semantic Exposure Best Practice
+
+Game teams should expose only interactive UI nodes and explicitly opted-in world
+objects. Use an allowlist, component, group, or metadata flag to choose world
+objects for semantic exposure. Include stable identifiers, actionable roles,
+visibility, enabled state, bounds, and the minimal state needed for test actions.
+Keep traversal rooted in these selected objects and apply depth and size limits.
+Avoid dumping the entire scene graph, which increases payload size and exposes
+irrelevant internal state. Review the selected semantic surface alongside the
+registered action handlers when integrating the adapter.
+
 ---
 
 ## 2. Lumine 2 Native Bridge Protocol

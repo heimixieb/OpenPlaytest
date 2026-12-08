@@ -327,7 +327,17 @@ class ScaffoldTests(TempDirectoryTestCase):
         self.assertEqual(forced["created"], [])
         self.assertEqual(forced["skipped"], [])
         for path, original in originals.items():
-            self.assertEqual(path.read_bytes(), original)
+            if path.name == "openplaytest.toml":
+                import re
+
+                pattern = re.compile(r'token = "[^"]*"')
+                self.assertEqual(
+                    pattern.sub('token = "<TOKEN>"', path.read_text(encoding="utf-8")),
+                    pattern.sub('token = "<TOKEN>"', original.decode("utf-8")),
+                )
+                self.assertNotEqual(path.read_bytes(), original)
+            else:
+                self.assertEqual(path.read_bytes(), original)
 
     def test_init_rejects_unsupported_engine(self) -> None:
         directory = self.root / "invalid-engine"

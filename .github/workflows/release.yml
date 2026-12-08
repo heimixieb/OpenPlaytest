@@ -57,8 +57,14 @@ jobs:
 
           required = {
               "openplaytest/py.typed",
+              "openplaytest/sdk.py",
+              "openplaytest/pytest_plugin.py",
               "openplaytest/demos/buggy_demo.py",
               "openplaytest/demos/visual_demo.py",
+              "openplaytest/core/local_http.py",
+              "openplaytest/core/telemetry.py",
+              "openplaytest/core/trend.py",
+              "openplaytest/core/trend_report.py",
               "openplaytest/core/report_assets/observatory_tokens.css",
               "openplaytest/core/report_assets/report.css",
               "openplaytest/core/report_assets/report.js",
@@ -66,6 +72,8 @@ jobs:
               "openplaytest/core/report_assets/stress_report.js",
               "openplaytest/core/report_assets/diff_report.css",
               "openplaytest/core/report_assets/diff_report.js",
+              "openplaytest/core/report_assets/trend_report.css",
+              "openplaytest/core/report_assets/trend_report.js",
               "openplaytest/core/report_assets/inspector_web.html",
               "openplaytest/core/report_assets/recorder_web.html",
               "openplaytest/adapters/godot4/openplaytest_adapter.gd",

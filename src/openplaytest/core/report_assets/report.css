@@ -57,6 +57,21 @@
 }
 .verdict-pill.pass { color: var(--ok); background: var(--ok-soft); border: 1px solid var(--ok); }
 .verdict-pill.fail { color: var(--p0); background: var(--p0-soft); border: 1px solid var(--p0); }
+.verdict-pill.inconclusive { color: var(--p2); background: var(--p2-soft); border: 1px solid var(--p2); }
+.verdict-pill.aborted { color: var(--ink-muted); background: var(--bg-hover); border: 1px solid var(--border-strong); }
+.dot.soft-fail, .bar-fill.soft-fail { background: var(--p2); }
+.soft-fail-badge {
+  display: inline-block;
+  margin-left: 0.4rem;
+  padding: 0.08rem 0.42rem;
+  font-size: 0.68rem;
+  font-weight: 700;
+  border-radius: 999px;
+  color: var(--p2);
+  background: var(--p2-soft);
+  border: 1px solid var(--p2);
+  vertical-align: middle;
+}
 .verdict-dot {
   width: 7px;
   height: 7px;
@@ -266,7 +281,7 @@
 }
 .step-row {
   display: grid;
-  grid-template-columns: 24px minmax(110px, 1.15fr) minmax(70px, 1fr) 56px;
+  grid-template-columns: 24px minmax(150px, 1.55fr) minmax(60px, 0.7fr) 54px;
   align-items: center;
   gap: 0.6rem;
   padding: 0.48rem 0.6rem;
@@ -284,11 +299,10 @@
 .step-name {
   display: flex;
   align-items: center;
-  gap: 0.4rem;
+  flex-wrap: wrap;
+  gap: 0.35rem;
   font-weight: 600;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  word-break: break-word;
 }
 .step-detail {
   font-size: 0.72rem;

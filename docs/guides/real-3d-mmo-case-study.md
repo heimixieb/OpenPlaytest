@@ -77,6 +77,65 @@ openplaytest validate --load-plugins .\openplaytest.toml
 openplaytest run .\openplaytest.toml
 ```
 
+## Sanitized Quantitative Validation Results (Cloud GPU Wine + DXVK + Xvfb)
+
+The cloud run exercised a real 32.9 GB Windows 3D MMO client against a Go sandbox server. It ran on an Ubuntu Colab runtime with an NVIDIA Tesla T4 (15,360 MiB VRAM), Wine 11.23 WoW64, DXVK 3.2, a 1600×900 Xvfb display, and ffmpeg for replay encoding.
+
+| Measurement | Observed result |
+| --- | --- |
+| Full patrol | 590.81 s across 21 steps. Login to the playable 3D world took 202.06 s. The patrol moved in four directions, interacted with an entity, collected a 67.7 KB live UI tree dump, and probed six UI panels. |
+| Kill-and-relogin deadlock check | **PASS** in 168.98 s. The client returned to the playable 3D world after being forcibly terminated. |
+| Frame telemetry | 21 frames sampled. FPS was 8.20 minimum, 73.61 average, and 90.29 maximum. A low-FPS drop automatically triggered Dashcam, which produced a 1600×900 keyframe and a 401 KB `replay.mp4`. |
+| Frame integrity | All 21 sampled frames (100%) showed rendered 3D content. Pixel standard deviation ranged from 35 to 67, with zero black or blank false frames on Xvfb. |
+| Defects caught | Six distinct client/server exception classes were detected. Examples include `KeyError`, `TypeError`, `ImportError`, `AttributeError`, and ignored server RPCs. |
+
+On Windows, the DX9 client crashed during startup on the isolated service desktop and initialized successfully on a signed-in interactive desktop. The separate Wine run initialized and captured rendered frames on Xvfb. The frame integrity figures apply to that Xvfb run.
+
+### v0.4.0 Scale Hardening Before/After Table
+
+| Measurement | Before | After v0.4.0 hardening |
+| --- | --- | --- |
+| `report.html` with 2,268 startup log lines and 64 findings | 28.84 MB | < 1.2 MB |
+| `agent_brief.md` / `github_issue.md` | 11.12 MB, about 170× GitHub's 64 KB limit | < 60 KB with a strict output budget |
+| `diff_report.html` with three 1600×900 snapshots | 29.28 MB | < 1.5 MB |
+| Single-image 1600×900 visual diff | 2.42 s | < 0.06 s using the Pillow C fast path |
+| Progress during the roughly 10-minute run | 0 lines, risking a CI inactivity timeout | Live step updates plus a heartbeat every 20 s |
+
+### Sanitized patrol summary and configuration
+
+This static JSON excerpt summarizes the observed run for sharing. Field names are illustrative and game-specific data is omitted.
+
+```json
+{
+  "duration_sec": 590.81,
+  "steps": 21,
+  "login_to_world_sec": 202.06,
+  "ui_tree_dump_kb": 67.7,
+  "ui_panel_probes": 6,
+  "kill_and_relogin": {"status": "PASS", "duration_sec": 168.98},
+  "frames_sampled": 21,
+  "fps": {"min": 8.20, "avg": 73.61, "max": 90.29},
+  "frame_integrity": {"rendered": 21, "black_or_blank": 0, "pixel_std_dev_min": 35, "pixel_std_dev_max": 67},
+  "dashcam": {"trigger": "low_fps", "keyframe_size_px": [1600, 900], "video": "replay.mp4", "video_kb": 401},
+  "distinct_defect_classes": 6
+}
+```
+
+Merge these v0.4.0 settings into the corresponding tables in your harness config. Set the invariant's state path and expected value to match your adapter. The example assumes that `get_state().extra.world_ready` is true throughout the gameplay phase being monitored. The context limit bounds the log excerpt, and the capture preference uses in-game frames when the adapter provides them.
+
+```toml
+[blackbox]
+max_context_lines = 20
+
+[capture]
+prefer_in_game_capture = true
+
+[[sentinels.invariants]]
+name = "world_ready"
+path = "extra.world_ready"
+equals = true
+```
+
 ## 1. Startup crash on an isolated desktop
 
 The first symptom was an adapter connection timeout. The runner's child process had actually exited during GUI startup with NTSTATUS `0xC000041D` (`STATUS_FATAL_USER_CALLBACK_EXCEPTION`). Launching the same client from a service put window creation and DirectX initialization on an isolated desktop. The same launch on the signed-in interactive desktop got through initialization. The status describes an exception escaping a user-mode callback and identifies the failure class. The launch environment explained why it happened in this run.

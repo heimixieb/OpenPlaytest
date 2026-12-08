@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Callable, Iterator
-from itertools import islice
 from time import monotonic, sleep
 from typing import Any
 
@@ -17,7 +16,7 @@ from openplaytest.core.llm_client import (
     LLMClientError,
     OpenAICompatibleClient,
 )
-from openplaytest.types import ActionChunk30Hz, GameStateSnapshot, StepResult, UIElement
+from openplaytest.types import ActionChunk30Hz, GameStateSnapshot, RunStatus, StepResult, UIElement
 
 _SYSTEM_PROMPT = (
     "You are an autonomous game playtester. Explore the given goal with safe, reversible "
@@ -76,7 +75,27 @@ def build_observation_prompt(
     history: list[str],
 ) -> str:
     """Summarize the current observation and the agent's recent actions."""
-    visible = (element for element in _ui_nodes(elements or state.ui_tree) if element.visible)
+    nodes: list[UIElement] = []
+    active: list[UIElement] = []
+    interactive = {"button", "input", "tab", "toggle", "checkbox", "slider"}
+    panels = {panel.casefold() for panel in state.active_panels}
+
+    def collect(branch: list[UIElement], in_active_panel: bool = False) -> None:
+        for element in branch:
+            if not element.visible:
+                continue
+            in_panel = in_active_panel or bool(
+                panels.intersection((element.id.casefold(), element.name.casefold()))
+            )
+            nodes.append(element)
+            if in_panel and element.role.casefold() in interactive:
+                active.append(element)
+            collect(element.children, in_panel)
+
+    collect(elements or state.ui_tree)
+    priority = active[:30]
+    priority_ids = {id(e) for e in priority}
+    ui_nodes = priority + [e for e in nodes if id(e) not in priority_ids][:30 - len(priority)]
     observation = {
         "scene": state.scene,
         "position": state.position,
@@ -89,7 +108,7 @@ def build_observation_prompt(
                 "text": element.text[:100],
                 "enabled": element.enabled,
             }
-            for element in islice(visible, 30)
+            for element in ui_nodes
         ],
         "visited_scenes": sorted(visited_scenes),
         "visited_targets": visited_targets,
@@ -117,29 +136,61 @@ class AgentBrain:
     ) -> None:
         self._client = client
         self._sleep_fn = sleep_fn
+        self._deadline = math.inf
+
+    def _should_stop(self, context: PatrolContext) -> bool:
+        cancel_event = getattr(context, "cancel_event", None)
+        if cancel_event is not None and callable(getattr(cancel_event, "is_set", None)):
+            if cancel_event.is_set() is True:
+                context.run_status = RunStatus.ABORTED.value
+                return True
+        if monotonic() >= self._deadline:
+            context.run_status = RunStatus.INCONCLUSIVE.value
+            return True
+        return False
+
+    def _pause(self, context: PatrolContext, seconds: float) -> None:
+        remaining = max(0.0, min(seconds, self._deadline - monotonic()))
+        while remaining > 0 and not self._should_stop(context):
+            # Poll cancellation during waits without requiring a specific event implementation.
+            duration = min(remaining, max(0.0, self._deadline - monotonic()))
+            cancel_event = getattr(context, "cancel_event", None)
+            if (
+                cancel_event is not None
+                and callable(getattr(cancel_event, "is_set", None))
+                and isinstance(cancel_event.is_set(), bool)
+            ):
+                duration = min(duration, 0.1)
+            self._sleep_fn(duration)
+            remaining = max(0.0, remaining - duration)
 
     def run(self, context: PatrolContext) -> list[StepResult]:
         cfg = context.config.agent
+        self._deadline = monotonic() + max(0.0, cfg.max_total_sec)
         client = self._client
+        client_config = None
         if client is None:
-            client = OpenAICompatibleClient(
-                LLMClientConfig(
-                    base_url=cfg.base_url,
-                    model=cfg.model,
-                    api_key=cfg.api_key,
-                    api_key_env=cfg.api_key_env,
-                    max_calls=cfg.max_llm_calls,
-                    timeout_sec=cfg.timeout_sec,
-                )
+            client_config = LLMClientConfig(
+                base_url=cfg.base_url,
+                model=cfg.model,
+                api_key=cfg.api_key,
+                api_key_env=cfg.api_key_env,
+                max_calls=cfg.max_llm_calls,
+                timeout_sec=min(cfg.timeout_sec, max(0.001, cfg.max_total_sec)),
             )
+            client = OpenAICompatibleClient(client_config)
 
         results: list[StepResult] = []
         visited_scenes: set[str] = set()
         visited_targets: list[str] = []
         history: list[str] = []
+        previous_target_action = ""
+        repeat_warning = ""
         consecutive_errors = 0
         interval = 1.0 / max(cfg.hz, 0.05)
         for step_idx in range(1, cfg.max_steps + 1):
+            if self._should_stop(context):
+                break
             started = monotonic()
             name = f"agent_step_{step_idx}"
             state = context.adapter.get_state()
@@ -151,19 +202,39 @@ class AgentBrain:
                 cfg.goal, state, elements, visited_scenes, visited_targets, step_idx,
                 cfg.max_steps, history,
             )
+            if repeat_warning:
+                prompt += f"\nWarning: repeated action/target {repeat_warning!r}; avoid looping."
             images = (
                 [(frame.image_bytes, frame.image_format)]
                 if cfg.send_screenshot and frame is not None and frame.image_bytes else None
             )
+            if self._should_stop(context):
+                break
+            if step_idx > cfg.max_llm_calls:
+                results.append(StepResult(
+                    f"{name}:budget_exhausted", True, monotonic() - started,
+                    "LLM call budget exhausted", data={"stopped": "budget_exhausted"},
+                    soft_failed=True,
+                ))
+                context.run_status = RunStatus.INCONCLUSIVE.value
+                break
             try:
-                decision, _ = client.chat_json(prompt, system_prompt=_SYSTEM_PROMPT, images=images)
+                if client_config is not None:
+                    client_config.timeout_sec = min(
+                        cfg.timeout_sec, max(0.001, self._deadline - monotonic()),
+                    )
+                decision, _ = client.chat_json(
+                    prompt, system_prompt=_SYSTEM_PROMPT, images=images, json_mode=True,
+                )
             except LLMBudgetExceededError:
                 results.append(
                     StepResult(
                         f"{name}:budget_exhausted", True, monotonic() - started,
                         "LLM call budget exhausted", data={"stopped": "budget_exhausted"},
+                        soft_failed=True,
                     )
                 )
+                context.run_status = RunStatus.INCONCLUSIVE.value
                 break
             except (LLMClientError, ValueError) as exc:
                 consecutive_errors += 1
@@ -171,23 +242,43 @@ class AgentBrain:
                 results.append(StepResult(f"{name}:llm_error", False, monotonic() - started, detail))
                 history.append(f"LLM error: {detail[:160]}")
                 if consecutive_errors >= 3:
+                    context.run_status = RunStatus.INCONCLUSIVE.value
                     break
             else:
+                if self._should_stop(context):
+                    break
                 consecutive_errors = 0
                 result = self._apply_decision(context, state, elements, decision, name, started)
                 results.append(result)
+                if self._should_stop(context):
+                    break
                 op = decision.get("op")
                 if result.name == f"{name}:done":
+                    status = (
+                        RunStatus.FAIL if any(not step.ok for step in results) else RunStatus.PASS
+                    )
+                    if getattr(context, "run_status", None) != RunStatus.FAIL.value:
+                        context.run_status = status.value
                     break
-                if result.ok and op == "click_element" and not result.data.get("blocked"):
-                    target = decision["target"]
+                if result.ok and op in {"click_element", "invoke"} and not result.data.get("blocked"):
+                    target = str(decision.get("action") if op == "invoke" else decision.get("target"))
                     if target not in visited_targets:
                         visited_targets.append(target)
+                    identity = f"{op}:{target}"
+                    repeat_warning = identity if identity == previous_target_action else ""
+                    previous_target_action = identity
+                else:
+                    previous_target_action = ""
+                    repeat_warning = ""
                 history.append(f"{result.name}: {result.detail[:160]}")
             if step_idx < cfg.max_steps:
                 remaining = interval - (monotonic() - started)
                 if remaining > 0:
-                    self._sleep_fn(remaining)
+                    self._pause(context, remaining)
+        else:
+            if not self._should_stop(context):
+                context.run_status = RunStatus.INCONCLUSIVE.value
+        self._should_stop(context)
         return results
 
     def _apply_decision(
@@ -197,6 +288,15 @@ class AgentBrain:
         op = str(decision.get("op") or "")
         reason = str(decision.get("reason") or "")
         data = {"decision": decision, "reason": reason}
+        # forbidden_keywords is an auxiliary defense, not a security sandbox.
+        allowed_actions = context.config.agent.allowed_actions
+        if op == "invoke" and allowed_actions and decision.get("action") not in allowed_actions:
+            data.update(blocked=True, guardrail="allowed_actions")
+            return StepResult(
+                f"{name}:blocked", True, monotonic() - started,
+                detail=f"Blocked invoke action {decision.get('action')!r}: not in allowed_actions",
+                data=data, soft_failed=True,
+            )
         keyword = is_action_forbidden(decision, elements, context.config.agent.forbidden_keywords)
         if keyword is not None:
             data.update(blocked=True, keyword=keyword)
@@ -229,14 +329,18 @@ class AgentBrain:
             if not isinstance(target, str) or not target:
                 raise ValueError("click_element requires a target")
             context.recorder.record_action(op, decision)
-            return self._click_element(context, elements, target)
+            outcome = self._click_element(context, elements, target)
+            context.capture_and_check(state=context.adapter.get_state())
+            return outcome
         if op == "invoke":
             action = decision.get("action")
             params = decision.get("params", {})
             if not isinstance(action, str) or not action or not isinstance(params, dict):
                 raise ValueError("invoke requires an action string and a params object")
             context.recorder.record_action(op, decision)
-            return context.adapter.invoke_action(action, params)
+            outcome = context.adapter.invoke_action(action, params)
+            context.capture_and_check(state=context.adapter.get_state())
+            return outcome
         if op == "snapshot":
             label = str(decision.get("label") or name)
             context.recorder.record_action(op, {**decision, "label": label})
@@ -246,11 +350,13 @@ class AgentBrain:
             return {"label": label, "screenshot_path": frame.meta.get("screenshot_path")}
         if op in {"move_keys", "wait"}:
             seconds = float(decision.get("seconds", 0.5))
-            if not math.isfinite(seconds) or seconds < 0:
-                raise ValueError(f"{op} seconds must be finite and nonnegative")
+            if math.isnan(seconds):
+                raise ValueError(f"{op} seconds must not be NaN")
+            seconds = max(0.0, min(seconds, context.config.agent.max_action_seconds))
+            seconds = min(seconds, max(0.0, self._deadline - monotonic()))
             if op == "wait":
                 context.recorder.record_action(op, {**decision, "seconds": seconds})
-                self._sleep_fn(seconds)
+                self._pause(context, seconds)
             else:
                 keys = decision.get("keys")
                 if not isinstance(keys, list) or not keys or not all(
@@ -258,11 +364,14 @@ class AgentBrain:
                 ):
                     raise ValueError("move_keys requires a nonempty list of key names")
                 context.recorder.record_action(op, {**decision, "seconds": seconds})
-                remaining_ticks = round(seconds * 30)
-                while remaining_ticks > 0:
-                    ticks = min(remaining_ticks, 6)
+                remaining_ticks = int(seconds * 30)
+                while remaining_ticks > 0 and not self._should_stop(context):
+                    time_left = self._deadline - monotonic()
+                    ticks = min(remaining_ticks, 6, int(time_left * 30)) if math.isfinite(time_left) else min(remaining_ticks, 6)
+                    if ticks <= 0:
+                        break
                     context.input_driver.execute_chunk_30hz(
-                        ActionChunk30Hz(key_chunks=[keys] * ticks)
+                        ActionChunk30Hz(key_chunks=[keys] * ticks, step_ms=ticks * 1000 // 30)
                     )
                     remaining_ticks -= ticks
                 context.capture_and_check(active_input=True, state=context.adapter.get_state())

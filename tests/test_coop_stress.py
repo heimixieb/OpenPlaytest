@@ -62,14 +62,13 @@ def test_scripted_sync_wait_timeout_returns_failure() -> None:
     emitted, received, timed_out = ScriptedPatrolBrain().run(context)
     assert emitted.ok and emitted.name == "signal:ready"
     assert received.ok and received.name == "wait_signal:ready"
-    assert received.data == {
-        "signal": "ready",
-        "payload": {"count": 3},
-        "sender": "client-0",
-        "role": "host",
-    }
+    assert received.data["signal"] == "ready"
+    assert received.data["payload"] == {"count": 3}
+    assert received.data["sender"] == "client-0"
+    assert received.data["role"] == "host"
+    assert received.data["seq"] == 1
     assert not timed_out.ok
-    assert timed_out.detail == "Timed out waiting for signal 'missing' after 0.01s"
+    assert "Timed out waiting for signal 'missing' after 0.01s" in timed_out.detail
 
 
 def test_cooperative_demo_stress(tmp_path: Path) -> None:

@@ -98,7 +98,10 @@ def test_render_findings(render, patrol: dict[str, Any], tmp_path: Path) -> None
     assert "inventory RPC started" in markdown
     assert "clips/journal/keyframe.png" in markdown
     assert "openplaytest repro-verify" in markdown
-    assert "--config 'config with spaces.toml' --finding fp-crash" in markdown
+    assert (
+        "--config 'config with spaces.toml' --finding fp-crash" in markdown
+        or '--config "config with spaces.toml" --finding fp-crash' in markdown
+    )
 
     filtered = render(patrol, tmp_path, finding_fingerprint="fp-crash")
     assert finding_titles[0] in filtered

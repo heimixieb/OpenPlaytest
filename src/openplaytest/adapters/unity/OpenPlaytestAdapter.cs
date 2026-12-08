@@ -2,6 +2,7 @@ using UnityEngine;
 
 #if DEVELOPMENT_BUILD || UNITY_EDITOR
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Net;
 using System.Net.Sockets;
@@ -33,6 +34,7 @@ public sealed class OpenPlaytestAdapter : MonoBehaviour
     private sealed class Client
     {
         public TcpClient Socket;
+        public bool Failed;
         public readonly List<byte> Line = new List<byte>();
     }
 
@@ -40,6 +42,9 @@ public sealed class OpenPlaytestAdapter : MonoBehaviour
     public sealed class ActionParameters
     {
         public int max_depth = 6;
+        public int max_width = 960;
+        public string format = "png";
+        public float scale = float.NaN;
         public string action = "";
         public string target_id = "";
     }
@@ -69,6 +74,7 @@ public sealed class OpenPlaytestAdapter : MonoBehaviour
         {
             "get_state", "dump_ui", "invoke_action", "drain_errors",
             "get_frame_stats", "reload_or_relogin", "shutdown",
+            "capture_frame", "set_time_scale",
         };
         public int pid;
         public string engine = "unity";
@@ -91,6 +97,21 @@ public sealed class OpenPlaytestAdapter : MonoBehaviour
         public double ts;
         public int width, height;
         public float fps;
+    }
+
+    [Serializable]
+    private sealed class CapturedFrame
+    {
+        public int width, height;
+        public string format = "png";
+        public string data_b64;
+    }
+
+    [Serializable]
+    private sealed class TimeScaleResult
+    {
+        public bool ok = true;
+        public float scale;
     }
 
     [Serializable]
@@ -138,7 +159,15 @@ public sealed class OpenPlaytestAdapter : MonoBehaviour
     private void OnEnable()
     {
         quitRequested = false;
+        if (Environment.GetEnvironmentVariable("OPENPLAYTEST_ADAPTER_ENABLED") != "1")
+            return;
+
         token = Environment.GetEnvironmentVariable("OPENPLAYTEST_ADAPTER_TOKEN") ?? "";
+        if (string.IsNullOrEmpty(token))
+        {
+            Debug.LogWarning("OpenPlaytest adapter requires a non-empty OPENPLAYTEST_ADAPTER_TOKEN.");
+            return;
+        }
         string portOverride = Environment.GetEnvironmentVariable("OPENPLAYTEST_ADAPTER_PORT");
         int port = int.TryParse(portOverride, out int parsedPort) && parsedPort >= 1 && parsedPort <= 65535
             ? parsedPort
@@ -200,6 +229,8 @@ public sealed class OpenPlaytestAdapter : MonoBehaviour
 
     private bool Poll(Client client)
     {
+        if (client.Failed)
+            return false;
         try
         {
             NetworkStream stream = client.Socket.GetStream();
@@ -216,9 +247,9 @@ public sealed class OpenPlaytestAdapter : MonoBehaviour
                     client.Line.Add(current);
                     continue;
                 }
-                byte[] response = Utf8.GetBytes(Dispatch(Utf8.GetString(client.Line.ToArray())));
+                string line = Utf8.GetString(client.Line.ToArray());
                 client.Line.Clear();
-                stream.Write(response, 0, response.Length);
+                StartCoroutine(Respond(client, line));
                 if (quitRequested)
                     break;
             }
@@ -227,6 +258,29 @@ public sealed class OpenPlaytestAdapter : MonoBehaviour
         catch (System.IO.IOException) { return false; }
         catch (SocketException) { return false; }
         catch (DecoderFallbackException) { return false; }
+    }
+
+    private IEnumerator Respond(Client client, string line)
+    {
+        Request request = null;
+        try { request = JsonUtility.FromJson<Request>(line); }
+        catch (ArgumentException) { }
+        // Poll and this coroutine run on Unity's main thread. Read the rendered
+        // viewport only after cameras and overlay UI have finished rendering.
+        if (request != null && request.method == "capture_frame" &&
+            !string.IsNullOrEmpty(token) && string.Equals(token, request.token, StringComparison.Ordinal) &&
+            !Application.isBatchMode)
+            yield return new WaitForEndOfFrame();
+        if (listener == null || !clients.Contains(client))
+            yield break;
+        try
+        {
+            byte[] response = Utf8.GetBytes(Dispatch(line));
+            client.Socket.GetStream().Write(response, 0, response.Length);
+        }
+        catch (System.IO.IOException) { client.Failed = true; }
+        catch (SocketException) { client.Failed = true; }
+        catch (ObjectDisposedException) { client.Failed = true; }
     }
 
     private static string Quote(string value)
@@ -251,7 +305,7 @@ public sealed class OpenPlaytestAdapter : MonoBehaviour
         catch (ArgumentException) { return Reply(null, null, "Invalid JSON request"); }
         if (request == null || request.id == null || string.IsNullOrEmpty(request.method))
             return Reply(null, null, "Invalid request");
-        if (token.Length != 0 && !string.Equals(token, request.token, StringComparison.Ordinal))
+        if (string.IsNullOrEmpty(token) || !string.Equals(token, request.token, StringComparison.Ordinal))
             return Reply(request.id, null, "Invalid token");
         try
         {
@@ -309,6 +363,13 @@ public sealed class OpenPlaytestAdapter : MonoBehaviour
                     height = Screen.height,
                     fps = FramesPerSecond,
                 });
+            case "capture_frame":
+                return JsonUtility.ToJson(CaptureFrame(parameters));
+            case "set_time_scale":
+                if (float.IsNaN(parameters.scale) || float.IsInfinity(parameters.scale))
+                    throw new ArgumentException("Expected a finite scale");
+                Time.timeScale = Mathf.Clamp(parameters.scale, 0.1f, 10f);
+                return JsonUtility.ToJson(new TimeScaleResult { scale = Time.timeScale });
             case "reload_or_relogin":
                 SceneManager.LoadScene(SceneManager.GetActiveScene().buildIndex);
                 return JsonUtility.ToJson(new ActionResult { ok = true, detail = "Reloaded active scene" });
@@ -317,6 +378,51 @@ public sealed class OpenPlaytestAdapter : MonoBehaviour
                 return "{\"ok\":true}";
             default:
                 return null;
+        }
+    }
+
+    private static CapturedFrame CaptureFrame(ActionParameters parameters)
+    {
+        if (parameters.format != "png" || parameters.max_width < 1)
+            throw new ArgumentException("Expected PNG format and a positive max_width");
+        if (Application.isBatchMode || Screen.width <= 0 || Screen.height <= 0)
+            throw new InvalidOperationException("Viewport capture unavailable");
+        Texture2D source = null;
+        Texture2D resized = null;
+        try
+        {
+            source = ScreenCapture.CaptureScreenshotAsTexture();
+            if (source == null)
+                throw new InvalidOperationException("Viewport capture unavailable");
+            int width = Mathf.Min(source.width, Mathf.Clamp(parameters.max_width, 1, 960));
+            int height = Mathf.Max(1, Mathf.RoundToInt(source.height * (float)width / source.width));
+            Texture2D image = source;
+            if (width != source.width)
+            {
+                resized = new Texture2D(width, height, TextureFormat.RGB24, false);
+                Color32[] pixels = source.GetPixels32();
+                var output = new Color32[width * height];
+                for (int y = 0; y < height; ++y)
+                    for (int x = 0; x < width; ++x)
+                        output[y * width + x] = pixels[(y * source.height / height) * source.width +
+                                                       x * source.width / width];
+                resized.SetPixels32(output);
+                resized.Apply();
+                image = resized;
+            }
+            byte[] png = image.EncodeToPNG();
+            if (png == null || png.Length == 0)
+                throw new InvalidOperationException("PNG encoding failed");
+            return new CapturedFrame
+            {
+                width = image.width, height = image.height,
+                data_b64 = Convert.ToBase64String(png),
+            };
+        }
+        finally
+        {
+            if (resized != null) Destroy(resized);
+            if (source != null) Destroy(source);
         }
     }
 

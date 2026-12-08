@@ -77,6 +77,65 @@ openplaytest validate --load-plugins .\openplaytest.toml
 openplaytest run .\openplaytest.toml
 ```
 
+## 脱敏量化验证结果（云端 GPU Wine + DXVK + Xvfb）
+
+本次云端实测使用真实的 32.9 GB Windows 3D MMO 客户端和 Go 沙盒服务端。巡检运行于 Ubuntu Colab 环境，使用 NVIDIA Tesla T4（15,360 MiB 显存）、Wine 11.23 WoW64、DXVK 3.2、1600×900 的 Xvfb 显示和用于回放编码的 ffmpeg。
+
+| 指标 | 实测结果 |
+| --- | --- |
+| 完整巡检 | 共 21 步，耗时 590.81 秒。登录并进入可操控的 3D 世界耗时 202.06 秒。巡检覆盖 3D 场景四向移动、实体交互、67.7 KB 实时 UI 树转储和 6 个 UI 面板探测。 |
+| 强杀与重登死锁检查 | 耗时 168.98 秒，结果为 **PASS**。客户端被强制结束后成功返回可操控的 3D 世界。 |
+| 帧遥测 | 采样 21 帧，FPS 最低 8.20、平均 73.61、最高 90.29。低 FPS 自动触发 Dashcam，生成 1600×900 关键帧和 401 KB 的 `replay.mp4`。 |
+| 帧完整性 | 21 个采样帧全部（100%）呈现已渲染的 3D 内容。像素标准差为 35–67，Xvfb 下误采的黑帧或空白帧为 0。 |
+| 捕获的实际缺陷 | 检出 6 种不同的客户端或服务端异常类别，包括 `KeyError`、`TypeError`、`ImportError`、`AttributeError` 和服务端忽略 RPC。 |
+
+在 Windows 上，DX9 客户端在隔离的服务桌面启动时崩溃，在已登录用户的交互桌面上成功初始化。另一次 Wine 巡检在 Xvfb 上完成初始化并采集到已渲染的帧。上表中的帧完整性数据来自该 Xvfb 巡检。
+
+### v0.4.0 规模优化前后对照
+
+| 指标 | 优化前 | v0.4.0 优化后 |
+| --- | --- | --- |
+| `report.html`（2,268 行启动日志、64 条缺陷记录） | 28.84 MB | < 1.2 MB |
+| `agent_brief.md` / `github_issue.md` | 11.12 MB，约为 GitHub 64 KB 上限的 170 倍 | 严格限制输出体积，< 60 KB |
+| `diff_report.html`（3 张 1600×900 快照） | 29.28 MB | < 1.5 MB |
+| 单张 1600×900 图像差异计算 | 2.42 秒 | 使用 Pillow C 快速路径，< 0.06 秒 |
+| 约 10 分钟巡检中的进度输出 | 0 行，存在 CI 无输出超时风险 | 实时输出步骤进度，每 20 秒输出一次心跳 |
+
+### 脱敏巡检摘要与配置
+
+以下静态 JSON 摘要用于分享本次实测结果，字段名仅作示例，已省略游戏专有数据。
+
+```json
+{
+  "duration_sec": 590.81,
+  "steps": 21,
+  "login_to_world_sec": 202.06,
+  "ui_tree_dump_kb": 67.7,
+  "ui_panel_probes": 6,
+  "kill_and_relogin": {"status": "PASS", "duration_sec": 168.98},
+  "frames_sampled": 21,
+  "fps": {"min": 8.20, "avg": 73.61, "max": 90.29},
+  "frame_integrity": {"rendered": 21, "black_or_blank": 0, "pixel_std_dev_min": 35, "pixel_std_dev_max": 67},
+  "dashcam": {"trigger": "low_fps", "keyframe_size_px": [1600, 900], "video": "replay.mp4", "video_kb": 401},
+  "distinct_defect_classes": 6
+}
+```
+
+将这些 v0.4.0 设置合并到测试配置的对应表中，并按 adapter 的实际返回值填写不变量的状态路径和期望值。示例假定在监控的游戏阶段，`get_state().extra.world_ready` 始终为真。上下文行数限制控制日志摘录的长度。adapter 能提供游戏内帧时，抓帧会优先采用该来源。
+
+```toml
+[blackbox]
+max_context_lines = 20
+
+[capture]
+prefer_in_game_capture = true
+
+[[sentinels.invariants]]
+name = "world_ready"
+path = "extra.world_ready"
+equals = true
+```
+
 ## 1. 隔离桌面上的启动崩溃
 
 最初看到的是 adapter 连接超时。实际情况是，客户端在 GUI 启动阶段已经以 NTSTATUS `0xC000041D`（`STATUS_FATAL_USER_CALLBACK_EXCEPTION`）退出。从 Windows 服务启动时，窗口创建和 DirectX 初始化落在隔离桌面上。同一客户端切换到已登录用户的交互桌面后成功完成初始化。该状态码表示用户态回调中有异常未被处理，现场的启动环境解释了这次崩溃为何发生。

@@ -109,31 +109,49 @@ class ScriptedPatrolBrain:
     def run(self, context: PatrolContext) -> list[StepResult]:
         results = []
         last_data: dict[str, Any] = {}
+        last_signal_seq: dict[str, int] = {}
         for index, original in enumerate(context.config.brain.script_steps, start=1):
             started = monotonic()
             step_name = str(original.get("op") or original.get("kind") or "")
+            step = original
             try:
                 coordinator = getattr(context, "sync_coordinator", None)
-                step = original
                 if coordinator is not None:
                     step = coordinator.resolve_templates(original)
+                from_last_data = step.get("from_last_data", {})
+                step = _resolve_last_result(step, last_data)
                 op = str(step.get("op") or step.get("kind") or "")
                 if op == "invoke_action":
                     op = "invoke"
                 step_name = self._step_name(step, op)
                 if op == "signal" and coordinator is not None:
-                    step = dict(step)
-                    payload = _resolve_last_result(step.get("payload", {}), last_data)
+                    payload = step.get("payload", {})
                     if not isinstance(payload, dict):
                         raise ValueError("signal payload must be a dictionary")
-                    for key, path in step.get("from_last_data", {}).items():
+                    payload = dict(payload)
+                    for key, path in from_last_data.items():
                         template = path if "{" in path else f"{{last_result.{path}}}"
                         payload[key] = _resolve_last_result(template, last_data)
                     step["payload"] = payload
+                if op == "wait_signal" and step.get("after_seq") == "auto":
+                    signal = step.get("name") or step.get("signal")
+                    if isinstance(signal, str):
+                        step["after_seq"] = last_signal_seq.get(signal, 0)
                 context.recorder.record_action(op, dict(step))
                 outcome = self._run_step(context, step, op, index, step_name)
+                if outcome.ok and op in _SYNC_OPS:
+                    signal = outcome.data["signal"]
+                    last_signal_seq[signal] = max(last_signal_seq.get(signal, 0), outcome.data["seq"])
             except Exception as exc:
                 outcome = StepResult(step_name, False, 0.0, str(exc))
+            if not outcome.ok and step.get("continue_on_error", False):
+                outcome.data.update(continued_on_error=True, error=outcome.detail, soft_failed=True)
+                meta = getattr(outcome, "meta", outcome.data)
+                meta["soft_failed"] = True
+                if hasattr(outcome, "soft_failed"):
+                    outcome.soft_failed = True
+                outcome.ok = True
+                outcome.detail = f"Soft failure: {outcome.detail}"
             outcome.elapsed_sec = monotonic() - started
             results.append(outcome)
             last_data = outcome.data
@@ -194,10 +212,6 @@ class ScriptedPatrolBrain:
                     outcome.detail or f"Assertion failed: {step_name}",
                     screenshot_path=outcome.screenshot_path,
                 )
-        if not outcome.ok and step.get("continue_on_error", False):
-            outcome.data.update(continued_on_error=True, error=outcome.detail)
-            outcome.ok = True
-            outcome.detail = f"Soft failure: {outcome.detail}"
         return outcome
 
     def _execute(
@@ -216,24 +230,46 @@ class ScriptedPatrolBrain:
             name = step.get("name") or step.get("signal")
             if not isinstance(name, str) or not name:
                 return StepResult(step_name, False, 0.0, f"{op} requires a signal name")
+            role = getattr(context, "role_name", "")
+            round_value = step.get("round_id")
+            round_id = None if round_value is None else str(round_value)
             if op == "signal":
                 event = coordinator.emit(
                     name,
                     step.get("payload", {}),
                     sender=getattr(context, "client_label", ""),
-                    role=getattr(context, "role_name", ""),
+                    role=role,
+                    round_id=round_id or "",
                 )
             else:
                 timeout = float(step.get("timeout_sec", 30.0))
-                event = coordinator.wait(name, timeout_sec=timeout)
+                after_seq = int(step.get("after_seq", 0))
+                count = step.get("count", 1)
+                consume = step.get("consume", False)
+                if not isinstance(consume, bool):
+                    raise ValueError("consume must be a boolean")
+                event = coordinator.wait(
+                    name,
+                    timeout_sec=timeout,
+                    after_seq=after_seq,
+                    round_id=round_id,
+                    consume=consume,
+                    count=count,
+                )
                 if event is None:
-                    detail = f"Timed out waiting for signal {name!r} after {timeout:.2f}s"
+                    received = coordinator.received_count(name, after_seq=after_seq, round_id=round_id)
+                    detail = (
+                        f"Timed out waiting for signal {name!r} after {timeout:.2f}s "
+                        f"(round_id={round_id!r}, received/expected={received}/{count}, role={role!r})"
+                    )
                     return StepResult(step_name, False, 0.0, detail)
             data = {
                 "signal": name,
                 "payload": event.payload,
                 "sender": event.sender,
                 "role": event.role,
+                "round_id": event.round_id,
+                "seq": event.seq,
             }
             return StepResult(step_name, True, 0.0, data=data)
         if op == "wait_ready":
@@ -391,7 +427,7 @@ class ScriptedPatrolBrain:
 
     @staticmethod
     def _assert_no_errors(context: PatrolContext, step: dict[str, Any]) -> tuple[bool, str]:
-        max_severity = step.get("max_severity", "P0")
+        max_severity = step.get("max_severity", "P0").strip().upper()
         threshold = Severity[max_severity]
         context.drain_logs()
         severities = _SEVERITIES[: _SEVERITIES.index(threshold) + 1]
@@ -409,12 +445,15 @@ class ScriptedPatrolBrain:
             raise ValueError("click_element requires a target")
         timeout = step.get("timeout_sec")
         auto_wait = timeout is not None and float(timeout) > 0
+        role = step.get("role")
         for _ in _poll(step) if auto_wait else (None,):
-            element = _find_element(context.adapter.dump_ui(), str(target))
+            element = _find_element(context.adapter.dump_ui(), str(target), role=role)
             if element is not None:
                 break
         if element is None:
             detail = f"No visible, enabled UI element matches {target!r}"
+            if role is not None:
+                detail += f" with role {role!r}"
             raise ValueError(f"Timed out: {detail}" if auto_wait else detail)
         if element.id:
             try:

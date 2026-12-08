@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import ctypes
 import io
 import json
@@ -120,6 +121,87 @@ def encode_rgb_to_png(width: int, height: int, rgb_bytes: bytes) -> bytes:
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(
         b"IDAT", zlib.compress(scanlines)
     ) + chunk(b"IEND", b"")
+
+
+
+def _decode_capture_png(encoded: bytes) -> tuple[int, int, bytes]:
+    """Decode non-interlaced 8-bit RGB/RGBA engine PNGs using the stdlib."""
+    if not encoded.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise ValueError("Expected a PNG frame")
+    offset = 8
+    compressed = bytearray()
+    width = height = channels = 0
+    ended = False
+    while offset < len(encoded):
+        size = struct.unpack_from(">I", encoded, offset)[0]
+        kind = encoded[offset + 4 : offset + 8]
+        end = offset + 8 + size
+        if end + 4 > len(encoded):
+            raise ValueError("Truncated PNG chunk")
+        payload = encoded[offset + 8 : end]
+        crc = struct.unpack_from(">I", encoded, end)[0]
+        if zlib.crc32(encoded[offset + 4 : end]) != crc:
+            raise ValueError("Invalid PNG checksum")
+        if kind == b"IHDR":
+            if offset != 8 or size != 13:
+                raise ValueError("Invalid PNG header")
+            width, height, depth, color, compression, filtering, interlace = struct.unpack(
+                ">IIBBBBB", payload
+            )
+            if (
+                width <= 0 or height <= 0 or width * height > 16_777_216
+                or depth != 8 or color not in (2, 6)
+                or compression or filtering or interlace
+            ):
+                raise ValueError("Unsupported PNG layout")
+            channels = 3 if color == 2 else 4
+        elif kind == b"IDAT":
+            compressed.extend(payload)
+        elif kind == b"IEND":
+            ended = size == 0
+            break
+        elif kind and not kind[0] & 32:
+            raise ValueError("Unsupported critical PNG chunk")
+        offset = end + 4
+    if not ended or not channels:
+        raise ValueError("Incomplete PNG frame")
+    stride = width * channels
+    expected = (stride + 1) * height
+    decompressor = zlib.decompressobj()
+    scanlines = decompressor.decompress(bytes(compressed), expected + 1)
+    if len(scanlines) != expected or not decompressor.eof or decompressor.unused_data:
+        raise ValueError("Invalid PNG pixel data")
+    rgb = bytearray(width * height * 3)
+    previous = bytearray(stride)
+    for y in range(height):
+        start = y * (stride + 1)
+        filter_type = scanlines[start]
+        if filter_type > 4:
+            raise ValueError("Unsupported PNG filter")
+        row = bytearray(scanlines[start + 1 : start + 1 + stride])
+        if filter_type:
+            for x in range(stride):
+                left = row[x - channels] if x >= channels else 0
+                above = previous[x]
+                upper_left = previous[x - channels] if x >= channels else 0
+                if filter_type == 1:
+                    predictor = left
+                elif filter_type == 2:
+                    predictor = above
+                elif filter_type == 3:
+                    predictor = (left + above) // 2
+                else:
+                    estimate = left + above - upper_left
+                    distances = (
+                        abs(estimate - left), abs(estimate - above), abs(estimate - upper_left)
+                    )
+                    predictor = (left, above, upper_left)[distances.index(min(distances))]
+                row[x] = (row[x] + predictor) & 255
+        dest = y * width * 3
+        for channel in range(3):
+            rgb[dest + channel : dest + width * 3 : 3] = row[channel::channels]
+        previous = row
+    return width, height, bytes(rgb)
 
 
 def _encode_capture_png(width: int, height: int, data: bytes) -> bytes:
@@ -371,6 +453,8 @@ class ScreenCapturer:
         window_title: str = "",
         analysis_size: tuple[int, int] = (64, 36),
         allow_desktop_fallback: bool = False,
+        adapter: Any = None,
+        prefer_in_game_capture: bool = True,
     ) -> None:
         if resolution and "x" in resolution.lower():
             parts = resolution.lower().split("x", 1)
@@ -386,6 +470,11 @@ class ScreenCapturer:
         self.window_title = window_title
         self.analysis_size = analysis_size
         self.allow_desktop_fallback = allow_desktop_fallback
+        self.adapter = adapter
+        self.prefer_in_game_capture = prefer_in_game_capture
+
+    def set_adapter(self, adapter: Any) -> None:
+        self.adapter = adapter
 
     def rebind_target(self, target_pid: int | None = None, *, hwnd: int | None = None) -> None:
         self.target_pid = target_pid
@@ -435,6 +524,33 @@ class ScreenCapturer:
     ) -> FrameSample:
         ts = time.time()
         frame_meta = dict(meta or {})
+        if synthetic_rgb is None and self.prefer_in_game_capture and self.adapter is not None:
+            try:
+                if getattr(self.adapter, "supports", lambda _: False)("capture_frame"):
+                    result = self.adapter.capture_frame(max_width=960)
+                    if result is not None:
+                        if result["format"] != "png":
+                            raise ValueError("Expected PNG capture format")
+                        encoded = base64.b64decode(result["data_b64"], validate=True)
+                        width, height, data = _decode_capture_png(encoded)
+                        if (width, height) != (result["width"], result["height"]):
+                            raise ValueError("Capture dimensions do not match PNG")
+                        aw, ah, sampled = _downsample_rgb(width, height, data, *self.analysis_size)
+                        pixels = memoryview(sampled)
+                        mean, dominant = _rgb_statistics(
+                            zip(pixels[::3], pixels[1::3], pixels[2::3], strict=True)
+                        )
+                        frame_meta["capture_source"] = "rpc_capture_frame"
+                        frame_meta["capture_backend"] = "rpc_capture_frame"
+                        return FrameSample(
+                            ts=ts, width=width, height=height,
+                            phash=compute_phash_from_grid(_luminance_grid(aw, ah, sampled)),
+                            mean_rgb=mean, dominant_ratio=dominant,
+                            image_bytes=encoded, image_format="png", meta=frame_meta,
+                        )
+            except Exception:
+                # Optional RPC failures use the same OS capture fallback as before.
+                pass
         backends = ("mss", "pillow") if self.backend == "auto" else (self.backend,)
         if (
             self.backend == "auto"

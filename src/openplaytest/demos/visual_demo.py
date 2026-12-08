@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import os
 import sys
 import time
@@ -10,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from openplaytest.adapters import L2AdapterServer
+from openplaytest.core.visual_diff import encode_png_rgb
 from openplaytest.demos.buggy_demo import TownSquare
 
 
@@ -26,6 +28,30 @@ class VisualTownSquare(TownSquare):
         super().__init__(client_log, server_log, shared_room_file=shared_room_file)
         self.last_event: str = "Ready — awaiting AI playtest actions"
         self.event_count: int = 0
+        self.time_scale: float = 1.0
+
+    def set_time_scale(self, params: dict[str, Any]) -> dict[str, Any]:
+        raw = float(params.get("scale", 1.0))
+        clamped = max(0.1, min(10.0, raw))
+        with self.lock:
+            self.time_scale = clamped
+        return {"ok": True, "scale": clamped}
+
+    def capture_frame(self, params: dict[str, Any]) -> dict[str, Any]:
+        max_width = max(32, min(960, int(params.get("max_width", 320))))
+        width = min(max_width, 320)
+        height = max(18, int(width * 9 / 16))
+        with self.lock:
+            rgb = self.synthetic_rgb or (27, 58, 45)
+        r, g, b = int(rgb[0]), int(rgb[1]), int(rgb[2])
+        raw_rgb = bytes([r, g, b]) * (width * height)
+        png_bytes = encode_png_rgb(width, height, raw_rgb)
+        return {
+            "width": width,
+            "height": height,
+            "format": "png",
+            "data_b64": base64.b64encode(png_bytes).decode("ascii"),
+        }
 
     def invoke_action(self, params: dict[str, Any]) -> dict[str, Any]:
         result = super().invoke_action(params)
@@ -237,6 +263,8 @@ def main(argv: list[str] | None = None) -> int:
             "drain_errors": game.drain_errors,
             "get_frame_stats": game.get_frame_stats,
             "reload_or_relogin": game.reload,
+            "capture_frame": game.capture_frame,
+            "set_time_scale": game.set_time_scale,
             "shutdown": game.shutdown,
         },
     )

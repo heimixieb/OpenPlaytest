@@ -128,12 +128,12 @@ class MCPServerTests(unittest.TestCase):
                 self.assertEqual(content["type"], "text")
                 return json.loads(content["text"])
 
-            initialized = request("initialize")
+            initialized = request("initialize", {"protocolVersion": "2024-11-05"})
             self.assertEqual(initialized["protocolVersion"], "2024-11-05")
             self.assertEqual(initialized["serverInfo"]["name"], "openplaytest")
             self.assertIn("tools", initialized["capabilities"])
             tools = request("tools/list")["tools"]
-            self.assertEqual(len(tools), 8)
+            self.assertEqual(len(tools), 11)
             self.assertEqual(
                 {tool["name"] for tool in tools},
                 {
@@ -141,6 +141,9 @@ class MCPServerTests(unittest.TestCase):
                     "playtest_dump_ui",
                     "playtest_invoke_action",
                     "playtest_click",
+                    "playtest_click_element",
+                    "playtest_wait_for",
+                    "playtest_move_keys",
                     "playtest_capture",
                     "playtest_drain_findings",
                     "playtest_restart_client",
@@ -148,7 +151,7 @@ class MCPServerTests(unittest.TestCase):
                 },
             )
             self.assertEqual(call("playtest_get_state")["scene"], "l0_blackbox")
-            self.assertEqual(call("playtest_dump_ui"), {"elements": []})
+            self.assertEqual(call("playtest_dump_ui")["elements"], [])
             (finding,) = call("playtest_drain_findings")["findings"]
             self.assertEqual(finding["category"], "server_error")
             self.assertEqual(finding["sample_message"], "[ERROR] rpc ignored")

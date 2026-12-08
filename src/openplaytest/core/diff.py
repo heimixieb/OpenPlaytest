@@ -6,6 +6,7 @@ import json
 import re
 from dataclasses import asdict, dataclass, field
 from html import escape
+from inspect import Parameter, signature
 from pathlib import Path
 from typing import Any
 
@@ -14,8 +15,10 @@ from openplaytest.core.visual_diff import (
     IgnoreRegion,
     VisualDiffItem,
     _heatmap_paths,
+    collect_run_ui_trees,
     compare_png_files,
     compare_run_snapshots,
+    compare_ui_trees,
     parse_ignore_region,
 )
 
@@ -84,6 +87,10 @@ class RunDiffResult:
     visual_diffs: list[VisualDiffItem] = field(default_factory=list)
     max_visual_diff_pct: float | None = None
     ignore_regions: list[dict[str, Any]] = field(default_factory=list)
+    min_ssim: float | None = None
+    quarantine_steps: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    ui_diffs: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -259,8 +266,14 @@ def compare_run_dicts(
     baseline_path: str = "",
     candidate_path: str = "",
     fail_on_new: str = "P0",
+    max_visual_diff_pct: float | None = None,
+    ignore_regions: list[str | IgnoreRegion] | None = None,
+    heatmap_dir: str | Path | None = None,
+    min_ssim: float | None = None,
+    include_keyframes: bool = False,
+    quarantine_steps: set[str] | None = None,
 ) -> RunDiffResult:
-    """Compare findings, telemetry, and completion counts from two runs."""
+    """Compare findings, telemetry, completion counts, and captured UI from two runs."""
     baseline_stress = _is_stress(baseline)
     candidate_stress = _is_stress(candidate)
     mode = "stress" if baseline_stress else "single"
@@ -300,9 +313,45 @@ def compare_run_dicts(
         fail_on_new=fail_on_new.upper(),
         passed=False,
         verdict="",
+        max_visual_diff_pct=max_visual_diff_pct,
+        min_ssim=min_ssim,
+        quarantine_steps=sorted(quarantine_steps or ()),
     )
+    regions = [
+        region if isinstance(region, IgnoreRegion) else parse_ignore_region(region)
+        for region in ignore_regions or []
+    ]
+    diff.ignore_regions = [asdict(region) for region in regions]
+    diff.visual_diffs = compare_run_snapshots(
+        baseline,
+        _run_directory(baseline_path),
+        candidate,
+        _run_directory(candidate_path),
+        heatmap_dir=Path(heatmap_dir) if heatmap_dir is not None else None,
+        ignore_regions=regions,
+        max_diff_pct=max_visual_diff_pct,
+        include_keyframes=include_keyframes,
+    )
+    if (max_visual_diff_pct is not None or min_ssim is not None) and not any(
+        item.baseline_path and item.candidate_path for item in diff.visual_diffs
+    ):
+        diff.warnings.append(
+            "Visual gate requested but 0 snapshot pairs were found. "
+            "Check that both runs captured screenshots with matching labels."
+        )
+    before_trees = collect_run_ui_trees(baseline)
+    after_trees = collect_run_ui_trees(candidate)
+    diff.ui_diffs = [
+        {"label": label, **compare_ui_trees(before_trees[label], after_trees[label])}
+        for label in sorted(before_trees.keys() & after_trees.keys())
+    ]
     diff.passed, diff.verdict = evaluate_diff_gate(diff, fail_on_new)
     return diff
+
+
+def _run_directory(result_path: str) -> Path:
+    path = Path(result_path)
+    return path if path.is_dir() else path.parent
 
 
 def compare_runs(
@@ -313,34 +362,26 @@ def compare_runs(
     max_visual_diff_pct: float | None = None,
     ignore_regions: list[str | IgnoreRegion] | None = None,
     heatmap_dir: str | Path | None = None,
+    min_ssim: float | None = None,
+    include_keyframes: bool = False,
+    quarantine_steps: set[str] | None = None,
 ) -> RunDiffResult:
     """Load patrol or stress results from files or run directories and compare them."""
     baseline, baseline_path = load_patrol_result_json(baseline_target)
     candidate, candidate_path = load_patrol_result_json(candidate_target)
-    diff = compare_run_dicts(
+    return compare_run_dicts(
         baseline,
         candidate,
         baseline_path=str(baseline_path),
         candidate_path=str(candidate_path),
         fail_on_new=fail_on_new,
+        max_visual_diff_pct=max_visual_diff_pct,
+        ignore_regions=ignore_regions,
+        heatmap_dir=heatmap_dir,
+        min_ssim=min_ssim,
+        include_keyframes=include_keyframes,
+        quarantine_steps=quarantine_steps,
     )
-    regions = [
-        region if isinstance(region, IgnoreRegion) else parse_ignore_region(region)
-        for region in ignore_regions or []
-    ]
-    diff.visual_diffs = compare_run_snapshots(
-        baseline,
-        baseline_path.parent,
-        candidate,
-        candidate_path.parent,
-        heatmap_dir=Path(heatmap_dir) if heatmap_dir is not None else None,
-        ignore_regions=regions,
-        max_diff_pct=max_visual_diff_pct,
-    )
-    diff.max_visual_diff_pct = max_visual_diff_pct
-    diff.ignore_regions = [asdict(region) for region in regions]
-    diff.passed, diff.verdict = evaluate_diff_gate(diff, fail_on_new)
-    return diff
 
 
 def evaluate_diff_gate(diff: RunDiffResult, fail_on_new: str = "P0") -> tuple[bool, str]:
@@ -361,16 +402,31 @@ def evaluate_diff_gate(diff: RunDiffResult, fail_on_new: str = "P0") -> tuple[bo
         if cand_failed > base_failed:
             unit = {"single": "steps", "stress": "clients", "mixed": "steps/clients"}[diff.mode]
             reasons.append(f"failed {unit} increased from {base_failed} to {cand_failed}")
+    quarantine = set(diff.quarantine_steps)
+    gated_visual_diffs = [
+        item for item in diff.visual_diffs
+        if item.label not in quarantine and re.sub(r"#\d+$", "", item.label) not in quarantine
+    ]
     if diff.max_visual_diff_pct is not None:
         limit = diff.max_visual_diff_pct
         options += f", --max-visual-diff {limit:.2f}%"
-        regressed = sum(item.status == "regressed" for item in diff.visual_diffs)
-        mismatched = sum(item.status == "size_mismatch" for item in diff.visual_diffs)
+        regressed = sum(item.status == "regressed" for item in gated_visual_diffs)
+        mismatched = sum(item.status == "size_mismatch" for item in gated_visual_diffs)
         if regressed:
             reasons.append(f"{regressed} visual snapshot(s) exceeded {limit:.2f}% diff limit")
         if mismatched:
             reasons.append(f"{mismatched} visual snapshot(s) changed dimensions")
-    elif threshold == "NONE":
+    if diff.min_ssim is not None:
+        limit = diff.min_ssim
+        options += f", --min-ssim {limit:g}"
+        below_limit = [
+            f"{item.label} ({item.ssim:.4f})"
+            for item in gated_visual_diffs
+            if item.ssim is not None and item.ssim < limit
+        ]
+        if below_limit:
+            reasons.append(f"SSIM below {limit:g} for {', '.join(below_limit)}")
+    if threshold == "NONE" and diff.max_visual_diff_pct is None and diff.min_ssim is None:
         return True, "Diff gate disabled (--fail-on-new none)"
     if reasons:
         return False, f"Diff gate failed ({options}): {', '.join(reasons)}"
@@ -409,6 +465,9 @@ def render_diff_markdown(
     badge, color = ("No Regressions", "brightgreen") if diff.passed else ("Regression Detected", "red")
     badge_url = f"https://img.shields.io/badge/OpenPlaytest-{badge.replace(' ', '%20')}-{color}.svg"
     lines = [DIFF_SUMMARY_MARKER, f"# {_markdown_text(title)}", "", f"![{badge}]({badge_url})", ""]
+    if diff.warnings:
+        lines.extend(f"> **Warning:** {_markdown_text(warning)}" for warning in diff.warnings)
+        lines.append("")
     for label, run_id, project, path in (
         ("Baseline", diff.baseline_run_id, diff.baseline_project, diff.baseline_path),
         ("Candidate", diff.candidate_run_id, diff.candidate_project, diff.candidate_path),
@@ -443,8 +502,8 @@ def render_diff_markdown(
     if diff.visual_diffs:
         lines.extend((
             "", "## Visual Snapshot Diff", "",
-            "| Snapshot | Status | Changed % | RMSE | Dimensions |",
-            "| --- | --- | ---: | ---: | --- |",
+            "| Snapshot | Status | Changed % | RMSE | SSIM | Dimensions |",
+            "| --- | --- | ---: | ---: | ---: | --- |",
         ))
         for item in diff.visual_diffs:
             sizes = [f"{width}×{height}" for width, height in dict.fromkeys(
@@ -455,6 +514,7 @@ def render_diff_markdown(
                 item.status,
                 _format_decimal(item.changed_pct, suffix="%"),
                 _format_decimal(item.rmse),
+                f"{item.ssim:.4f}" if item.ssim is not None else "—",
                 " → ".join(sizes) or "—",
             ))
 
@@ -483,10 +543,15 @@ def render_diff_markdown(
 
 
 def write_diff_bundle(
-    diff: RunDiffResult, output_dir: str | Path, *, title: str = "OpenPlaytest Regression Diff"
+    diff: RunDiffResult,
+    output_dir: str | Path,
+    *,
+    title: str = "OpenPlaytest Regression Diff",
+    embed_max_width: int = 960,
+    external_assets: bool = False,
 ) -> dict[str, str]:
     """Write the JSON result and its Markdown and HTML reports."""
-    from openplaytest.core.diff_report import generate_diff_html
+    from openplaytest.core import diff_report
 
     directory = Path(output_dir)
     directory.mkdir(parents=True, exist_ok=True)
@@ -511,5 +576,22 @@ def write_diff_bundle(
     html_path = directory / "diff_report.html"
     json_path.write_text(json.dumps(diff.to_dict(), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     md_path.write_text(render_diff_markdown(diff, title=title) + "\n", encoding="utf-8")
-    generate_diff_html(diff, html_path, title=title)
+    report_options = {"embed_max_width": embed_max_width, "external_assets": external_assets}
+    generate_options = _supported_report_options(diff_report.generate_diff_html, report_options)
+    render_html = getattr(diff_report, "render_diff_html", None)
+    render_options = _supported_report_options(render_html, report_options) if render_html else {}
+    if render_options.keys() - generate_options.keys():
+        html_path.write_text(render_html(diff, title=title, **render_options), encoding="utf-8")
+    else:
+        diff_report.generate_diff_html(diff, html_path, title=title, **generate_options)
     return {"json": str(json_path), "markdown": str(md_path), "html": str(html_path)}
+
+
+def _supported_report_options(renderer, options: dict[str, Any]) -> dict[str, Any]:
+    parameters = signature(renderer).parameters
+    if any(parameter.kind == Parameter.VAR_KEYWORD for parameter in parameters.values()):
+        return options
+    return {
+        key: value for key, value in options.items()
+        if key in parameters and parameters[key].kind != Parameter.POSITIONAL_ONLY
+    }

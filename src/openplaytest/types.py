@@ -15,6 +15,13 @@ class Severity(str, Enum):
     INFO = "INFO"
 
 
+class RunStatus(str, Enum):
+    PASS = "PASS"
+    FAIL = "FAIL"
+    INCONCLUSIVE = "INCONCLUSIVE"
+    ABORTED = "ABORTED"
+
+
 class FindingCategory(str, Enum):
     CLIENT_ERROR = "client_error"
     SERVER_ERROR = "server_error"
@@ -25,6 +32,7 @@ class FindingCategory(str, Enum):
     PERF_REGRESSION = "perf_regression"
     ASSERTION_FAILED = "assertion_failed"
     GUARDRAIL_VIOLATION = "guardrail_violation"
+    INVARIANT_VIOLATION = "invariant_violation"
 
 
 class AdapterLevel(str, Enum):
@@ -179,6 +187,7 @@ class Finding:
     replay_path: str | None = None
     repro_actions: list[dict[str, Any]] = field(default_factory=list)
     meta: dict[str, Any] = field(default_factory=dict)
+    lifecycle_state: str = "detected"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -197,6 +206,7 @@ class Finding:
             "replay_path": self.replay_path,
             "repro_actions": list(self.repro_actions),
             "meta": dict(self.meta),
+            "lifecycle_state": self.lifecycle_state,
         }
 
 
@@ -210,6 +220,7 @@ class StepResult:
     detail: str = ""
     screenshot_path: str | None = None
     data: dict[str, Any] = field(default_factory=dict)
+    soft_failed: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -231,6 +242,8 @@ class PatrolResult:
     telemetry: dict[str, Any] = field(default_factory=dict)
     report_paths: dict[str, str] = field(default_factory=dict)
     snapshots: dict[str, str] = field(default_factory=dict)
+    snapshot_ui_trees: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    status: str = RunStatus.PASS.value
 
     @property
     def elapsed_sec(self) -> float:
@@ -248,6 +261,7 @@ class PatrolResult:
         return {
             "run_id": self.run_id,
             "ok": self.ok,
+            "status": self.status,
             "adapter_level": self.adapter_level.value,
             "brain_name": self.brain_name,
             "started_ts": self.started_ts,

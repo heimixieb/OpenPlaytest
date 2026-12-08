@@ -111,4 +111,6 @@ def test_engine_adapter_capability_contract(
     assert re.search(version_field, source)
     capabilities = re.search(capabilities_field, source)
     assert capabilities is not None
-    assert set(re.findall(r'"([a-z_]+)"', capabilities[1])) == set(DEFAULT_CAPABILITIES)
+    actual = set(re.findall(r'"([a-z_]+)"', capabilities[1]))
+    assert set(DEFAULT_CAPABILITIES).issubset(actual)
+    assert {"capture_frame", "set_time_scale"}.issubset(actual)

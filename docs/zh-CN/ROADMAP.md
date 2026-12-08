@@ -12,7 +12,7 @@
 - [x] 支持逐步接入的 L0/L2 适配器、Godot 4 和 Unity 插件模板，以及发布保护
 - [x] 可运行的 `openplaytest demo`，端到端捕获预设的客户端、服务端、画面、卡死和性能问题
 
-## 第二阶段：真实 3D 游戏与云端 GPU 环境加固（进行中）
+## 第二阶段：真实 3D 游戏与云端 GPU 环境加固（已完成 ✅）
 
 - [x] 零依赖的纯 Python PNG 编码，可选用 `ffmpeg` 将录像片段导出为 MP4
 - [x] 使用内嵌 HTML5 视频播放器播放导出的 MP4 录像片段
@@ -24,7 +24,6 @@
 - [x] 可复用的 GitHub Action（`action.yml`），以及用于发布 PR 摘要评论并执行严重级别门禁的 `openplaytest summarize`
 - [x] 将可选的 VLM 画面异常判定模块接入 `PlaytestConfig`（`[vlm_judge]` / `OPENPLAYTEST_VLM_*`）和 `PatrolOrchestrator`
 - [x] Colab GPU Notebook、基准测试工具，以及在 Colab T4 + Xvfb 环境中的实际运行验证（[基准测试记录](BENCHMARK.md)）
-- [ ] 在 Colab L4/A100 云端环境中运行 `Lumine 2 Server + Xvfb + Wine + DXVK`，完成实际基准测试
 
 ## 第三阶段：引擎生态与社区发布（进行中）
 
@@ -70,8 +69,19 @@
 - [x] 发布双语[真实 3D MMO 自动化 QA 实战复盘](guides/real-3d-mmo-case-study.md)与全部 4 篇中文引擎专题教程。
 - [x] 内置零依赖 `tkinter` 2D 可视化演示（`openplaytest demo --visual`）并录制端到端实机演示动画（`docs/assets/showcase.gif`）。
 
-## 第 6 阶段（`v0.4.0+`）— 远期生态与云端运行器
+## 第 6 阶段（`v0.4.0`，已完成 ✅）— 证据框架加固、安全机制对齐与闭环 QA
 
-- [ ] 面向 Unity/UE5 编辑器构建及 Lumine 2 + Wine + DXVK 实测的自托管 Windows/GPU CI 运行器。
-- [ ] 在像素对比之外增加可选的 SSIM / UI 结构树差异对比。
+- [x] 提供四态 `RunStatus`（`PASS`、`FAIL`、`INCONCLUSIVE`、`ABORTED`），限制双端黑盒的证据保留量，并按 Token 预算导出。
+- [x] Godot 4、Unity 和 Unreal Engine 5 适配器统一要求绑定回环地址、显式启用和非空令牌。`openplaytest init` 生成随机令牌，Inspector 和 Recorder 统一请求与文件保存保护。
+- [x] 新增 `AgentBrain` 动作允许列表（`allowed_actions`），默认 `send_screenshot = false`。
+- [x] 同时支持 MCP `2026-07-28` 无状态 `server/discover` 和旧版协议流程，共 11 个工具。`openplaytest-rpc/1.1` 增加可选的 `capture_frame` 与 `set_time_scale`。
+- [x] 发布 Visual Diff v2，提供 Pillow 快速路径、L2 SSIM 及 L3 语义 UI 树差异对比。
+- [x] 新增 Business Invariant Sentinel（业务不变量检测器）、`openplaytest trend` 和 `flaky_quarantine.json`。
+- [x] 发布 Python Fluent SDK、`pytest` fixture 和 `openplaytest init --engine python`。
+- [x] 记录证据闭环和编码智能体的运行、导出、复验流程。新增 60 秒 `uvx` 快速上手和 30 秒 AI Agent 接入提示词，明确平台隔离边界和三级验证矩阵。
+
+## 第 7 阶段（`v0.5.0+`）— 生态扩展与云端运行器
+
+- [ ] 面向 Unity/UE5 编辑器构建和 Lumine 2 + Wine + DXVK 实测的自托管 Windows/GPU CI 运行器。
+- [ ] 在 Colab L4/A100 实际运行 Lumine 2 Server 与 Xvfb + Wine + DXVK 并完成基准测试。
 - [ ] 社区引擎适配器扩展（Cocos Creator、Bevy、LÖVE、HTML5/WebGL）。

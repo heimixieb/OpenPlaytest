@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 import sys
+import time
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from typing import Any, TextIO
 
+import openplaytest
 from openplaytest.core.blackbox import DualSideBlackbox
 from openplaytest.core.capture import ScreenCapturer
 from openplaytest.core.exporter import (
@@ -18,7 +22,9 @@ from openplaytest.core.exporter import (
 )
 from openplaytest.types import DisplayRunner, GameAdapter, InputDriver
 
-_PROTOCOL_VERSION = "2024-11-05"
+_PROTOCOL_VERSIONS = ("2026-07-28", "2025-11-25", "2024-11-05")
+_PROTOCOL_VERSION_META = "io.modelcontextprotocol/protocolVersion"
+_SELECTOR_FIELDS = ("id", "name", "text", "role")
 _ACTION_SCHEMA = {"action": {"type": "string"}, "params": {"type": "object"}}
 _CLICK_SCHEMA = {
     "x": {"type": "integer"},
@@ -43,12 +49,54 @@ def _tool(
 
 _TOOLS = [
     _tool("get_state", "Get the current game state."),
-    _tool("dump_ui", "Get the semantic UI tree."),
+    _tool(
+        "dump_ui",
+        "Get semantic UI elements with optional filters. "
+        "Counts reflect matches before and after the limit.",
+        {
+            "filter": {"type": "string"},
+            "role": {"type": "string"},
+            "max_depth": {"type": "integer", "minimum": 0, "default": 6},
+            "limit": {"type": "integer", "minimum": 0, "default": 100},
+            "visible_only": {"type": "boolean", "default": False},
+        },
+    ),
     _tool("invoke_action", "Invoke a semantic game action.", _ACTION_SCHEMA, "action"),
     _tool("click", "Click absolute screen coordinates.", _CLICK_SCHEMA, "x", "y"),
     _tool("capture", "Capture the current game frame."),
     _tool("drain_findings", "Poll logs and return the current findings."),
     _tool("restart_client", "Restart the game client and reconnect the adapter."),
+    _tool(
+        "click_element",
+        "Find and click a visible UI element by id, name, or text.",
+        {
+            "target": {"type": "string"},
+            "role": {"type": "string"},
+            "timeout_sec": {"type": "number", "default": 3.0},
+        },
+        "target",
+    ),
+    _tool(
+        "wait_for",
+        "Wait until all supplied scene, visible element, and panel conditions match.",
+        {
+            "scene": {"type": "string"},
+            "element": {"type": "string"},
+            "panel": {"type": "string"},
+            "timeout_sec": {"type": "number", "default": 5.0},
+            "poll_interval_sec": {"type": "number", "exclusiveMinimum": 0, "default": 0.2},
+        },
+    ),
+    _tool(
+        "move_keys",
+        "Hold movement keys together, or tap them when seconds is zero.",
+        {
+            "keys": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+            "seconds": {"type": "number"},
+        },
+        "keys",
+        "seconds",
+    ),
     _tool(
         "export_agent_brief",
         "Export a structured Coding-Agent bug-fix brief from a completed patrol run "
@@ -84,6 +132,71 @@ def _text_content(value: Any) -> dict[str, Any]:
     return {"content": [{"type": "text", "text": json.dumps(value, ensure_ascii=False)}]}
 
 
+def _tool_response(response: dict[str, Any]) -> dict[str, Any]:
+    result = _text_content(response)
+    if response.get("ok") is False:
+        result["isError"] = True
+    return result
+
+
+def _string_arg(args: dict[str, Any], key: str) -> str | None:
+    value = args.get(key)
+    if key in args and not isinstance(value, str):
+        raise ValueError(f"Expected {key} to be a string")
+    return value
+
+
+def _number_arg(args: dict[str, Any], key: str, default: float | None = None) -> float:
+    value = args.get(key, default)
+    if type(value) not in (int, float) or not math.isfinite(value):
+        raise ValueError(f"Expected {key} to be a finite number")
+    return float(value)
+
+
+def _ui_elements(
+    elements: Iterable[Any], depth: int = 0, visible: bool = True
+) -> Iterator[tuple[dict[str, Any], int, bool]]:
+    for element in elements:
+        data = element if isinstance(element, dict) else element.to_dict()
+        children = data.get("children", ())
+        element_depth = data.get("depth", depth)
+        element_visible = visible and bool(data.get("visible", data.get("is_visible", True)))
+        fields = {key: value for key, value in data.items() if key != "children"}
+        yield fields, element_depth, element_visible
+        if children:
+            yield from _ui_elements(children, depth + 1, element_visible)
+
+
+def _find_element(
+    elements: Iterable[tuple[dict[str, Any], int, bool]],
+    target: str,
+    role: str | None = None,
+) -> dict[str, Any] | None:
+    target = target.casefold()
+    partial = None
+    for element, _, visible in elements:
+        if not visible or (role is not None and element.get("role") != role):
+            continue
+        labels = [str(element.get(field) or "").casefold() for field in _SELECTOR_FIELDS[:3]]
+        if target in labels:
+            return element
+        if partial is None and any(target in label for label in labels):
+            partial = element
+    return partial
+
+
+def _poll(check: Callable[[], Any], timeout: float, interval: float) -> Any:
+    deadline = time.monotonic() + timeout
+    while True:
+        match = check()
+        if match:
+            return match
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None
+        time.sleep(min(interval, remaining))
+
+
 class PlaytestMCPServer:
     def __init__(
         self,
@@ -114,27 +227,49 @@ class PlaytestMCPServer:
         params = req.get("params", {})
         if not isinstance(params, dict):
             return _error(request_id, -32602, "Invalid params")
+        server_info = {"name": "openplaytest", "version": openplaytest.__version__}
         if method == "initialize":
+            requested = params.get("protocolVersion")
+            version = requested if requested in _PROTOCOL_VERSIONS else _PROTOCOL_VERSIONS[0]
             result = {
-                "protocolVersion": _PROTOCOL_VERSION,
+                "protocolVersion": version,
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "openplaytest", "version": "1.0.0"},
+                "serverInfo": server_info,
+            }
+        elif method == "server/discover":
+            result = {
+                "protocolVersions": list(_PROTOCOL_VERSIONS),
+                "capabilities": {"tools": {"listChanged": False}},
+                "instructions": (
+                    "Use playtest_get_state and playtest_dump_ui to inspect the game. "
+                    "Use semantic tools to interact and playtest_drain_findings to inspect errors."
+                ),
+                "ttlMs": 300000,
+                "cacheScope": "client",
+                "_meta": {"serverInfo": server_info},
             }
         elif method == "ping":
             result = {}
-        elif method == "tools/list":
-            result = {"tools": _TOOLS}
-        elif method == "tools/call":
-            name, arguments = params.get("name"), params.get("arguments", {})
-            if not isinstance(name, str) or name not in _TOOL_NAMES:
-                return _error(request_id, -32602, "Unknown tool")
-            if not isinstance(arguments, dict):
-                return _error(request_id, -32602, "Invalid tool arguments")
-            try:
-                result = self._call_tool(name, arguments)
-            except Exception as exc:
-                result = _text_content({"error": str(exc) or type(exc).__name__})
-                result["isError"] = True
+        elif method in ("tools/list", "tools/call"):
+            # The params metadata takes precedence over the top-level fallback.
+            for metadata in (params.get("_meta"), req.get("_meta")):
+                if isinstance(metadata, dict) and _PROTOCOL_VERSION_META in metadata:
+                    if metadata[_PROTOCOL_VERSION_META] not in _PROTOCOL_VERSIONS:
+                        return _error(request_id, -32602, "Unsupported protocol version")
+                    break
+            if method == "tools/list":
+                result = {"tools": _TOOLS}
+            else:
+                name, arguments = params.get("name"), params.get("arguments", {})
+                if not isinstance(name, str) or name not in _TOOL_NAMES:
+                    return _error(request_id, -32602, "Unknown tool")
+                if not isinstance(arguments, dict):
+                    return _error(request_id, -32602, "Invalid tool arguments")
+                try:
+                    result = self._call_tool(name, arguments)
+                except Exception as exc:
+                    result = _text_content({"error": str(exc) or type(exc).__name__})
+                    result["isError"] = True
         else:
             return _error(request_id, -32601, "Method not found")
         return {"jsonrpc": "2.0", "id": request_id, "result": result}
@@ -143,17 +278,19 @@ class PlaytestMCPServer:
         if name == "playtest_get_state":
             return _text_content(self.adapter.get_state().to_dict())
         if name == "playtest_dump_ui":
-            elements = [element.to_dict() for element in self.adapter.dump_ui()]
-            return _text_content({"elements": elements})
+            return _text_content(self._dump_ui(args))
+        if name == "playtest_click_element":
+            return _tool_response(self._click_element(args))
+        if name == "playtest_wait_for":
+            return _tool_response(self._wait_for(args))
+        if name == "playtest_move_keys":
+            return _text_content(self._move_keys(args))
         if name == "playtest_invoke_action":
             action, params = args.get("action"), args.get("params", {})
             if not isinstance(action, str) or not action or not isinstance(params, dict):
                 raise ValueError("Expected an action string and optional params object")
             response = self.adapter.invoke_action(action, params)
-            result = _text_content(response)
-            if response.get("ok") is False:
-                result["isError"] = True
-            return result
+            return _tool_response(response)
         if name == "playtest_click":
             if self.input_driver is None:
                 raise RuntimeError("Input driver is unavailable")
@@ -191,13 +328,131 @@ class PlaytestMCPServer:
             if self.runner is None:
                 raise RuntimeError("Display runner is unavailable")
             response = self.runner.restart_client()
+            client_pid = response.get("client_pid")
+            if (
+                client_pid is not None
+                and self.capturer is not None
+                and hasattr(self.capturer, "rebind_target")
+            ):
+                self.capturer.rebind_target(target_pid=client_pid)
             if response.get("ok") is not False:
                 response = {**response, "ok": self.adapter.connect()}
-            result = _text_content(response)
-            if response.get("ok") is False:
-                result["isError"] = True
-            return result
+            return _tool_response(response)
         raise ValueError(f"Unknown tool {name!r}")
+
+    def _dump_ui(self, args: dict[str, Any]) -> dict[str, Any]:
+        query = (_string_arg(args, "filter") or "").casefold()
+        role = _string_arg(args, "role")
+        max_depth, limit = args.get("max_depth", 6), args.get("limit", 100)
+        visible_only = args.get("visible_only", False)
+        if any(type(value) is not int or value < 0 for value in (max_depth, limit)):
+            raise ValueError("Expected non-negative integer max_depth and limit")
+        if not isinstance(visible_only, bool):
+            raise ValueError("Expected visible_only to be a boolean")
+        matching = []
+        for element, depth, visible in _ui_elements(self.adapter.dump_ui()):
+            if depth > max_depth or (visible_only and not visible):
+                continue
+            if role is not None and element.get("role") != role:
+                continue
+            if query and not any(
+                query in str(element.get(field) or "").casefold() for field in _SELECTOR_FIELDS
+            ):
+                continue
+            matching.append(element)
+        returned = matching[:limit]
+        return {
+            "elements": returned,
+            "total_elements": len(matching),
+            "returned_elements": len(returned),
+            "truncated": len(matching) > len(returned),
+        }
+
+    def _click_element(self, args: dict[str, Any]) -> dict[str, Any]:
+        target, role = _string_arg(args, "target"), _string_arg(args, "role")
+        if not target:
+            raise ValueError("Expected a non-empty target string")
+        timeout = max(0.0, _number_arg(args, "timeout_sec", 3.0))
+        element = _poll(
+            lambda: _find_element(_ui_elements(self.adapter.dump_ui()), target, role), timeout, 0.2
+        )
+        if element is None:
+            return {"ok": False, "error": f"UI element {target!r} was not found"}
+        element_id = element.get("id") or target
+        click = getattr(self.adapter, "click_element", None)
+        if callable(click):
+            response = click(element_id)
+            if isinstance(response, dict):
+                return response
+            return {"ok": response is not False, "element": element_id}
+        if self.input_driver is None:
+            raise RuntimeError("Input driver is unavailable")
+        bounds = element.get("bounds")
+        if isinstance(bounds, dict):
+            bounds = (bounds.get("x"), bounds.get("y"), bounds.get("width"), bounds.get("height"))
+        if (
+            not isinstance(bounds, (list, tuple))
+            or len(bounds) != 4
+            or any(type(value) not in (int, float) or not math.isfinite(value) for value in bounds)
+        ):
+            raise ValueError(f"UI element {element_id!r} has no usable bounds")
+        x, y, width, height = bounds
+        self.input_driver.click(int(x + width / 2), int(y + height / 2), "left")
+        return {"ok": True, "element": element_id}
+
+    def _wait_for(self, args: dict[str, Any]) -> dict[str, Any]:
+        scene = _string_arg(args, "scene")
+        target = _string_arg(args, "element")
+        panel = _string_arg(args, "panel")
+        if not (scene or target or panel):
+            raise ValueError("Expected a scene, element, or panel to wait for")
+        timeout = min(30.0, max(0.0, _number_arg(args, "timeout_sec", 5.0)))
+        interval = _number_arg(args, "poll_interval_sec", 0.2)
+        if interval <= 0:
+            raise ValueError("Expected poll_interval_sec to be positive")
+
+        def matches() -> bool:
+            panel_matched = not panel
+            if scene or panel:
+                state = self.adapter.get_state().to_dict()
+                if scene and state.get("scene") != scene:
+                    return False
+                if panel:
+                    extra = state.get("extra") or {}
+                    for data in (state, extra):
+                        panels = data.get("open_panels") or data.get("panels") or ()
+                        if isinstance(panels, str):
+                            panels = (panels,)
+                        if panel == data.get("panel") or panel in panels:
+                            panel_matched = True
+                            break
+            if not target and panel_matched:
+                return True
+            elements = list(_ui_elements(self.adapter.dump_ui()))
+            if panel and not panel_matched and _find_element(elements, panel, "panel") is None:
+                return False
+            return not target or _find_element(elements, target) is not None
+
+        if _poll(matches, timeout, interval):
+            return {"ok": True}
+        return {"ok": False, "error": "Timed out waiting for the requested conditions"}
+
+    def _move_keys(self, args: dict[str, Any]) -> dict[str, Any]:
+        keys = args.get("keys")
+        if not isinstance(keys, list) or not keys or any(not isinstance(key, str) or not key for key in keys):
+            raise ValueError("Expected keys to be a non-empty list of key names")
+        seconds = min(10.0, max(0.0, _number_arg(args, "seconds")))
+        if self.input_driver is None:
+            raise RuntimeError("Input driver is unavailable")
+        hold_keys = getattr(self.input_driver, "hold_keys", None)
+        press_keys = getattr(self.input_driver, "press_keys", None)
+        if callable(hold_keys) and (seconds > 0 or not callable(press_keys)):
+            hold_keys(keys, seconds)
+        elif callable(press_keys):
+            press_keys(keys)
+        else:
+            raise RuntimeError("Input driver does not support key presses")
+        return {"ok": True}
 
     def _drain_findings(self) -> list[dict[str, Any]]:
         if self.blackbox is None:

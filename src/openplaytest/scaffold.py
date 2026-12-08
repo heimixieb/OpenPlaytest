@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import secrets
 from pathlib import Path
 from typing import Any
 
@@ -16,7 +17,17 @@ except ModuleNotFoundError:  # Python 3.10 supports JSON through load_config.
     tomllib = None  # type: ignore[assignment]
 
 
-SUPPORTED_ENGINES = ("godot4", "unity", "unreal5", "l0")
+SUPPORTED_ENGINES = ("godot4", "unity", "unreal5", "python", "l0")
+INSECURE_DEFAULT_TOKENS = frozenset(
+    {
+        "dev-openplaytest-token",
+        "changeme",
+        "test-token",
+        "example-token",
+        "secret",
+        "token",
+    }
+)
 
 _ADAPTER_FILES = {
     "godot4": {
@@ -39,6 +50,7 @@ _ADAPTER_FILES = {
         ),
         "README.md": "Plugins/OpenPlaytestAdapter/README.md",
     },
+    "python": {},
     "l0": {},
 }
 
@@ -46,8 +58,66 @@ _ENGINE_SETUP = {
     "godot4": "Follow addons/openplaytest/README.md to register the Godot 4 adapter.",
     "unity": "Follow Assets/Plugins/OpenPlaytest/README.md to configure the Unity adapter.",
     "unreal5": "Follow Plugins/OpenPlaytestAdapter/README.md to integrate the Unreal Engine 5 module.",
+    "python": "Wrap your game loop with playtest_adapter from openplaytest_adapter.py.",
     "l0": "Use an L0 scripted playtest with your game's launch command.",
 }
+
+_PYTHON_ADAPTER = '''\
+"""Embed an L2 adapter in a pygame or custom Python game.
+
+Set OPENPLAYTEST_ADAPTER_ENABLED=1 and export OPENPLAYTEST_ADAPTER_TOKEN
+with the token from openplaytest.toml before launching the game.
+
+    with playtest_adapter(game.snapshot, game.ui_elements, game.queue_action):
+        game.run()
+
+The callbacks run on RPC worker threads. Read synchronized snapshots and
+enqueue actions for the game thread to apply in its update loop.
+"""
+
+import os
+from contextlib import contextmanager
+
+from openplaytest.adapters.protocol import L2AdapterServer
+
+
+@contextmanager
+def playtest_adapter(get_state, dump_ui, invoke_action, *, port=19731):
+    """Expose a state dict, a list of UI element dicts, and named actions.
+
+    get_state() can return {"scene": "MainMenu", "active_panels": []}.
+    dump_ui() can return [{"id": "start", "role": "button"}].
+    invoke_action(action, params) should return a dict such as {"ok": True}.
+    """
+    if os.environ.get("OPENPLAYTEST_ADAPTER_ENABLED") != "1":
+        yield
+        return
+    token = os.environ.get("OPENPLAYTEST_ADAPTER_TOKEN", "")
+    if not token.strip():
+        raise RuntimeError("OPENPLAYTEST_ADAPTER_TOKEN is required to enable the adapter")
+
+    def handle_action(request):
+        params = dict(request)
+        action = params.pop("action")
+        return invoke_action(action, params)
+
+    server = L2AdapterServer(
+        port=port,
+        token=token,
+        require_token=True,
+        handlers={
+            "get_state": lambda _: get_state(),
+            "dump_ui": lambda _: {"elements": dump_ui()},
+            "invoke_action": handle_action,
+            "drain_errors": lambda _: {"errors": []},
+        },
+    )
+    server.start()
+    try:
+        yield
+    finally:
+        server.stop()
+'''
 
 _CI_WORKFLOW = """\
 name: OpenPlaytest
@@ -89,7 +159,7 @@ def _starter_config(engine: str, project_name: str) -> str:
     # JSON basic string escapes are valid TOML escapes. TOML also forbids raw DEL.
     name = json.dumps(project_name, ensure_ascii=False).replace("\x7f", r"\u007f")
     level = "L0" if engine == "l0" else "L2"
-    token = "" if engine == "l0" else "dev-openplaytest-token"
+    token = "" if engine == "l0" else secrets.token_urlsafe(24)
     return f"""\
 # OpenPlaytest starter configuration for {engine}
 project_name = {name}
@@ -103,7 +173,7 @@ resolution = "1280x720"
 [adapter]
 level = "{level}"
 port = 19731
-# For L2, use the same token in the game adapter.
+# For L2, set OPENPLAYTEST_ADAPTER_ENABLED=1 and OPENPLAYTEST_ADAPTER_TOKEN to this token.
 token = "{token}"
 
 [brain]
@@ -135,6 +205,8 @@ def init_project(
         for filename, destination in _ADAPTER_FILES[engine].items()
     }
     files["openplaytest.toml"] = _starter_config(engine, resolved_name)
+    if engine == "python":
+        files["openplaytest_adapter.py"] = _PYTHON_ADAPTER
     if with_ci:
         files[".github/workflows/openplaytest.yml"] = _CI_WORKFLOW
 
@@ -281,6 +353,10 @@ def validate_config_file(config_path: str | Path, *, load_plugins: bool = False)
         errors.append("adapter.token must be a string")
     elif level == "L2" and not token.strip():
         warnings.append("adapter.token is empty for L2")
+    elif level == "L2" and token.strip().lower() in INSECURE_DEFAULT_TOKENS:
+        warnings.append(
+            "adapter.token uses a known placeholder token; generate a unique per-run token"
+        )
 
     scene_pattern = setting("blackbox", "expected_scene_pattern")
     if not isinstance(scene_pattern, str):

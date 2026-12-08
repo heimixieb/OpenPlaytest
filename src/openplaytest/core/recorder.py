@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import threading
 from copy import deepcopy
@@ -12,6 +13,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from openplaytest.brains.scripted import _find_element
+from openplaytest.core.local_http import is_allowed_local_request, read_json_body
 from openplaytest.core.replay import load_repro_actions
 from openplaytest.core.report_assets import load_asset
 
@@ -218,7 +220,9 @@ def record_from_repro(
     steps, source = extract_steps_from_repro(target)
     toml = render_recorded_toml(steps, project_name=project_name, port=port)
     if out_path is not None:
-        Path(out_path).write_text(toml, encoding="utf-8", newline="\n")
+        destination = Path(out_path)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_text(toml, encoding="utf-8", newline="\n")
     return toml, steps, source
 
 
@@ -371,6 +375,7 @@ class LiveRecorderSession:
     def save(self, path: str | Path | None = None) -> Path:
         with self._lock:
             destination = self.out_path if path is None else Path(path)
+            destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_text(self._render(), encoding="utf-8", newline="\n")
             return destination
 
@@ -380,6 +385,46 @@ def _required_text(payload: dict[str, Any], key: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"{key} must be a non-empty string")
     return value
+
+
+_WIN_RESERVED_RE = re.compile(
+    r"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\.|$)", re.IGNORECASE
+)
+
+
+def _is_windows_reserved(part: str) -> bool:
+    stem = part.rstrip(" .")
+    return bool(_WIN_RESERVED_RE.match(stem))
+
+
+def _resolve_save_path(default: Path, requested: str) -> Path:
+    path = Path(requested)
+    if ".." in path.parts or (path.anchor and not path.is_absolute()):
+        raise PermissionError("out_path must stay inside the recorder output directory")
+    if os.name == "nt" and any(
+        ":" in part or _is_windows_reserved(part)
+        for part in path.parts
+        if part != path.anchor
+    ):
+        raise ValueError("out_path must be a regular TOML file path")
+    directory = default.resolve().parent
+    configured_directory = default.absolute().parent
+    absolute_path = path.absolute()
+    if absolute_path.is_relative_to(directory) or absolute_path.is_relative_to(configured_directory):
+        candidate = absolute_path
+    elif path.is_absolute():
+        raise PermissionError("out_path must stay inside the recorder output directory")
+    else:
+        candidate = directory / path
+    try:
+        destination = candidate.resolve()
+    except RuntimeError as exc:
+        raise PermissionError("out_path could not be resolved safely") from exc
+    if destination == directory or not destination.is_relative_to(directory):
+        raise PermissionError("out_path must stay inside the recorder output directory")
+    if path.suffix != ".toml" or destination.suffix != ".toml":
+        raise ValueError("out_path must have a .toml suffix")
+    return destination
 
 
 class RecorderWebServer:
@@ -400,7 +445,23 @@ class RecorderWebServer:
             def _json(self, result: dict[str, Any], status: int = 200) -> None:
                 self._send(status, "application/json", json.dumps(result).encode("utf-8"))
 
+            def _allowed(self) -> bool:
+                if is_allowed_local_request(self.headers, self.server.server_port):
+                    return True
+                raw_len = self.headers.get("Content-Length", "").strip()
+                if raw_len.isascii() and raw_len.isdecimal():
+                    length = int(raw_len)
+                    if 0 < length <= 65536:
+                        try:
+                            self.rfile.read(length)
+                        except OSError:
+                            pass
+                self._json({"ok": False, "detail": "Expected a local request"}, 403)
+                return False
+
             def do_GET(self) -> None:
+                if not self._allowed():
+                    return
                 path = urlsplit(self.path).path
                 if path == "/":
                     try:
@@ -420,21 +481,17 @@ class RecorderWebServer:
                     self._json({"ok": False, "detail": "Unknown endpoint"}, 404)
 
             def do_POST(self) -> None:
+                if not self._allowed():
+                    return
                 path = urlsplit(self.path).path
                 if path not in {"/api/action", "/api/undo", "/api/clear", "/api/save"}:
                     self._json({"ok": False, "detail": "Unknown endpoint"}, 404)
                     return
-                origin = self.headers.get("Origin")
-                if origin and origin != f"http://127.0.0.1:{self.server.server_port}":
-                    self._json({"ok": False, "detail": "Origin must match the recorder URL"}, 403)
+                body, error_status, error_detail = read_json_body(self.rfile, self.headers)
+                if error_status is not None:
+                    self._json({"ok": False, "detail": error_detail}, error_status)
                     return
                 try:
-                    length = int(self.headers.get("Content-Length", "0"))
-                    if length < 0:
-                        raise ValueError("Invalid Content-Length")
-                    body = json.loads(self.rfile.read(length)) if length else {}
-                    if not isinstance(body, dict):
-                        raise ValueError("Request body must be a JSON object")
                     if path == "/api/action":
                         result = session.record_action(body)
                     elif path == "/api/undo":
@@ -442,7 +499,16 @@ class RecorderWebServer:
                     elif path == "/api/clear":
                         result = session.clear()
                     else:
-                        saved = session.save(body.get("out_path"))
+                        destination = None
+                        if "out_path" in body:
+                            try:
+                                destination = _resolve_save_path(
+                                    session.out_path, _required_text(body, "out_path")
+                                )
+                            except PermissionError as exc:
+                                self._json({"ok": False, "detail": str(exc)}, 403)
+                                return
+                        saved = session.save(destination)
                         result = {"ok": True, "path": str(saved), "steps_count": len(session.steps)}
                 except (TypeError, ValueError) as exc:
                     self._json({"ok": False, "detail": str(exc)}, 400)

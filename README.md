@@ -1,25 +1,64 @@
-# OpenPlaytest — Engine-Independent AI Game Testing & Headless QA Automation
+# OpenPlaytest — Local-first, Evidence-driven Game QA Harness
 
-[![CI](https://github.com/heimixieb/OpenPlaytest/actions/workflows/ci.yml/badge.svg)](https://github.com/heimixieb/OpenPlaytest/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/heimixieb/OpenPlaytest?include_prereleases)](https://github.com/heimixieb/OpenPlaytest/releases)
-[![PyPI](https://img.shields.io/pypi/v/openplaytest)](https://pypi.org/project/openplaytest/)
-[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776ab.svg)](https://www.python.org/downloads/)
-[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://github.com/heimixieb/OpenPlaytest/blob/main/LICENSE)
-[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/heimixieb/OpenPlaytest/blob/main/deploy/colab/OpenPlaytest_Colab_GPU.ipynb)
+[CI](https://github.com/heimixieb/OpenPlaytest/actions/workflows/ci.yml) · [Releases](https://github.com/heimixieb/OpenPlaytest/releases) · [PyPI](https://pypi.org/project/openplaytest/) · Python 3.10+ · [Apache-2.0](https://github.com/heimixieb/OpenPlaytest/blob/main/LICENSE) · [Colab GPU Notebook](https://github.com/heimixieb/OpenPlaytest/blob/main/deploy/colab/OpenPlaytest_Colab_GPU.ipynb)
 
 **English** | [简体中文](https://github.com/heimixieb/OpenPlaytest/blob/main/README.zh-CN.md)
 
-**OpenPlaytest is an open-source, engine-independent automated QA harness for games ("Playwright for Games"). Start on Day 1 without a GPU.** The built-in headless & 2D visual demos, Playwright-grade scripted CI regression, Visual Snapshot Diff, no-GPU LLM/VLM `agent` brain, multi-role cooperative stress, and 8-tool MCP control run out of the box with **zero core dependencies**.
+**Local-first, Evidence-driven Game QA Harness**  
+*Every Playtest Becomes Reproducible Evidence.*  
+*Playwright for Games*
 
-![OpenPlaytest v0.3.0 End-to-End Showcase](https://raw.githubusercontent.com/heimixieb/OpenPlaytest/main/docs/assets/showcase.gif)
+**Evidence loop:** Run → Capture → Correlate → Reproduce → Verify  
+**Coding Agent loop:** `openplaytest run` → `openplaytest export --format agent-brief` → `openplaytest repro-verify`
+
+![OpenPlaytest End-to-End Showcase](https://raw.githubusercontent.com/heimixieb/OpenPlaytest/main/docs/assets/showcase.gif)
 
 Optional **Lumine 2** integration adds a high-frequency (5 Hz vision → 30 Hz input) embodied vision agent when GPU compute is available.
+
+## 60-Second Quickstart
+
+With `uvx` available, run the headless demo and open its HTML report under `runs/`. The demo intentionally produces findings and runs without a GPU.
+
+```bash
+uvx openplaytest demo
+```
+
+For a persistent CLI install, use `pip install openplaytest`. To connect Claude Code, Cursor, or Codex over stdio, configure `uvx openplaytest mcp` as the launch command and supply the running adapter's connection settings as shown in the MCP walkthrough below.
+
+<details>
+<summary><strong>30-Second AI Agent Setup Prompt</strong></summary>
+
+```text
+Integrate OpenPlaytest into this game repository. Inspect the engine, dev launch
+command, and CI workflow. Choose the smallest viable integration and scaffold
+openplaytest.toml with openplaytest init for a supported engine, or use a
+blackbox config. Add one deterministic smoke scenario with a game assertion.
+For an L2 adapter, enable it only in dev/test builds, bind to loopback, and
+load the adapter token from the environment. Keep screenshots off by default.
+
+Validate the config, then run openplaytest run openplaytest.toml.
+Use openplaytest export <run-dir> --format agent-brief to collect evidence.
+After fixing a reproduced failure, recheck it with:
+openplaytest repro-verify <run-dir> --config openplaytest.toml
+Report the RunStatus, artifact paths, and any steps needing manual verification.
+```
+
+</details>
+
+## What's New in v0.4.0
+
+- Four `RunStatus` outcomes (`PASS`, `FAIL`, `INCONCLUSIVE`, `ABORTED`), bounded client/server blackbox evidence, and token-budgeted exports.
+- `AgentBrain` action allowlist (`allowed_actions`) and privacy-first `send_screenshot = false`.
+- MCP `2026-07-28` stateless `server/discover` alongside the legacy protocol flow (11 tools). `openplaytest-rpc/1.1` adds optional `capture_frame` and `set_time_scale` capabilities.
+- Visual Diff v2 combines the Pillow fast path, L2 SSIM, and L3 Semantic UI Tree Diff.
+- Business Invariant Sentinel, `openplaytest trend` for tracking results, and `flaky_quarantine.json` for quarantining flaky findings.
+- Python Fluent SDK, a `pytest` fixture, and `openplaytest init --engine python`.
 
 ## Why OpenPlaytest?
 
 - **Playwright-Grade Scripted DX & Live Tooling** — Auto-Wait (`wait_for_scene`, `wait_for_element`, `wait_for_panel`, `wait_for_state`), declarative assertions (`assert_no_errors`), step retries, live UI tree inspection (`openplaytest inspect --web`), and click-to-record script authoring (`openplaytest record --web` / `--from-repro`).
 - **Visual Snapshot Diff** — Zero-dependency pure-Python PNG pixel diffing (optional Pillow fast path) with dynamic HUD `--ignore-region` masks, crimson heatmaps, `--max-visual-diff` CI gate, and interactive Before/After split slider in `diff_report.html`.
-- **No-GPU `agent` Brain & Coding-Agent Repair Loop** — Autonomous 0.2–0.5 Hz exploration over OpenAI-compatible APIs (with safety keyword blocklist), one-click `openplaytest export --format agent-brief` (CLI + MCP), automated `openplaytest repro-verify`, and opt-in LLM triage strictly badged as unverified AI hypotheses.
+- **No-GPU `agent` Brain & Coding-Agent Repair Loop** — Autonomous 0.2–0.5 Hz exploration over OpenAI-compatible APIs (with an action allowlist), one-click `openplaytest export --format agent-brief` (CLI + MCP), automated `openplaytest repro-verify`, and opt-in LLM triage strictly badged as unverified AI hypotheses.
 - **Dual-Side Blackbox, Multi-Role Cooperative Stress & 30s Dashcam** — Correlate client/server logs within ±5 s, coordinate heterogeneous multi-player roles (`host` + `guest`) via `SyncCoordinator` (`signal`/`wait_signal`), and retain 30 s ring-buffer replay clips.
 
 ---
@@ -31,7 +70,7 @@ flowchart LR
     subgraph Brains["Pluggable Brains"]
         B1["Scripted Patrol v2\n(Auto-Wait + Assertions + Signals)"]
         B2["AgentBrain (No-GPU)\n(OpenAI-Compatible LLM/VLM)"]
-        B3["MCP Server (8 Tools)\n(Claude / Codex / Cursor)"]
+        B3["MCP Server (11 Tools)\n(Claude / Codex / Cursor)"]
         B4["Optional Lumine 2 Driver\n(5Hz vision -> 30Hz input)"]
     end
 
@@ -89,7 +128,7 @@ Every run emits self-contained HTML dashboards with inline SVG telemetry charts,
 
 ---
 
-## Quickstart
+## Installation & Workflow Examples
 
 ### A. Installed via PyPI (`pip install openplaytest`)
 
@@ -102,7 +141,7 @@ openplaytest validate my-game/openplaytest.toml
 
 Use Python 3.11+ for TOML configs or JSON on Python 3.10. `openplaytest validate` performs static **Config Validation** by default. Add `--json` for machine-readable diagnostics. For a **Plugin Runtime Check**, use `openplaytest validate --load-plugins my-game/openplaytest.toml` only with trusted configs and plugins. See the [Security Policy](https://github.com/heimixieb/OpenPlaytest/blob/main/SECURITY.md).
 
-The v0.3.0 wheel bundles both the headless demo (`openplaytest.demos.buggy_demo`) and the zero-dependency `tkinter` 2D visual demo (`openplaytest.demos.visual_demo`), so every workflow works immediately after installation:
+The wheel bundles both the headless demo (`openplaytest.demos.buggy_demo`) and the zero-dependency `tkinter` 2D visual demo (`openplaytest.demos.visual_demo`), so you can try the workflows below after installation:
 
 ```bash
 openplaytest demo                       # Headless synthetic L2 patrol (CI-ready)
@@ -192,7 +231,7 @@ Drop the reusable Action into any workflow to run playtests, enforce release gua
 
 ## Progressive Onboarding (L0 -> L1 -> L2)
 
-1. **L0 — Zero-Code Blackbox (5 minutes)**: Point OpenPlaytest at any game binary. No engine changes required. Gets isolated display, crash/log watch, visual/stuck sentinels, 30s dashcam, and optional Lumine 2 driving.
+1. **L0 — Zero-Code Blackbox (5 minutes)**: Point OpenPlaytest at any game binary. No engine changes required. Gets platform-specific display support, crash/log watch, visual/stuck sentinels, 30s dashcam, and optional Lumine 2 driving.
 2. **L1 — Dual-Side Sandbox**: Add client + server log paths and restart commands in TOML to correlate client glitches with server errors and run kill/relogin save-deadlock checks.
 3. **L2 — Semantic UI Tree**: Drop in our lightweight engine adapter (`adapters/godot4/`, `adapters/unity/`, `adapters/unreal5/`, or any TCP JSON-RPC client) for deterministic element clicking, entity/position inspection, and precision MCP control.
 
@@ -200,14 +239,21 @@ Drop the reusable Action into any workflow to run playtests, enforce release gua
 
 ## Support & Verification Matrix
 
-| Target | Verification tier | Coverage and requirements |
+| Target | Verification tier | Coverage |
 | :--- | :--- | :--- |
-| Built-in Demo (Headless + Visual), Multi-Role Stress, Visual Diff, Inspect/Record, Export, Repro-Verify, Agent/Triage Mock Suite, and Guardrail | **CI Verified** | Linux (`ubuntu-latest`) CI across Python 3.10–3.12 including isolated wheel installation smoke test; Windows manually verified including headless Edge visual dashboard QA. |
-| Godot 4.3 Headless L2 E2E (`openplaytest-rpc/1.1`) | **CI Verified** | The `godot4-e2e` job exercises the L2 adapter against the headless sample project. |
-| Windows PrintWindow / VDD & Real 3D MMO Sandbox | **Manually Verified** | Requires the interactive `Default` desktop. GPU-rendered windows, especially DX9 clients, may return blank or unusable `PrintWindow` frames. The `ImageGrab` fallback can capture the window bounding box when the window is visible. The privacy default `allow_desktop_fallback=false` disables full-desktop fallback. |
-| Linux Xvfb + Wine + DXVK | **Manually Verified** | Benchmarked on Colab T4 + Xvfb. Live Colab L4/A100 Lumine 2 + Wine runs require paid GPU compute outside free CI. |
-| Unity L2 Adapter (`OpenPlaytestAdapter.cs`, `rpc/1.1`) | **Contract Verified / Template** | Full 8-method protocol + capability negotiation verified via static contract tests. Commercial Unity editor builds are not bundled in free CI. |
-| Unreal Engine 5 L2 Adapter (`UOpenPlaytestAdapterSubsystem`, `rpc/1.1`) | **Contract Verified / Template** | Full C++ subsystem template verified via static contract tests & Release Guardrail in CI. Commercial UE5 editor builds are not bundled in free CI. |
+| Godot 4.3 Headless E2E | **CI Verified** | The `godot4-e2e` job runs the headless sample against its L2 adapter. |
+| Headless Visual Demo | **CI Verified** | Exercises the headless visual path. |
+| Python 3.10–3.13 | **CI Verified** | Python CI matrix. Use JSON configs on Python 3.10. |
+| Tkinter GUI Demo | **Manually Verified** | Requires Tkinter and an interactive graphical session. |
+| Real 3D MMO on Windows | **Manually Verified** | Uses the interactive desktop. GPU-rendered windows can produce unusable `PrintWindow` frames. Window-bounded `ImageGrab` requires the window to be visible. Full-desktop capture fallback is disabled by default (`allow_desktop_fallback=false`). |
+| Real 3D MMO on Colab T4 with Wine + DXVK | **Manually Verified** | Verified with Xvfb on Colab T4. |
+| Unity L2 adapter | **Contract Verified / Template** | Static protocol contract coverage. Unity editor builds are outside CI coverage. |
+| Unreal Engine 5 L2 adapter | **Contract Verified / Template** | Static protocol contract and Release Guardrail coverage. UE5 editor builds are outside CI coverage. |
+
+### Display and input isolation
+
+- **Linux Xvfb** runs the game on an isolated virtual X display and directs X11 input to that display.
+- **Windows VDD** provides a virtual monitor inside the current interactive desktop. `Win32InputDriver` sends global desktop input, so the game must have foreground focus when input is sent. Focus changes can route input to another window on that desktop.
 
 ---
 

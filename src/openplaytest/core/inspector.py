@@ -11,6 +11,7 @@ from threading import Lock, Thread
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
+from openplaytest.core.local_http import is_allowed_local_request, read_json_body
 from openplaytest.core.report_assets import load_asset
 from openplaytest.types import UIElement
 
@@ -185,14 +186,16 @@ class _RequestHandler(BaseHTTPRequestHandler):
         self._send(status, "application/json; charset=utf-8", json.dumps(payload).encode("utf-8"))
 
     def _allowed(self) -> bool:
-        port = self.server.server_address[1]
-        hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
-        if port == 80:
-            hosts.update(("127.0.0.1", "localhost"))
-        host = self.headers.get("Host", "").lower()
-        origin = self.headers.get("Origin")
-        if host in hosts and (origin is None or origin == f"http://{host}"):
+        if is_allowed_local_request(self.headers, self.server.server_port):
             return True
+        raw_len = self.headers.get("Content-Length", "").strip()
+        if raw_len.isascii() and raw_len.isdecimal():
+            length = int(raw_len)
+            if 0 < length <= 65536:
+                try:
+                    self.rfile.read(length)
+                except OSError:
+                    pass
         self._json({"ok": False, "error": "Expected a local request"}, HTTPStatus.FORBIDDEN)
         return False
 
@@ -262,13 +265,11 @@ class _RequestHandler(BaseHTTPRequestHandler):
         if urlsplit(self.path).path != "/api/invoke":
             self._json({"ok": False, "error": "Endpoint not found"}, HTTPStatus.NOT_FOUND)
             return
+        body, error_status, error_detail = read_json_body(self.rfile, self.headers)
+        if error_status is not None:
+            self._json({"ok": False, "error": error_detail}, error_status)
+            return
         try:
-            length = int(self.headers.get("Content-Length", "0"))
-            if not 0 < length <= 1024 * 1024:
-                raise ValueError("Expected a JSON body of up to 1 MiB")
-            body = json.loads(self.rfile.read(length))
-            if not isinstance(body, dict):
-                raise ValueError("Expected a JSON object")
             action = body.get("action")
             params = body.get("params", {})
             if action is None and body.get("op") == "click":

@@ -66,6 +66,54 @@
 旧服务端省略 `capabilities` 时，Python 客户端按 1.0 处理，默认推定支持上述 7 个标准能力，
 并将 `capabilities_negotiated` 设为 `False`。推定列表可能包含旧服务端未实现的可选方法。
 
+### 可选帧采集与时间倍率（1.1）
+
+这两个可选方法扩展了 `openplaytest-rpc/1.1`。连接时通过 `ping` 发现能力，仅在
+`supports("capture_frame")` 或 `supports("set_time_scale")` 为真时调用对应方法。
+服务端可以向 `capabilities` 数组追加其中任意名称。Python `L2AdapterServer` 自动声明
+已注册处理器对应的可选能力，显式传入能力列表时也会追加。未注册这两个处理器的服务端
+沿用原有默认能力。
+
+| 方法 | 参数 | 结果 |
+| :--- | :--- | :--- |
+| `capture_frame` | `{"max_width": 960, "format": "png"}` | `{"width": 960, "height": 540, "format": "png", "data_b64": "<Base64 PNG>"}` |
+| `set_time_scale` | `{"scale": 2.0}` | `{"ok": true, "scale": 2.0}` |
+
+`capture_frame` 采集已渲染的游戏视口。宽高为正整数像素值，必须与解码后的图像一致。
+`data_b64` 为标准 Base64 编码的 PNG 字节。`max_width` 默认为 960，必须为正数。
+引擎适配器将采集宽度限制在 960 像素以内，保持宽高比并进行整数取整，避免放大小图。
+仅支持 `format="png"`，其他格式通过响应外层的 `error` 报错。
+无头进程或视口不可用时返回常规 RPC 错误。Unity 在主线程的帧渲染结束后截图，包含叠加 UI。
+
+通过 `ScreenCapturer(adapter=client)` 或 `set_adapter(client)` 关联适配器。
+`prefer_in_game_capture=True` 为默认值，协商支持截图能力时优先尝试 RPC 截图。
+PNG 分析使用内置零依赖 RGB/RGBA 解码器及现有图像统计函数。
+成功帧包含 `meta["capture_source"] = "rpc_capture_frame"`。
+能力缺失、结果为空或采集与解码过程中出现任何错误时，自动沿用现有操作系统截图路径。
+显式传入的合成图像优先。设置 `prefer_in_game_capture=False` 可直接使用现有操作系统截图路径。
+
+`set_time_scale` 接受有限数值 `scale`。引擎适配器将其限制在 `[0.1, 10.0]`，
+并返回实际应用值。Unreal Engine 的世界设置可能进一步限制该值。
+使用 `1.0` 恢复正常模拟速度。该方法调整引擎模拟时间，帧时间戳使用墙钟时间。
+
+消息外层及协议版本兼容 1.0 和较早的 1.1 服务端。客户端仅依据声明的能力启用新方法，
+协议版本及旧版的 7 项默认能力均不会隐式启用它们。能力缺失时，Python
+`capture_frame()` 返回 `None`，`set_time_scale()` 返回
+`{"ok": false, "supported": false}`，均无需发送对应 RPC。
+1.0 客户端可忽略新增能力名称。
+
+引擎适配器调用均要求显式启用、非空共享令牌及回环访问，并受开发或调试构建限制。
+新增方法通过与现有方法相同的鉴权分派路径执行。
+
+### 显式选择语义暴露对象的最佳实践（Opt-In Semantic Exposure Best Practice）
+
+游戏团队应仅暴露交互式 UI 节点和明确选择加入的世界对象。
+通过允许列表、组件、分组或元数据标记选择需要暴露语义的世界对象。
+提供稳定标识、可操作角色、可见性、启用状态、边界以及执行测试动作所需的最少状态。
+将遍历入口限定在已选对象，并限制深度和结果大小。
+避免倾倒整个场景图，以减少消息体积和无关内部状态的暴露。
+集成适配器时，将选定的语义暴露范围与已注册的动作处理器一同审查。
+
 ---
 
 ## 2. Lumine 2 原生桥接协议

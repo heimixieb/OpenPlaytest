@@ -3,16 +3,18 @@
 from __future__ import annotations
 
 import base64
+import errno
 import http.client
 import json
 import os
 import re
+import socket
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from threading import Lock
 from typing import Any
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 
@@ -35,8 +37,41 @@ class LLMClientError(RuntimeError):
     """A chat completion request failed or returned an invalid response."""
 
 
+class LLMConnectionError(LLMClientError):
+    """The chat completion endpoint refused the connection or is unreachable."""
+
+
+class LLMAuthError(LLMClientError):
+    """The chat completion endpoint rejected authentication or access."""
+
+
 class LLMBudgetExceededError(LLMClientError):
     """The client has used its configured number of HTTP attempts."""
+
+
+_UNREACHABLE_ERRNOS = {errno.ECONNREFUSED, errno.ENETUNREACH, errno.EHOSTUNREACH, errno.ENETDOWN}
+_UNREACHABLE_WINERRORS = {10050, 10051, 10061, 10065}
+
+
+def classify_endpoint_error(exc: BaseException) -> LLMConnectionError | LLMAuthError | None:
+    if isinstance(exc, (LLMConnectionError, LLMAuthError)):
+        return exc
+    if isinstance(exc, HTTPError):
+        if exc.code in (401, 403):
+            return LLMAuthError(f"Chat completion failed: HTTP {exc.code} {exc.reason}")
+        return None
+
+    reason = exc.reason if isinstance(exc, URLError) else exc
+    if isinstance(reason, (ConnectionRefusedError, socket.gaierror)) or (
+        isinstance(reason, OSError)
+        and (
+            reason.errno in _UNREACHABLE_ERRNOS
+            or reason.errno in _UNREACHABLE_WINERRORS
+            or getattr(reason, "winerror", None) in _UNREACHABLE_WINERRORS
+        )
+    ):
+        return LLMConnectionError(f"Chat completion endpoint is unreachable: {reason}")
+    return None
 
 
 @dataclass
@@ -143,6 +178,8 @@ class OpenAICompatibleClient:
                     raw = json.load(response)
             except HTTPError as exc:
                 exc.close()
+                if endpoint_error := classify_endpoint_error(exc):
+                    raise endpoint_error from exc
                 if exc.code == 400 and "response_format" in payload:
                     del payload["response_format"]
                     continue
@@ -150,6 +187,8 @@ class OpenAICompatibleClient:
                     raise LLMClientError(f"Chat completion failed: {exc}") from exc
                 failure = exc
             except (OSError, http.client.HTTPException) as exc:
+                if endpoint_error := classify_endpoint_error(exc):
+                    raise endpoint_error from exc
                 failure = exc
             except (ValueError, TypeError, RecursionError) as exc:
                 raise LLMClientError(f"Invalid chat completion request or response: {exc}") from exc

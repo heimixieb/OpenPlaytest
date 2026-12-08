@@ -1,4 +1,4 @@
-# OpenPlaytest — 独立于引擎的开源 AI 游戏自动化测试与无头 QA 框架
+# OpenPlaytest — 本地优先、证据驱动的游戏 QA 框架
 
 [![CI](https://github.com/heimixieb/OpenPlaytest/actions/workflows/ci.yml/badge.svg)](https://github.com/heimixieb/OpenPlaytest/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/heimixieb/OpenPlaytest?include_prereleases)](https://github.com/heimixieb/OpenPlaytest/releases)
@@ -9,17 +9,59 @@
 
 [English](README.md) | **简体中文**
 
-**OpenPlaytest 是一套独立于游戏引擎的开源自动化 QA 框架（“游戏版 Playwright”），从第一天起即可在无 GPU 环境零核心依赖运行。** 内置无头与 2D 可视化演示、Playwright 级脚本巡检、像素级视觉回归对比（Visual Snapshot Diff）、无显卡 `agent` 探索大脑、多角色协同压测与 8 工具 MCP 控制均开箱即用。
+**本地优先、证据驱动的游戏 QA 框架**  
+*让每次游戏测试都留下可复现的证据。*  
+*Playwright for Games（游戏版 Playwright）*
 
-![OpenPlaytest v0.3.0 端到端实机演示](docs/assets/showcase.gif)
+**证据闭环**　运行 → 捕获 → 关联 → 复现 → 验证  
+**编码智能体闭环**　`openplaytest run` → `openplaytest export --format agent-brief` → `openplaytest repro-verify`
+
+![OpenPlaytest 端到端实机演示](docs/assets/showcase.gif)
 
 在具备 GPU 算力时，还可选配 **Lumine 2** 具身视觉智能体（5 Hz 视觉 → 30 Hz 输入）。
+
+## 60 秒快速上手
+
+已有 `uvx` 时，运行无头演示，然后在 `runs/` 中打开 HTML 报告。演示会故意触发缺陷，无需 GPU。
+
+```bash
+uvx openplaytest demo
+```
+
+需要长期使用 CLI 时，执行 `pip install openplaytest`。要通过 stdio 接入 Claude Code、Cursor 或 Codex，可将 `uvx openplaytest mcp` 设为启动命令，并按下文的 MCP 接入步骤传入正在运行的适配器连接参数。
+
+<details>
+<summary><strong>30 秒 AI Agent 接入提示词</strong></summary>
+
+```text
+请为当前游戏仓库接入 OpenPlaytest。先查看引擎、开发启动命令和 CI 工作流，
+再选择最小可行的接入方式。对支持的引擎用 openplaytest init 生成
+openplaytest.toml，也可按项目情况使用黑盒配置。添加一条可稳定复现的
+冒烟用例，验证一项游戏内断言。若使用 L2 适配器，仅在开发或测试构建中
+启用，绑定回环地址，并从环境变量读取适配器令牌。默认关闭截图发送。
+
+校验配置后运行 openplaytest run openplaytest.toml，再用
+openplaytest export <run-dir> --format agent-brief 导出证据。
+修复已复现的问题后，用 openplaytest repro-verify <run-dir> --config openplaytest.toml
+复验。汇报 RunStatus、产物路径和仍需人工验证的接入步骤。
+```
+
+</details>
+
+## v0.4.0 更新亮点
+
+- 四态 `RunStatus`（`PASS`、`FAIL`、`INCONCLUSIVE`、`ABORTED`），限制双端黑盒的证据保留量，并按 Token 预算导出。
+- `AgentBrain` 支持动作允许列表（`allowed_actions`），默认 `send_screenshot = false`，保护截图隐私。
+- MCP `2026-07-28` 无状态 `server/discover` 与旧版协议流程并行支持，共 11 个工具。`openplaytest-rpc/1.1` 增加可选的 `capture_frame` 和 `set_time_scale` 能力。
+- Visual Diff v2 提供 Pillow 快速路径、L2 SSIM 与 L3 语义 UI 树差异对比。
+- Business Invariant Sentinel（业务不变量检测器）、`openplaytest trend` 和 `flaky_quarantine.json`。趋势命令用于追踪结果，隔离文件记录不稳定的问题。
+- Python Fluent SDK、`pytest` fixture 和 `openplaytest init --engine python`。
 
 ## 为什么选择 OpenPlaytest？
 
 - **Playwright 级脚本体验与实时工作台**：内置自动等待（`wait_for_scene`、`wait_for_element`、`wait_for_panel`、`wait_for_state`）、声明式断言（`assert_no_errors`）、步骤重试，以及零依赖 Web 探针（`openplaytest inspect --web`）与点击录制台（`openplaytest record --web` / `--from-repro`）。
 - **像素级视觉回归（Visual Snapshot Diff）**：零依赖纯 Python PNG 编解码比对（支持 Pillow 可选加速），支持动态 HUD 屏蔽区（`--ignore-region`）、红黑差异热图、`--max-visual-diff` CI 门禁，以及 `diff_report.html` 交互式左右卷帘滑块。
-- **无显卡 `agent` 探索与 AI 修 Bug 闭环**：基于 OpenAI 兼容接口的 0.2–0.5 Hz 自主探索（内置危险词安全黑名单）、一键导出给 Coding Agent 的 `openplaytest export --format agent-brief`（CLI + MCP）、自动复现确认 `openplaytest repro-verify` 与可选 LLM 缺陷分诊（醒目标注待人工核实的 AI 推测）。
+- **无显卡 `agent` 探索与 AI 修 Bug 闭环**：基于 OpenAI 兼容接口的 0.2–0.5 Hz 自主探索（支持动作允许列表）、一键导出给 Coding Agent 的 `openplaytest export --format agent-brief`（CLI + MCP）、自动复现确认 `openplaytest repro-verify` 与可选 LLM 缺陷分诊（醒目标注待人工核实的 AI 推测）。
 - **双端黑匣子、多角色协同压测与 30 秒行车记录仪**：±5 秒关联客户端与服务端日志，通过 `SyncCoordinator`（`signal`/`wait_signal`）编排异构多玩家角色协同（如 `host` 建房 + `guest` 入房交易），自动留存故障前 30 秒回放证据。
 
 ---
@@ -31,7 +73,7 @@ flowchart LR
     subgraph Brains["Pluggable Brains"]
         B1["Scripted Patrol v2\n(自动等待 + 断言 + 信号)"]
         B2["AgentBrain (无显卡)\n(OpenAI 兼容 LLM/VLM)"]
-        B3["MCP Server (8 工具)\n(Claude / Codex / Cursor)"]
+        B3["MCP Server (11 工具)\n(Claude / Codex / Cursor)"]
         B4["可选 Lumine 2 驱动\n(5Hz vision -> 30Hz input)"]
     end
 
@@ -89,7 +131,7 @@ flowchart LR
 
 ---
 
-## 快速上手
+## 安装与工作流示例
 
 ### A. 从 PyPI 安装（`pip install openplaytest`）
 
@@ -100,9 +142,9 @@ openplaytest init --engine godot4 --dir my-game --with-ci
 openplaytest validate my-game/openplaytest.toml
 ```
 
-使用 TOML 配置需要 Python 3.11 或更高版本。Python 3.10 可使用 JSON 配置。`openplaytest validate` 默认执行静态**配置校验**，加上 `--json` 可输出机器可读的诊断结果。需要执行**插件运行时检查**时，仅对可信配置和插件使用 `openplaytest validate --load-plugins my-game/openplaytest.toml`。详见[安全政策](docs/zh-CN/SECURITY.md)。
+使用 TOML 配置需要 Python 3.11 或更高版本。Python 3.10 可使用 JSON 配置。`openplaytest validate` 默认执行静态**配置校验**，加上 `--json` 可输出机器可读的诊断结果。需要执行**插件运行时检查**时，仅对可信配置和插件使用 `openplaytest validate --load-plugins my-game/openplaytest.toml`。详见[安全政策](SECURITY.md)。
 
-v0.3.0 的 wheel 同时内置了纯无头演示（`openplaytest.demos.buggy_demo`）和零依赖 `tkinter` 2D 可视化演示（`openplaytest.demos.visual_demo`），安装后即可体验完整工作流：
+wheel 同时内置了纯无头演示（`openplaytest.demos.buggy_demo`）和零依赖 `tkinter` 2D 可视化演示（`openplaytest.demos.visual_demo`），安装后即可体验以下工作流：
 
 ```bash
 openplaytest demo                       # 无头 L2 巡检（CI 就绪）
@@ -192,22 +234,29 @@ python deploy/colab/run_colab_playtest.py --probe-only --benchmark-json runs/col
 
 ## 分级接入（L0 → L1 → L2）
 
-1. **L0 — 零代码黑匣子（5 分钟）**：将 OpenPlaytest 指向任意游戏可执行文件，无需改动引擎。即可使用隔离显示、崩溃与日志监控、画面异常与卡住检测哨兵、30 秒环形缓冲录制，并可选用 Lumine 2 驱动游戏操作。
+1. **L0 — 零代码黑盒（5 分钟）**：指定游戏可执行文件，即可监控崩溃和日志、检测画面异常和卡死，并保留 30 秒录像。显示与输入能力取决于平台，可选接入 Lumine 2。
 2. **L1 — 双端沙箱**：在 TOML 中添加客户端与服务端的日志路径和重启命令，将客户端异常与服务端错误关联起来，并通过终止进程和重新登录检查存档死锁。
 3. **L2 — 语义 UI 树**：接入轻量级引擎适配器（`adapters/godot4/`、`adapters/unity/`、`adapters/unreal5/` 或任意 TCP JSON-RPC 客户端），即可确定性地点击界面元素、检查实体与位置，并通过 MCP 精确控制游戏。
 
 ---
 
-## 兼容性与验证矩阵
+## 支持与验证矩阵
 
-| 测试目标 | 验证级别 | 覆盖范围与要求 |
+| 目标 | 验证级别 | 覆盖范围 |
 | :--- | :--- | :--- |
-| 内置演示（无头 + 可视化）、多角色协同压测、视觉回归对比、探针/录制、导出、自动复现、Agent/分诊离线套件与发行防护 | **CI 已验证** | Linux（`ubuntu-latest`）CI 覆盖 Python 3.10–3.12（含独立虚拟环境 wheel 实装冒烟测试）；Windows 已完成实测及无头 Edge 仪表板截图验收。 |
-| Godot 4.3 无头 L2 端到端测试（`openplaytest-rpc/1.1`） | **CI 已验证** | `godot4-e2e` 在无头示例项目中运行 L2 适配器测试。 |
-| Windows PrintWindow / VDD 与真实 3D MMO 沙箱 | **真机/手动实测** | 需要交互式 `Default` 桌面。GPU 渲染窗口（尤其是 DX9 客户端）的 `PrintWindow` 画面可能为空白或不可用。窗口可见时，`ImageGrab` 可按窗口边界框回退捕获。隐私默认值 `allow_desktop_fallback=false` 禁用整个桌面的回退捕获。 |
-| Linux Xvfb + Wine + DXVK | **真机/手动实测** | 已在 Colab T4 + Xvfb 上做过基准测试。Colab L4/A100 跑 Lumine 2 + Wine 需要付费 GPU 算力，未纳入免费 CI。 |
-| Unity L2 适配器（`OpenPlaytestAdapter.cs`，`rpc/1.1`） | **协议合约已验 / 模板** | 8 方法协议与能力协商均纳入静态合约单测；免费 CI 暂不包含商业 Unity 编辑器构建。 |
-| Unreal Engine 5 L2 适配器（`UOpenPlaytestAdapterSubsystem`，`rpc/1.1`） | **协议合约已验 / 模板** | C++ 子系统模板已纳入静态合约单测与发行防护 CI；免费 CI 暂不包含商业 UE5 编辑器构建。 |
+| Godot 4.3 无头端到端测试 | **CI Verified**（CI 已验证） | `godot4-e2e` 作业运行无头示例并验证 L2 适配器。 |
+| 无头视觉演示（Headless Visual Demo） | **CI Verified**（CI 已验证） | 覆盖无头视觉路径。 |
+| Python 3.10–3.13 | **CI Verified**（CI 已验证） | Python CI 矩阵。Python 3.10 使用 JSON 配置。 |
+| Tkinter GUI 演示 | **Manually Verified**（人工验证） | 需要 Tkinter 和交互式图形会话。 |
+| Windows 上的真实 3D MMO | **Manually Verified**（人工验证） | 使用交互式桌面。GPU 渲染窗口可能导致 `PrintWindow` 无法获取有效画面。按窗口边界使用 `ImageGrab` 时，窗口必须可见。默认关闭整桌面捕获回退（`allow_desktop_fallback=false`）。 |
+| Colab T4 上通过 Wine + DXVK 运行的真实 3D MMO | **Manually Verified**（人工验证） | 在 Colab T4 上使用 Xvfb 验证。 |
+| Unity L2 适配器 | **Contract Verified / Template**（契约验证／模板） | 覆盖静态协议契约。Unity 编辑器构建未纳入 CI。 |
+| Unreal Engine 5 L2 适配器 | **Contract Verified / Template**（契约验证／模板） | 覆盖静态协议契约与发布保护。UE5 编辑器构建未纳入 CI。 |
+
+### 显示与输入隔离
+
+- **Linux Xvfb** 在隔离的虚拟 X 显示上运行游戏，X11 输入送往该显示。
+- **Windows VDD** 在当前交互式桌面内提供虚拟显示器。`Win32InputDriver` 向整个桌面发送输入，发送时游戏窗口必须处于前台。焦点变化可能让同一桌面的其他窗口收到输入。
 
 ---
 
@@ -229,7 +278,7 @@ python deploy/colab/run_colab_playtest.py --probe-only --benchmark-json runs/col
 - [Colab GPU 基准测试](docs/zh-CN/BENCHMARK.md)（[英文原文](deploy/colab/BENCHMARK.md)）
 - [引擎适配器](docs/zh-CN/ADAPTERS.md)
 - [贡献指南](docs/zh-CN/CONTRIBUTING.md)（[英文原文](CONTRIBUTING.md)）
-- [安全政策](docs/zh-CN/SECURITY.md)（[英文原文](SECURITY.md)）
+- [安全政策](SECURITY.md)（[中文译文](docs/zh-CN/SECURITY.md)）
 
 ## 非目标与安全边界
 

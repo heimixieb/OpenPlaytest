@@ -6,7 +6,10 @@ import re
 import time
 from collections import deque
 from dataclasses import dataclass
+from datetime import datetime, timedelta
+from datetime import time as clock_time
 from hashlib import sha1
+from heapq import nsmallest
 from os import fstat
 from pathlib import Path
 from typing import Any
@@ -37,6 +40,14 @@ _LOG_LEVEL_PREFIX = re.compile(
     rf"^\s*(?:\[(?:{_LOG_LEVELS})\][ \t]*:?\s*|(?:{_LOG_LEVELS})\s*:\s*)+",
     re.IGNORECASE,
 )
+_TITLE_PREFIX = re.compile(
+    rf"^(?:\[(?:{_LOG_LEVELS})\]|(?:{_LOG_LEVELS})\b)[\s:|-]*", re.IGNORECASE
+)
+_ERROR_PHRASE = re.compile(
+    r"\b(?:[\w.]+(?:Error|Exception)\s*:|rpc ignored\b|deadlock\b|save failed\b)",
+    re.IGNORECASE,
+)
+_TRUNCATED = "... [truncated]"
 _SEVERITY_ORDER = {severity: index for index, severity in enumerate(Severity)}
 _EVENT_SEVERITY = {
     "FATAL": Severity.P0,
@@ -60,6 +71,44 @@ def normalize_fingerprint(source: str, category: FindingCategory, message: str) 
     )
     value = "\0".join((fingerprint_source, category.value, normalized))
     return sha1(value.encode("utf-8"), usedforsecurity=False).hexdigest()[:16]
+
+
+def _truncate(text: str, limit: int) -> str:
+    limit = max(0, limit)
+    if len(text) <= limit:
+        return text
+    return text[:max(0, limit - len(_TRUNCATED))] + _TRUNCATED[:limit]
+
+
+def _line_timestamp(line: str, polled_at: float, poll_date: datetime) -> float:
+    match = _TIMESTAMP.search(line)
+    if match is None:
+        return polled_at
+    value = re.sub(r"\s+(?=[Zz+-])", "", match[0]).replace("z", "Z").replace("Z", "+00:00")
+    try:
+        if len(value) >= 19 and value[4] in "-/":
+            return datetime.fromisoformat(value.replace("/", "-")).timestamp()
+        time_of_day = clock_time.fromisoformat(value)
+        candidates = (
+            datetime.combine(poll_date.date() + timedelta(days=day), time_of_day).timestamp()
+            for day in (-1, 0, 1)
+        )
+        return min(candidates, key=lambda candidate: abs(candidate - polled_at))
+    except (ValueError, OverflowError, OSError):
+        return polled_at
+
+
+def _log_title(source: str, level: str, message: str) -> str:
+    label = f"{source.capitalize()} {level.strip().lower()}"
+    phrase = " ".join(message.split())
+    timestamp = _TIMESTAMP.match(phrase.lstrip("["))
+    if timestamp is not None:
+        phrase = phrase.lstrip("[")[timestamp.end():].lstrip("] :|-")
+    if match := _ERROR_PHRASE.search(phrase):
+        phrase = phrase[match.start():]
+    else:
+        phrase = _TITLE_PREFIX.sub("", phrase).strip()
+    return _truncate(f"{label}: {phrase}" if phrase else label.capitalize(), 120)
 
 
 @dataclass
@@ -113,7 +162,7 @@ class DualSideBlackbox:
         self._findings: dict[str, Finding] = {}
 
     def _remember_line(self, source: str, ts: float, line: str) -> None:
-        self._context[source].append((ts, line))
+        self._context[source].append((ts, _truncate(line, self.cfg.max_line_chars)))
         self._latest_context_ts = max(self._latest_context_ts, ts)
 
     def _prune_context(self, now: float) -> None:
@@ -128,17 +177,28 @@ class DualSideBlackbox:
 
     def poll_logs(self) -> list[LogEvent]:
         ts = time.time()
-        events = []
+        poll_date = datetime.fromtimestamp(ts)
+        batches: dict[str, list[str]] = {}
+        matches: list[tuple[LogEvent, int]] = []
         for source, tail in self._tails.items():
-            for line in tail.read_lines():
-                self._remember_line(source, ts, line)
+            lines = tail.read_lines()
+            batches[source] = lines
+            for index, line in enumerate(lines):
+                line_ts = _line_timestamp(line, ts, poll_date)
+                self._remember_line(source, line_ts, line)
                 if any(pattern.search(line) for pattern in tail.patterns):
-                    events.append(LogEvent(ts, source, "ERROR", line, raw_line=line))
+                    matches.append((LogEvent(line_ts, source, "ERROR", line, raw_line=line), index))
 
+        limit = max(0, self.cfg.max_context_lines)
+        for event, index in matches:
+            lines = batches[event.source]
+            contexts: dict[str, list[str]] = {}
+            if len(lines) > limit:
+                start = max(0, min(index - limit // 2, len(lines) - limit))
+                contexts[f"{event.source}_context"] = lines[start:start + limit]
+            self._record_event(event, **contexts)
         self._prune_context(ts)
-        for event in events:
-            self._record_event(event)
-        return events
+        return [event for event, _ in matches]
 
     def ingest_event(self, event: LogEvent) -> Finding | None:
         source = event.source.strip().lower()
@@ -147,7 +207,13 @@ class DualSideBlackbox:
             self._prune_context(event.ts)
         return self._record_event(event)
 
-    def _record_event(self, event: LogEvent) -> Finding | None:
+    def _record_event(
+        self,
+        event: LogEvent,
+        *,
+        client_context: list[str] | None = None,
+        server_context: list[str] | None = None,
+    ) -> Finding | None:
         severity = _EVENT_SEVERITY.get(event.level.strip().upper())
         if severity is None:
             return None
@@ -155,14 +221,17 @@ class DualSideBlackbox:
         category = (
             FindingCategory.SERVER_ERROR if source == "server" else FindingCategory.CLIENT_ERROR
         )
+        message = event.message or event.raw_line or event.stack or ""
         return self.record_finding(
             severity,
             category,
-            f"{source.capitalize()} {event.level.lower()}",
+            _log_title(source, event.level, message),
             source,
-            event.message or event.raw_line or event.stack,
+            message,
             ts=event.ts,
             meta={"stack": event.stack} if event.stack else None,
+            client_context=client_context,
+            server_context=server_context,
         )
 
     def record_finding(
@@ -183,14 +252,19 @@ class DualSideBlackbox:
     ) -> Finding:
         seen_ts = time.time() if ts is None else ts
         fingerprint = normalize_fingerprint(source, category, message)
+        limit = max(0, self.cfg.max_context_lines)
         if client_context is None:
             client_context = self.recent_context("client", seen_ts)
+        else:
+            client_context = [_truncate(line, self.cfg.max_line_chars) for line in client_context[:limit]]
         if server_context is None:
             server_context = self.recent_context("server", seen_ts)
+        else:
+            server_context = [_truncate(line, self.cfg.max_line_chars) for line in server_context[:limit]]
         finding = self._findings.get(fingerprint)
         if finding is None:
             finding = Finding(fingerprint, severity, category, title, source, seen_ts, seen_ts)
-            finding.sample_message = message
+            finding.sample_message = _truncate(message, self.cfg.max_sample_message_chars)
             self._findings[fingerprint] = finding
         else:
             finding.count += 1
@@ -216,11 +290,17 @@ class DualSideBlackbox:
         self, source: str, center_ts: float, window_sec: float | None = None
     ) -> list[str]:
         window = self.cfg.correlation_window_sec if window_sec is None else window_sec
-        return [
-            line
-            for ts, line in self._context.get(source.strip().lower(), ())
+        limit = self.cfg.max_context_lines
+        if limit <= 0:
+            return []
+        candidates = (
+            (abs(ts - center_ts), -index, line)
+            for index, (ts, line) in enumerate(self._context.get(source.strip().lower(), ()))
             if abs(ts - center_ts) <= window
-        ]
+        )
+        lines = nsmallest(limit, candidates)
+        lines.sort(key=lambda item: -item[1])
+        return [line for _, _, line in lines]
 
     def findings(self) -> list[Finding]:
         return sorted(

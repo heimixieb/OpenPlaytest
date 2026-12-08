@@ -1,12 +1,16 @@
-"""Detect stuck play, visual glitches, and performance regressions."""
+"""Detect stuck play, visual glitches, performance regressions, and invariant violations."""
 
 from __future__ import annotations
 
+import operator
 from collections import Counter
+from copy import deepcopy
+from dataclasses import fields
+from hashlib import sha256
 from math import dist
 from typing import Any
 
-from openplaytest.config import SentinelConfig
+from openplaytest.config import InvariantRule, SentinelConfig
 from openplaytest.core.blackbox import normalize_fingerprint
 from openplaytest.types import (
     Finding,
@@ -41,9 +45,123 @@ def _glyph_node(nodes: list[UIElement]) -> UIElement | None:
     return None
 
 
+_STATE_FIELDS = frozenset(field.name for field in fields(GameStateSnapshot))
+_COMPARISONS = {
+    "gte": operator.ge,
+    "lte": operator.le,
+    "gt": operator.gt,
+    "lt": operator.lt,
+    "eq": operator.eq,
+    "ne": operator.ne,
+    "lte_field": operator.le,
+    "gte_field": operator.ge,
+}
+_RELOGIN_OP = "unchanged_across_relogin"
+
+
+def _resolve_state_field(state: GameStateSnapshot, path: str) -> tuple[bool, Any]:
+    root, *parts = path.split(".")
+    if root not in _STATE_FIELDS:
+        return False, None
+
+    value: Any = getattr(state, root)
+    for part in parts:
+        if isinstance(value, dict) and part in value:
+            value = value[part]
+        elif isinstance(value, (list, tuple)) and part.isascii() and part.isdecimal():
+            try:
+                value = value[int(part)]
+            except (IndexError, ValueError):
+                return False, None
+        else:
+            return False, None
+    return True, value
+
+
+class InvariantSentinel:
+    def __init__(self, cfg: SentinelConfig) -> None:
+        self._rules = [
+            rule if isinstance(rule, InvariantRule) else InvariantRule(**rule)
+            for rule in cfg.invariants
+        ]
+        self._reported: set[int] = set()
+        self._relogin_baseline: dict[int, Any] = {}
+
+    def observe(self, state: GameStateSnapshot) -> list[Finding]:
+        findings: list[Finding] = []
+        for index, rule in enumerate(self._rules):
+            if rule.op == _RELOGIN_OP or index in self._reported:
+                continue
+            found, actual = _resolve_state_field(state, rule.field)
+            if not found:
+                continue
+
+            expected = rule.value
+            expected_field = ""
+            if rule.op in {"lte_field", "gte_field"}:
+                expected_field = rule.other_field
+                found, expected = _resolve_state_field(state, expected_field)
+                if not found:
+                    continue
+
+            try:
+                holds = _COMPARISONS[rule.op](actual, expected)
+            except TypeError:
+                continue
+            if not holds:
+                expected_label = f"{expected_field}={expected!r}" if expected_field else repr(expected)
+                message = f"{rule.field}={actual!r}, expected {rule.op} {expected_label}"
+                findings.append(self._violation(index, rule, state.ts, message))
+        return findings
+
+    def capture_relogin_baseline(self, state: GameStateSnapshot | None) -> None:
+        self._relogin_baseline.clear()
+        if state is None:
+            return
+        for index, rule in enumerate(self._rules):
+            if rule.op == _RELOGIN_OP:
+                found, value = _resolve_state_field(state, rule.field)
+                if found:
+                    self._relogin_baseline[index] = deepcopy(value)
+
+    def verify_relogin_invariants(self, state: GameStateSnapshot | None) -> list[Finding]:
+        if state is None:
+            return []
+
+        baseline = self._relogin_baseline
+        self._relogin_baseline = {}
+        findings: list[Finding] = []
+        for index, previous in baseline.items():
+            if index in self._reported:
+                continue
+            rule = self._rules[index]
+            found, current = _resolve_state_field(state, rule.field)
+            if not found or current != previous:
+                current_label = repr(current) if found else "<missing>"
+                message = f"{rule.field} before relogin: {previous!r}, after: {current_label}"
+                findings.append(self._violation(index, rule, state.ts, message))
+        return findings
+
+    def _violation(self, index: int, rule: InvariantRule, ts: float, message: str) -> Finding:
+        identity = repr((index, rule.name, rule.field, rule.op)).encode("utf-8")
+        finding = Finding(
+            fingerprint=sha256(identity).hexdigest(),
+            severity=Severity(rule.severity),
+            category=FindingCategory.INVARIANT_VIOLATION,
+            title=f"Invariant violated: {rule.name}",
+            source="sentinel",
+            first_seen_ts=ts,
+            last_seen_ts=ts,
+            sample_message=message,
+        )
+        self._reported.add(index)
+        return finding
+
+
 class SentinelEngine:
     def __init__(self, cfg: SentinelConfig) -> None:
         self.cfg = cfg
+        self._invariants = InvariantSentinel(cfg)
         self._first_ts: float | None = None
         self._fps_series: list[dict[str, float]] = []
         self._memory_series: list[dict[str, float]] = []
@@ -75,7 +193,14 @@ class SentinelEngine:
             self._observe_visual(frame, state, findings)
         if state is not None:
             self._observe_perf(state, findings)
+            findings.extend(self._invariants.observe(state))
         return findings
+
+    def capture_relogin_baseline(self, state: GameStateSnapshot | None) -> None:
+        self._invariants.capture_relogin_baseline(state)
+
+    def verify_relogin_invariants(self, state: GameStateSnapshot | None) -> list[Finding]:
+        return self._invariants.verify_relogin_invariants(state)
 
     def _observe_stuck(
         self,
