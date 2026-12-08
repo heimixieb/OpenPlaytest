@@ -7,6 +7,7 @@ import asyncio
 import importlib.util
 import inspect
 import json
+import math
 import os
 import platform
 import secrets
@@ -14,24 +15,28 @@ import shutil
 import socket
 import sys
 import tempfile
-from dataclasses import asdict, is_dataclass
+from contextlib import ExitStack
 from pathlib import Path
 
 from openplaytest import __version__
 from openplaytest.adapters import L2AdapterClient, build_adapter
 from openplaytest.config import BlackboxConfig, PlaytestConfig, load_config
-from openplaytest.types import PatrolResult
+from openplaytest.types import PatrolResult, RunStatus, normalize_run_status
+
+
+def _summary_status(status: str | None, *, ok: bool, p1_count: int) -> str:
+    canonical = normalize_run_status(status, ok=ok)
+    if canonical == RunStatus.PASS:
+        return f"passed (no P0; {p1_count} P1 findings)" if p1_count else "passed"
+    if canonical == RunStatus.FAIL:
+        return "FAILED"
+    return canonical
 
 
 def _print_summary(result: PatrolResult) -> None:
-    if not result.ok:
-        status = "findings or failed steps"
-    elif result.p1_count > 0:
-        status = f"passed (no P0; {result.p1_count} P1 findings)"
-    elif result.findings:
+    status = _summary_status(result.status, ok=result.ok, p1_count=result.p1_count)
+    if status == "passed" and result.findings and not result.p0_count:
         status = f"passed (no P0; {len(result.findings)} findings)"
-    else:
-        status = "passed"
     rows = [
         ("Run", result.run_id),
         ("Status", status),
@@ -239,34 +244,34 @@ def _mcp(args: argparse.Namespace) -> int:
             else "dry_run"
         )
 
-    runner = (
-        build_runner(cfg.runner)
-        if cfg is not None and (cfg.runner.client_cmd or cfg.runner.server_cmd or cfg.runner.plugin)
-        else None
-    )
-    adapter = (
-        build_adapter(cfg.adapter, full_config=cfg, runner=runner)
-        if cfg is not None and getattr(cfg.adapter, "plugin", "")
-        else L2AdapterClient(host, port, token)
-    )
-    if not adapter.connect():
-        print(f"Could not connect to the adapter on {host}:{port}", file=sys.stderr)
-        return 1
+    with ExitStack() as cleanup:
+        runner = None
+        if cfg is not None and (cfg.runner.client_cmd or cfg.runner.server_cmd or cfg.runner.plugin):
+            runner = build_runner(cfg.runner, full_config=cfg)
+            cleanup.callback(runner.stop)
+        adapter = (
+            build_adapter(cfg.adapter, full_config=cfg, runner=runner)
+            if cfg is not None and getattr(cfg.adapter, "plugin", "")
+            else L2AdapterClient(host, port, token)
+        )
+        cleanup.callback(adapter.close)
+        if not adapter.connect():
+            print(f"Could not connect to the adapter on {host}:{port}", file=sys.stderr)
+            return 1
 
-    blackbox = DualSideBlackbox(
-        cfg.blackbox if cfg is not None else BlackboxConfig(),
-        client_log_path=client_log or None,
-        server_log_path=server_log or None,
-    )
-    input_driver = build_input_driver(backend=input_backend, display=display)
-    capturer = build_capturer(
-        getattr(cfg, "capture", None),
-        display=display,
-        resolution=resolution,
-        full_config=cfg,
-        runner=runner,
-    )
-    try:
+        blackbox = DualSideBlackbox(
+            cfg.blackbox if cfg is not None else BlackboxConfig(),
+            client_log_path=client_log or None,
+            server_log_path=server_log or None,
+        )
+        input_driver = build_input_driver(backend=input_backend, display=display)
+        capturer = build_capturer(
+            getattr(cfg, "capture", None),
+            display=display,
+            resolution=resolution,
+            full_config=cfg,
+            runner=runner,
+        )
         server = PlaytestMCPServer(
             adapter,
             blackbox=blackbox,
@@ -279,42 +284,7 @@ def _mcp(args: argparse.Namespace) -> int:
             asyncio.run(serve())
         else:
             serve()
-    finally:
-        adapter.close()
     return 0
-
-
-def _summarize(args: argparse.Namespace) -> int:
-    from openplaytest.ci_summary import (
-        append_github_step_summary,
-        evaluate_gate,
-        load_patrol_result_json,
-        render_pr_summary,
-    )
-    from openplaytest.core.trend import load_quarantine
-
-    data, result_path = load_patrol_result_json(args.target)
-    quarantine_steps = load_quarantine(args.quarantine) if getattr(args, "quarantine", None) else None
-    passed, verdict = evaluate_gate(data, args.fail_on, quarantine_steps=quarantine_steps)
-    markdown = render_pr_summary(
-        data, title=args.title, fail_on=args.fail_on, quarantine_steps=quarantine_steps
-    )
-    if args.out is not None:
-        args.out.parent.mkdir(parents=True, exist_ok=True)
-        args.out.write_text(markdown + "\n", encoding="utf-8")
-        print(f"Summary           {args.out}")
-    else:
-        print(markdown)
-    if args.append_step_summary:
-        append_github_step_summary(markdown)
-    if output := os.environ.get("GITHUB_OUTPUT"):
-        with Path(output).open("a", encoding="utf-8") as handle:
-            handle.write(f"passed={str(passed).lower()}\n")
-            handle.write(f"result-json={result_path}\n")
-            if args.out is not None:
-                handle.write(f"summary-file={args.out}\n")
-    print(f"Gate              {verdict}")
-    return 0 if passed else 1
 
 
 def _export(args: argparse.Namespace) -> int:
@@ -338,7 +308,7 @@ def _export(args: argparse.Namespace) -> int:
 
 
 def _diff(args: argparse.Namespace) -> int:
-    from openplaytest.ci_summary import append_github_step_summary
+    from openplaytest.ci_summary import append_github_output, append_github_step_summary
     from openplaytest.core.diff import compare_runs, render_diff_markdown, write_diff_bundle
     from openplaytest.core.trend import load_quarantine
 
@@ -373,15 +343,14 @@ def _diff(args: argparse.Namespace) -> int:
             print(markdown)
         if args.append_step_summary:
             append_github_step_summary(markdown)
-    if output := os.environ.get("GITHUB_OUTPUT"):
-        with Path(output).open("a", encoding="utf-8") as handle:
-            handle.write(f"passed={str(diff.passed).lower()}\n")
-            handle.write(f"new-findings={len(diff.new_findings)}\n")
-            handle.write(f"fixed-findings={len(diff.fixed_findings)}\n")
-            if args.out is not None:
-                handle.write(f"diff-html={paths['html']}\n")
-                handle.write(f"diff-summary={paths['markdown']}\n")
-                handle.write(f"diff-json={paths['json']}\n")
+    outputs = {
+        "passed": str(diff.passed).lower(),
+        "new-findings": len(diff.new_findings),
+        "fixed-findings": len(diff.fixed_findings),
+    }
+    if args.out is not None:
+        outputs.update({"diff-html": paths["html"], "diff-summary": paths["markdown"], "diff-json": paths["json"]})
+    append_github_output(outputs)
     print(f"Gate              {diff.verdict}")
     return 0 if diff.passed else 1
 
@@ -391,10 +360,10 @@ def _inspect(args: argparse.Namespace) -> int:
     from openplaytest.types import UIElement
 
     adapter = L2AdapterClient(args.host, args.port, args.token)
-    if not adapter.connect():
-        print(f"Could not connect to the adapter on {args.host}:{args.port}", file=sys.stderr)
-        return 1
     try:
+        if not adapter.connect():
+            print(f"Could not connect to the adapter on {args.host}:{args.port}", file=sys.stderr)
+            return 1
         if args.web:
             server = InspectorWebServer(adapter, host="127.0.0.1", port=args.web_port)
             server.start()
@@ -463,17 +432,17 @@ def _record(args: argparse.Namespace) -> int:
         return 0
 
     adapter = L2AdapterClient(args.host, args.port, args.token)
-    if not adapter.connect():
-        print(f"Could not connect to the adapter on {args.host}:{args.port}", file=sys.stderr)
-        return 1
-    session = LiveRecorderSession(
-        adapter,
-        project_name=args.project_name,
-        host=args.host,
-        port=args.port,
-        out_path=args.out,
-    )
     try:
+        if not adapter.connect():
+            print(f"Could not connect to the adapter on {args.host}:{args.port}", file=sys.stderr)
+            return 1
+        session = LiveRecorderSession(
+            adapter,
+            project_name=args.project_name,
+            host=args.host,
+            port=args.port,
+            out_path=args.out,
+        )
         if args.web:
             server = RecorderWebServer(session, host="127.0.0.1", port=args.web_port)
             server.start()
@@ -572,25 +541,18 @@ def _replay(args: argparse.Namespace) -> int:
     return 0 if result.ok else 1
 
 
-def _load_multi_client_section(config_path: Path) -> dict[str, object]:
-    text = config_path.read_text(encoding="utf-8")
-    if config_path.suffix.lower() == ".json":
-        raw = json.loads(text)
-    elif config_path.suffix.lower() == ".toml":
-        try:
-            import tomllib
-        except ModuleNotFoundError as exc:
-            raise RuntimeError(
-                "Reading .toml requires Python 3.11+ (or use .json on Python 3.10)."
-            ) from exc
-        raw = tomllib.loads(text)
-    else:
-        return {}
-    section = raw.get("multi_client", {})
-    return dict(section) if isinstance(section, dict) else {}
-
-
 def _stress(args: argparse.Namespace) -> int:
+    if args.coop_demo and (args.demo or args.config_path is not None or args.clients is not None):
+        raise ValueError("--coop-demo cannot be combined with --demo, a config path, or --clients")
+    if args.demo and args.config_path is not None:
+        raise ValueError("--demo cannot be combined with a config path")
+    if args.clients is not None and args.clients < 1:
+        raise ValueError("--clients must be at least 1")
+    if args.stagger is not None and (not math.isfinite(args.stagger) or args.stagger < 0):
+        raise ValueError("--stagger must be a finite, non-negative number")
+    if args.base_port is not None and not 0 <= args.base_port <= 65535:
+        raise ValueError("--base-port must be between 0 and 65535")
+
     from openplaytest.core.multi_client import (
         MultiClientConfig,
         MultiClientOrchestrator,
@@ -609,8 +571,7 @@ def _stress(args: argparse.Namespace) -> int:
         )
     else:
         base_cfg = load_config(args.config_path)
-        section = _load_multi_client_section(args.config_path)
-        multi_cfg = MultiClientConfig(**section)  # type: ignore[arg-type]
+        multi_cfg = MultiClientConfig(**base_cfg.multi_client)
         if args.clients is not None:
             multi_cfg.clients = args.clients
         if args.out is not None:
@@ -624,12 +585,7 @@ def _stress(args: argparse.Namespace) -> int:
         multi_cfg.base_port = args.base_port
 
     result = MultiClientOrchestrator(base_cfg, multi_cfg).run()
-    if not result.ok:
-        status = "findings or failed clients"
-    elif result.p1_count > 0:
-        status = f"passed (no P0; {result.p1_count} P1 findings)"
-    else:
-        status = "passed"
+    status = _summary_status(getattr(result, "status", None), ok=result.ok, p1_count=result.p1_count)
     rows = [
         ("Run", result.run_id),
         ("Status", status),
@@ -648,22 +604,14 @@ def _stress(args: argparse.Namespace) -> int:
 def _guardrail(args: argparse.Namespace) -> int:
     from openplaytest.guardrail import scan_release_tree
 
-    result = scan_release_tree(args.target_dir)
-    if isinstance(result, dict):
-        payload = result
-    elif hasattr(result, "to_dict"):
-        payload = result.to_dict()
-    elif is_dataclass(result) and not isinstance(result, type):
-        payload = asdict(result)
-    else:
-        payload = {"violations": result}
-    print(json.dumps(payload, indent=2, ensure_ascii=False, default=str))
-    clean = payload.get("ok", payload.get("clean"))
-    if clean is None:
-        clean = getattr(result, "ok", getattr(result, "clean", None))
-    if clean is None:
-        clean = not (payload.get("violations") or payload.get("findings"))
-    return 0 if clean else 1
+    result = scan_release_tree(
+        args.target_dir,
+        allow_empty=args.allow_empty,
+        max_line_bytes=args.max_line_bytes,
+        max_findings=args.max_findings,
+    )
+    print(json.dumps(result.to_dict(), indent=2, ensure_ascii=False))
+    return 0 if result.ok else 1
 
 
 def _repro_verify(args: argparse.Namespace) -> int:
@@ -836,18 +784,18 @@ def main(argv: list[str] | None = None) -> int:
 
     guardrail = commands.add_parser("guardrail", help="Scan a release tree")
     guardrail.add_argument("target_dir", type=Path)
+    guardrail.add_argument("--allow-empty", action="store_true", help="Allow zero text files scanned")
+    guardrail.add_argument("--max-line-bytes", type=int, default=1024 * 1024)
+    guardrail.add_argument("--max-findings", type=int, default=500)
     guardrail.set_defaults(handler=_guardrail)
+
+    from openplaytest.ci_summary import add_summary_arguments, summarize_command
 
     summarize = commands.add_parser(
         "summarize", help="Generate a GitHub PR summary and evaluate the quality gate"
     )
-    summarize.add_argument("target", type=Path, help="Path to patrol_result.json or a runs dir")
-    summarize.add_argument("--fail-on", default="P0", help="Threshold: P0, P1, P2, or none")
-    summarize.add_argument("--out", type=Path, default=None, help="Optional output Markdown file")
-    summarize.add_argument("--title", default="OpenPlaytest Report")
-    summarize.add_argument("--quarantine", type=Path, default=None, help="Optional flaky_quarantine.json path")
-    summarize.add_argument("--append-step-summary", action="store_true")
-    summarize.set_defaults(handler=_summarize)
+    add_summary_arguments(summarize)
+    summarize.set_defaults(handler=summarize_command)
 
     export = commands.add_parser("export", help="Export a patrol run as Markdown")
     export.add_argument("target", type=Path, help="Path to patrol_result.json or a runs directory")

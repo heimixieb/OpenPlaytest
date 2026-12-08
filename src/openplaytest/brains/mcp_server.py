@@ -129,7 +129,7 @@ def _error(request_id: Any, code: int, message: str) -> dict[str, Any]:
 
 
 def _text_content(value: Any) -> dict[str, Any]:
-    return {"content": [{"type": "text", "text": json.dumps(value, ensure_ascii=False)}]}
+    return {"content": [{"type": "text", "text": json.dumps(value, ensure_ascii=False, allow_nan=False)}]}
 
 
 def _tool_response(response: dict[str, Any]) -> dict[str, Any]:
@@ -211,6 +211,9 @@ class PlaytestMCPServer:
         self.input_driver = input_driver
         self.capturer = capturer
         self.runner = runner
+        self._initialized = False
+        self._initialize_received = False
+        self._protocol_version: str | None = None
 
     def handle_request(self, req: dict[str, Any]) -> dict[str, Any] | None:
         if not isinstance(req, dict):
@@ -219,14 +222,23 @@ class PlaytestMCPServer:
         method = req.get("method")
         if req.get("jsonrpc") != "2.0" or not isinstance(method, str):
             return _error(request_id, -32600, "Invalid Request")
-        if request_id is not None and type(request_id) not in (str, int, float):
+        if request_id is not None and (type(request_id) not in (str, int, float) or (isinstance(request_id, float) and not math.isfinite(request_id))):
             return _error(None, -32600, "Invalid Request")
         if "id" not in req:
+            if method == "notifications/initialized":
+                self._initialized = self._initialize_received
             return None
 
         params = req.get("params", {})
         if not isinstance(params, dict):
             return _error(request_id, -32602, "Invalid params")
+        for container in (req, params):
+            if "_meta" in container:
+                meta = container["_meta"]
+                if not isinstance(meta, dict):
+                    return _error(request_id, -32602, "_meta must be an object")
+                if _PROTOCOL_VERSION_META in meta and not isinstance(meta[_PROTOCOL_VERSION_META], str):
+                    return _error(request_id, -32602, "protocolVersion must be a string")
         server_info = {"name": "openplaytest", "version": openplaytest.__version__}
         if method == "initialize":
             requested = params.get("protocolVersion")
@@ -236,6 +248,11 @@ class PlaytestMCPServer:
                 "capabilities": {"tools": {}},
                 "serverInfo": server_info,
             }
+            self._protocol_version = version
+            self._initialize_received = True
+        elif method == "notifications/initialized":
+            self._initialized = self._initialize_received
+            return None
         elif method == "server/discover":
             result = {
                 "protocolVersions": list(_PROTOCOL_VERSIONS),
@@ -256,6 +273,7 @@ class PlaytestMCPServer:
                 if isinstance(metadata, dict) and _PROTOCOL_VERSION_META in metadata:
                     if metadata[_PROTOCOL_VERSION_META] not in _PROTOCOL_VERSIONS:
                         return _error(request_id, -32602, "Unsupported protocol version")
+                    self._protocol_version = metadata[_PROTOCOL_VERSION_META]
                     break
             if method == "tools/list":
                 result = {"tools": _TOOLS}
@@ -350,6 +368,7 @@ class PlaytestMCPServer:
         if not isinstance(visible_only, bool):
             raise ValueError("Expected visible_only to be a boolean")
         matching = []
+        total = 0
         for element, depth, visible in _ui_elements(self.adapter.dump_ui()):
             if depth > max_depth or (visible_only and not visible):
                 continue
@@ -359,34 +378,51 @@ class PlaytestMCPServer:
                 query in str(element.get(field) or "").casefold() for field in _SELECTOR_FIELDS
             ):
                 continue
-            matching.append(element)
-        returned = matching[:limit]
+            total += 1
+            if len(matching) < limit:
+                matching.append(element)
+        returned = matching
         return {
             "elements": returned,
-            "total_elements": len(matching),
+            "total_elements": total,
             "returned_elements": len(returned),
-            "truncated": len(matching) > len(returned),
+            "truncated": total > len(returned),
         }
 
     def _click_element(self, args: dict[str, Any]) -> dict[str, Any]:
         target, role = _string_arg(args, "target"), _string_arg(args, "role")
         if not target:
             raise ValueError("Expected a non-empty target string")
-        timeout = max(0.0, _number_arg(args, "timeout_sec", 3.0))
+        timeout = min(60.0, max(0.0, _number_arg(args, "timeout_sec", 3.0)))
         element = _poll(
             lambda: _find_element(_ui_elements(self.adapter.dump_ui()), target, role), timeout, 0.2
         )
-        if element is None:
+        if element is None or element.get("enabled", True) is False:
             return {"ok": False, "error": f"UI element {target!r} was not found"}
         element_id = element.get("id") or target
         click = getattr(self.adapter, "click_element", None)
+        semantic_failed = False
         if callable(click):
             response = click(element_id)
             if isinstance(response, dict):
-                return response
-            return {"ok": response is not False, "element": element_id}
+                if response.get("ok") is not False:
+                    return {**response, "element": response.get("element", element_id)}
+                semantic_failed = True
+            elif response is not False:
+                return {"ok": True, "element": element_id}
+            else:
+                semantic_failed = True
         if self.input_driver is None:
             raise RuntimeError("Input driver is unavailable")
+        element = _find_element(_ui_elements(self.adapter.dump_ui()), target, role)
+        if (
+            element is None
+            or element.get("visible", element.get("is_visible", True)) is False
+            or element.get("enabled", True) is False
+        ):
+            return {"ok": False, "error": f"UI element {target!r} is no longer clickable"}
+        if semantic_failed and (element.get("id") or target) != element_id:
+            return {"ok": False, "error": f"UI element {target!r} changed during semantic click"}
         bounds = element.get("bounds")
         if isinstance(bounds, dict):
             bounds = (bounds.get("x"), bounds.get("y"), bounds.get("width"), bounds.get("height"))
@@ -408,8 +444,7 @@ class PlaytestMCPServer:
             raise ValueError("Expected a scene, element, or panel to wait for")
         timeout = min(30.0, max(0.0, _number_arg(args, "timeout_sec", 5.0)))
         interval = _number_arg(args, "poll_interval_sec", 0.2)
-        if interval <= 0:
-            raise ValueError("Expected poll_interval_sec to be positive")
+        interval = max(0.05, interval)
 
         def matches() -> bool:
             panel_matched = not panel
@@ -420,7 +455,7 @@ class PlaytestMCPServer:
                 if panel:
                     extra = state.get("extra") or {}
                     for data in (state, extra):
-                        panels = data.get("open_panels") or data.get("panels") or ()
+                        panels = data.get("active_panels") or data.get("open_panels") or data.get("panels") or ()
                         if isinstance(panels, str):
                             panels = (panels,)
                         if panel == data.get("panel") or panel in panels:
@@ -489,11 +524,11 @@ class PlaytestMCPServer:
             if not line.strip():
                 continue
             try:
-                request = json.loads(line)
+                request = json.loads(line, parse_constant=lambda value: (_ for _ in ()).throw(ValueError(f"Invalid JSON number {value}")))
             except ValueError:
                 response = _error(None, -32700, "Parse error")
             else:
                 response = self.handle_request(request)
             if response is not None:
-                sink.write(json.dumps(response, ensure_ascii=True) + "\n")
+                sink.write(json.dumps(response, ensure_ascii=True, allow_nan=False) + "\n")
                 sink.flush()

@@ -10,7 +10,8 @@ from urllib.request import Request, urlopen
 
 from openplaytest.brains.base import PatrolContext
 from openplaytest.core.input import parse_lumine2_action_text
-from openplaytest.types import ActionChunk30Hz, StepResult
+from openplaytest.core.path_safety import validate_remote_url
+from openplaytest.types import ActionChunk30Hz, RunStatus, StepResult
 
 
 class Lumine2Client:
@@ -21,6 +22,7 @@ class Lumine2Client:
         timeout_sec: float = 15.0,
     ) -> None:
         self.base_url = base_url.rstrip("/")
+        validate_remote_url(self.base_url)
         self.model = model
         self.timeout_sec = timeout_sec
 
@@ -34,6 +36,8 @@ class Lumine2Client:
         self, frame_bytes: bytes, goal: str, image_format: str = "png"
     ) -> ActionChunk30Hz:
         mime_subtype = image_format.lower().lstrip(".")
+        if len(frame_bytes) > 8 * 1024 * 1024:
+            raise ValueError("Lumine 2 frame payload exceeds 8 MiB")
         if mime_subtype == "jpg":
             mime_subtype = "jpeg"
         encoded = base64.b64encode(frame_bytes).decode("ascii")
@@ -76,7 +80,9 @@ class Lumine2Client:
             method="GET" if payload is None else "POST",
         )
         with urlopen(request, timeout=self.timeout_sec) as response:
-            body = response.read()
+            body = response.read(2 * 1024 * 1024 + 1)
+        if len(body) > 2 * 1024 * 1024:
+            raise ValueError("Lumine 2 response exceeds 2 MiB")
         result = json.loads(body) if body else {}
         if not isinstance(result, dict):
             raise ValueError("Lumine 2 returned a non-object JSON response")
@@ -90,6 +96,9 @@ class Lumine2Brain:
         self.client = client
 
     def run(self, context: PatrolContext) -> list[StepResult]:
+        if context.cancel_event is not None and context.cancel_event.is_set():
+            context.run_status = RunStatus.ABORTED.value
+            return [StepResult("lumine2_cancelled", True, 0.0, data={"stopped": "cancelled"}, soft_failed=True)]
         config = context.config.brain
         client = self.client
         if client is None:
@@ -130,10 +139,16 @@ class Lumine2Brain:
             interval = 1.0 / config.lumine2_hz
             frame = None
             for index in range(config.lumine2_max_steps):
+                if context.cancel_event is not None and context.cancel_event.is_set():
+                    context.run_status = RunStatus.ABORTED.value
+                    break
                 tick_started = monotonic()
                 if frame is None:
                     state = context.adapter.get_state()
                     frame, _ = context.capture_and_check(state=state)
+                if context.cancel_event is not None and context.cancel_event.is_set():
+                    context.run_status = RunStatus.ABORTED.value
+                    break
                 if config.lumine2_dry_run:
                     chunk = ActionChunk30Hz()
                 else:
@@ -142,11 +157,20 @@ class Lumine2Brain:
                     chunk = client.predict_action(
                         frame.image_bytes, config.lumine2_goal, frame.image_format
                     )
+                if context.cancel_event is not None and context.cancel_event.is_set():
+                    context.run_status = RunStatus.ABORTED.value
+                    break
                 context.recorder.record_action("lumine2_chunk", chunk.to_dict())
                 context.input_driver.execute_chunk_30hz(chunk)
                 completed += 1
                 if index + 1 < config.lumine2_max_steps:
-                    sleep(max(0.0, interval - (monotonic() - tick_started)))
+                    delay = max(0.0, interval - (monotonic() - tick_started))
+                    if context.cancel_event is not None:
+                        if context.cancel_event.wait(delay):
+                            context.run_status = RunStatus.ABORTED.value
+                            break
+                    elif delay:
+                        sleep(delay)
                 active_input = bool(chunk.dx or chunk.dy or chunk.wheel or any(chunk.key_chunks))
                 frame, _ = context.capture_and_check(
                     active_input=active_input, state=context.adapter.get_state()

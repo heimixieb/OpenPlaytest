@@ -105,8 +105,10 @@ def build_observation_prompt(
                 "id": element.id,
                 "role": element.role,
                 "name": element.name[:100],
-                "text": element.text[:100],
+                "text": element.text[:120],
+                "visible": element.visible,
                 "enabled": element.enabled,
+                "bounds": element.bounds,
             }
             for element in ui_nodes
         ],
@@ -191,11 +193,21 @@ class AgentBrain:
         for step_idx in range(1, cfg.max_steps + 1):
             if self._should_stop(context):
                 break
+            if step_idx > cfg.max_llm_calls:
+                context.run_status = RunStatus.INCONCLUSIVE.value
+                results.append(StepResult(f"agent_step_{step_idx}:budget_exhausted", True, 0.0, "LLM call budget exhausted", data={"stopped": "budget_exhausted"}, soft_failed=True))
+                break
             started = monotonic()
             name = f"agent_step_{step_idx}"
             state = context.adapter.get_state()
+            if self._should_stop(context):
+                break
             elements = context.adapter.dump_ui() or state.ui_tree
+            if self._should_stop(context):
+                break
             frame, _ = context.capture_and_check(state=state)
+            if self._should_stop(context):
+                break
             if state.scene:
                 visited_scenes.add(state.scene)
             prompt = build_observation_prompt(
@@ -238,9 +250,10 @@ class AgentBrain:
                 break
             except (LLMClientError, ValueError) as exc:
                 consecutive_errors += 1
-                detail = str(exc)
-                results.append(StepResult(f"{name}:llm_error", False, monotonic() - started, detail))
-                history.append(f"LLM error: {detail[:160]}")
+                category = type(exc).__name__
+                local_detail = str(exc)[:200] or category
+                results.append(StepResult(f"{name}:llm_error", False, monotonic() - started, local_detail, data={"diagnostic_error": True, "reason": "llm_unavailable", "error_type": category}))
+                history.append(json.dumps({"error_type": category}))
                 if consecutive_errors >= 3:
                     context.run_status = RunStatus.INCONCLUSIVE.value
                     break
@@ -270,7 +283,10 @@ class AgentBrain:
                 else:
                     previous_target_action = ""
                     repeat_warning = ""
-                history.append(f"{result.name}: {result.detail[:160]}")
+                if result.data.get("diagnostic_error"):
+                    history.append(json.dumps({"error_type": result.data.get("error_type", "ActionError")}))
+                else:
+                    history.append(f"{result.name}: {result.detail[:160]}")
             if step_idx < cfg.max_steps:
                 remaining = interval - (monotonic() - started)
                 if remaining > 0:
@@ -289,20 +305,12 @@ class AgentBrain:
         reason = str(decision.get("reason") or "")
         data = {"decision": decision, "reason": reason}
         # forbidden_keywords is an auxiliary defense, not a security sandbox.
-        allowed_actions = context.config.agent.allowed_actions
-        if op == "invoke" and allowed_actions and decision.get("action") not in allowed_actions:
-            data.update(blocked=True, guardrail="allowed_actions")
-            return StepResult(
-                f"{name}:blocked", True, monotonic() - started,
-                detail=f"Blocked invoke action {decision.get('action')!r}: not in allowed_actions",
-                data=data, soft_failed=True,
-            )
         keyword = is_action_forbidden(decision, elements, context.config.agent.forbidden_keywords)
         if keyword is not None:
             data.update(blocked=True, keyword=keyword)
             return StepResult(
                 f"{name}:blocked", True, monotonic() - started,
-                detail=f"Blocked forbidden keyword {keyword!r}", data=data,
+                detail=f"Blocked forbidden keyword {keyword!r}", data=data, soft_failed=True,
             )
         if op == "done":
             return StepResult(f"{name}:done", True, monotonic() - started, detail=reason, data=data)
@@ -311,25 +319,50 @@ class AgentBrain:
             outcome = self._execute_action(context, state, elements, decision, op, name)
         except Exception as exc:
             return StepResult(
-                f"{name}:{op}", False, monotonic() - started, detail=str(exc), data=data,
+                f"{name}:{op}", False, monotonic() - started,
+                detail=type(exc).__name__, data={**data, "diagnostic_error": True, "error_type": type(exc).__name__},
             )
         ok = outcome.get("ok") is not False
-        detail = reason if ok else str(outcome.get("detail") or outcome.get("error") or reason)
+        detail = (
+            str(outcome.get("detail") or outcome.get("error") or reason)
+            if (not ok or outcome.get("blocked"))
+            else reason
+        )
         return StepResult(
             f"{name}:{op}", ok, monotonic() - started, detail=detail,
             screenshot_path=outcome.get("screenshot_path"), data={**outcome, **data},
+            soft_failed=bool(outcome.get("blocked") or outcome.get("soft_failed")),
         )
 
     def _execute_action(
         self, context: PatrolContext, state: GameStateSnapshot, elements: list[UIElement],
         decision: dict[str, Any], op: str, name: str,
     ) -> dict[str, Any]:
+        allowed_actions = context.config.agent.allowed_actions
+        blocked_action = (
+            op == "invoke" and decision.get("action") not in allowed_actions
+        ) or (
+            op == "click_element"
+            and not {"click", "click_element"}.issubset(set(allowed_actions))
+        )
+        if allowed_actions and blocked_action:
+            attempted = decision.get("action") if op == "invoke" else "click_element"
+            return {
+                "ok": False,
+                "blocked": True,
+                "guardrail": "allowed_actions",
+                "soft_failed": True,
+                "detail": f"Blocked {op} action {attempted!r}: not in allowed_actions",
+            }
         if op == "click_element":
             target = decision.get("target")
             if not isinstance(target, str) or not target:
                 raise ValueError("click_element requires a target")
             context.recorder.record_action(op, decision)
-            outcome = self._click_element(context, elements, target)
+            outcome = self._click_element(
+                context, elements, target,
+                allow_physical_fallback=not allowed_actions or "click" in allowed_actions,
+            )
             context.capture_and_check(state=context.adapter.get_state())
             return outcome
         if op == "invoke":
@@ -380,7 +413,8 @@ class AgentBrain:
 
     @staticmethod
     def _click_element(
-        context: PatrolContext, elements: list[UIElement], target: str
+        context: PatrolContext, elements: list[UIElement], target: str,
+        *, allow_physical_fallback: bool = True,
     ) -> dict[str, Any]:
         element = _find_element(elements, target)
         if element is None:
@@ -390,8 +424,12 @@ class AgentBrain:
                 outcome = context.adapter.invoke_action("click", {"target_id": element.id})
             except NotImplementedError:
                 outcome = {"ok": False, "detail": "Semantic clicks are unavailable"}
-            if outcome.get("ok") or element.bounds is None:
+            if outcome.get("ok") is not False or element.bounds is None:
                 return outcome
+            if not allow_physical_fallback:
+                return outcome
+        elif not allow_physical_fallback:
+            return {"ok": False, "detail": "Physical click fallback is not allowed"}
         if element.bounds is None:
             raise ValueError(f"UI element {target!r} has no ID or bounds")
         x, y, width, height = element.bounds

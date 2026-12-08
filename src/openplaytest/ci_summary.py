@@ -4,12 +4,17 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
+import sys
 from collections.abc import Mapping
 from html import escape
 from pathlib import Path
 from typing import Any
+
+from openplaytest.core.path_safety import format_github_output
+from openplaytest.types import RunStatus, normalize_run_status
 
 SUMMARY_MARKER = "<!-- openplaytest-pr-summary -->"
 _SEVERITIES = ("P0", "P1", "P2")
@@ -43,37 +48,145 @@ def resolve_result_json(target: str | Path) -> Path:
 def load_patrol_result_json(target: str | Path) -> tuple[dict[str, Any], Path]:
     path = resolve_result_json(target)
     data = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(data, dict):
-        raise ValueError(f"Expected a JSON object in {path}")
+    _validate_result(data)
     return data, path
 
 
 def _is_stress_result(data: dict[str, Any]) -> bool:
-    return isinstance(data.get("slots"), list) and isinstance(data.get("aggregated_findings"), list)
+    return bool({"slots", "aggregated_findings", "clients_total", "clients_passed"} & data.keys())
+
+
+def _validate_result(data: Any) -> None:
+    if not isinstance(data, dict):
+        raise ValueError("Result must be a JSON object")
+    result_fields = {
+        "run_id", "ok", "status", "mode", "findings", "p0_count", "p1_count",
+        "steps", "step_results", "steps_total", "steps_passed", "clients_total",
+        "clients_passed", "slots", "aggregated_findings",
+    }
+    if not result_fields & data.keys():
+        raise ValueError("Result must include a known patrol or stress result field")
+    for key in ("run_id", "mode"):
+        if key in data and (not isinstance(data[key], str) or not data[key].strip()):
+            raise ValueError(f"Result.{key} must be a non-empty string")
+    _validate_outcome(data, "Result")
+    _validate_elapsed(data, "Result")
+
+    for key in ("steps", "step_results", "findings", "slots", "aggregated_findings"):
+        if key not in data:
+            continue
+        entries = data[key]
+        if not isinstance(entries, list):
+            raise ValueError(f"Result.{key} must be an array of objects")
+        for index, entry in enumerate(entries):
+            path = f"Result.{key}[{index}]"
+            if not isinstance(entry, dict):
+                raise ValueError(f"{path} must be an object")
+            if key in ("steps", "step_results"):
+                if not isinstance(entry.get("name"), str) or type(entry.get("ok")) is not bool:
+                    raise ValueError(f"{path} requires a string name and a boolean ok")
+                if "soft_failed" in entry and type(entry["soft_failed"]) is not bool:
+                    raise ValueError(f"{path}.soft_failed must be a boolean")
+            elif key == "slots":
+                if "status" not in entry and "ok" not in entry:
+                    raise ValueError(f"{path} requires a status or boolean ok")
+                _validate_outcome(entry, path)
+                _validate_elapsed(entry, path)
+            else:
+                if entry.get("severity") not in (*_SEVERITIES, "INFO"):
+                    raise ValueError(f"{path}.severity must be P0, P1, P2, or INFO")
+                _validate_counts(entry, path, ("count",))
+                if entry.get("meta") is not None and not isinstance(entry["meta"], dict):
+                    raise ValueError(f"{path}.meta must be an object")
+                if (entry.get("meta") or {}).get("client_ids") is not None and not isinstance(
+                    entry["meta"]["client_ids"], list
+                ):
+                    raise ValueError(f"{path}.meta.client_ids must be an array")
+
+    _validate_counts(data, "Result", (
+        "p0_count", "p1_count", "steps_total", "steps_passed",
+        "clients_total", "clients_passed", "findings_unique", "findings_total",
+    ))
+    for prefix in ("steps", "clients"):
+        total, passed = f"{prefix}_total", f"{prefix}_passed"
+        if total in data and passed in data and data[passed] > data[total]:
+            raise ValueError(f"Result.{passed} exceeds {total}")
+    telemetry = data.get("telemetry")
+    if telemetry is not None:
+        if not isinstance(telemetry, dict):
+            raise ValueError("Result.telemetry must be an object")
+        for key in ("fps_min", "fps_avg", "fps_max", "memory_baseline_mb", "memory_peak_mb"):
+            if telemetry.get(key) is not None:
+                _validate_number(telemetry[key], f"Result.telemetry.{key}")
+
+
+def _validate_outcome(data: dict[str, Any], path: str) -> None:
+    if "ok" in data and type(data["ok"]) is not bool:
+        raise ValueError(f"{path}.ok must be a boolean")
+    if "status" in data:
+        status = data["status"]
+        if not isinstance(status, str) or not status.strip():
+            raise ValueError(f"{path}.status must be a non-empty run status")
+        try:
+            normalize_run_status(status)
+        except ValueError as exc:
+            raise ValueError(f"{path}.status: {exc}") from exc
+
+
+def _validate_counts(data: dict[str, Any], path: str, keys: tuple[str, ...]) -> None:
+    for key in keys:
+        if key in data and (type(data[key]) is not int or data[key] < 0):
+            raise ValueError(f"{path}.{key} must be a non-negative integer")
+
+
+def _validate_number(value: Any, path: str) -> None:
+    if type(value) not in (int, float) or abs(value) > 1e308 or not math.isfinite(value):
+        raise ValueError(f"{path} must be a finite number")
+
+
+def _validate_elapsed(data: dict[str, Any], path: str) -> None:
+    if "elapsed_sec" in data:
+        _validate_number(data["elapsed_sec"], f"{path}.elapsed_sec")
 
 
 def _severity_counts(data: dict[str, Any]) -> dict[str, int]:
-    is_stress = _is_stress_result(data)
-    findings = data.get("aggregated_findings" if is_stress else "findings", [])
-    if not findings and not is_stress:
-        return {"P0": data.get("p0_count", 0), "P1": data.get("p1_count", 0), "P2": 0}
+    findings = data.get("aggregated_findings", data.get("findings", []))
     counts = dict.fromkeys(_SEVERITIES, 0)
     for finding in findings:
-        severity = finding.get("severity")
+        severity = finding["severity"]
         if severity in counts:
             counts[severity] += 1
+    for severity in ("P0", "P1"):
+        counts[severity] = max(counts[severity], data.get(f"{severity.lower()}_count", 0))
     return counts
 
 
-def _quarantined_failed_steps(data: dict[str, Any], quarantine_steps: set[str]) -> list[str]:
+def _failed_steps(data: dict[str, Any]) -> tuple[list[str], int]:
     steps = data.get("steps") or data.get("step_results") or []
-    return [
-        step["name"]
-        for step in steps
-        if isinstance(step, dict)
-        and step.get("name") in quarantine_steps
-        and step.get("ok") is False
-    ]
+    failed = [step["name"] for step in steps if not step["ok"] and not step.get("soft_failed")]
+    soft_failures = sum(not step["ok"] and step.get("soft_failed", False) for step in steps)
+    reported = data.get("steps_total", 0) - data.get("steps_passed", 0)
+    return failed, max(len(failed), reported - soft_failures)
+
+
+def _failed_clients(data: dict[str, Any]) -> int:
+    failed = sum(
+        normalize_run_status(slot.get("status"), ok=slot.get("ok")) != RunStatus.PASS
+        for slot in data.get("slots", [])
+    )
+    return max(failed, data.get("clients_total", 0) - data.get("clients_passed", 0))
+
+
+def _run_status(data: dict[str, Any]) -> str:
+    if "status" in data:
+        return normalize_run_status(data["status"])
+    failed = _failed_clients(data) if _is_stress_result(data) else _failed_steps(data)[1]
+    ok = data.get("ok") is not False and not failed and not _severity_counts(data)["P0"]
+    return normalize_run_status(ok=ok)
+
+
+def _quarantined_failed_steps(data: dict[str, Any], quarantine_steps: set[str]) -> list[str]:
+    return [name for name in _failed_steps(data)[0] if name in quarantine_steps]
 
 
 def evaluate_gate(
@@ -82,37 +195,42 @@ def evaluate_gate(
     quarantine_steps: set[str] | None = None,
 ) -> tuple[bool, str]:
     threshold = fail_on.upper()
-    if threshold == "NONE":
-        return True, "Gate disabled (--fail-on none)"
-    if threshold not in _SEVERITIES:
+    if threshold not in (*_SEVERITIES, "NONE"):
         raise ValueError(f"Invalid fail-on value {fail_on!r}. Expected NONE, P0, P1, or P2.")
+    _validate_result(data)
+    if threshold == "NONE" and "status" not in data:
+        return True, "Gate disabled (--fail-on none)"
+
+    status = _run_status(data)
+    if status in (RunStatus.ABORTED, RunStatus.INCONCLUSIVE):
+        return False, f"Gate failed: run status {status}"
 
     counts = _severity_counts(data)
-    reasons = [
-        f"{counts[severity]} {severity} finding(s)"
-        for severity in _SEVERITIES[: _SEVERITIES.index(threshold) + 1]
-        if counts[severity]
-    ]
-    is_stress = _is_stress_result(data)
-    if is_stress:
-        failed_clients = data.get("clients_total", 0) - data.get("clients_passed", 0)
-        if failed_clients > 0:
-            reasons.append(f"{failed_clients} failed client(s)")
-    else:
-        failed_steps = data.get("steps_total", 0) - data.get("steps_passed", 0)
-        quarantined = (
-            _quarantined_failed_steps(data, quarantine_steps)
-            if quarantine_steps is not None else []
-        )
-        failed_steps = max(0, failed_steps - len(quarantined))
-        if failed_steps > 0:
-            reasons.append(f"{failed_steps} failed step(s)")
-    if data.get("ok") is False and not reasons:
-        if is_stress or not quarantined:
-            reasons.append("stress reported failure" if is_stress else "patrol reported failure")
+    blocking = () if threshold == "NONE" else _SEVERITIES[: _SEVERITIES.index(threshold) + 1]
+    reasons = [f"{counts[severity]} {severity} finding(s)" for severity in blocking if counts[severity]]
+    quarantined: list[str] = []
+    if status == RunStatus.FAIL:
+        if _is_stress_result(data):
+            failed_clients = _failed_clients(data)
+            if failed_clients:
+                reasons.append(f"{failed_clients} failed client(s)")
+            elif not reasons:
+                reasons.append("stress reported failure")
+        else:
+            _, failed_steps = _failed_steps(data)
+            if quarantine_steps and failed_steps and not reasons:
+                candidates = _quarantined_failed_steps(data, quarantine_steps)
+                if len(candidates) == failed_steps:
+                    quarantined = candidates
+            if not quarantined:
+                if failed_steps:
+                    reasons.append(f"{failed_steps} failed step(s)")
+                elif not reasons:
+                    reasons.append("patrol reported failure")
+
     if reasons:
         return False, f"Gate failed (--fail-on {threshold}): {', '.join(reasons)}"
-    if not is_stress and quarantined:
+    if quarantined:
         return True, f"Gate passed (--fail-on {threshold}); quarantined failed step(s): {', '.join(quarantined)}"
     return True, f"Gate passed (--fail-on {threshold})"
 
@@ -134,11 +252,11 @@ def _stress_details(data: dict[str, Any]) -> list[str]:
         "| Client | Port | Status | Steps | Findings | Elapsed |",
         "| --- | --- | --- | ---: | ---: | ---: |",
     ]
-    for slot in data["slots"]:
+    for slot in data.get("slots", []):
         cells = [
             slot.get("client_id", "—"),
             slot.get("port", "—"),
-            "Passed" if slot.get("ok") else "Failed",
+            normalize_run_status(slot.get("status"), ok=slot.get("ok", False)),
             f"{slot.get('steps_passed', 0)}/{slot.get('steps_total', 0)}",
             slot.get("findings_count", 0),
             f"{slot.get('elapsed_sec', 0):.2f} s",
@@ -155,19 +273,24 @@ def render_pr_summary(
     max_findings: int = 15,
     quarantine_steps: set[str] | None = None,
 ) -> str:
-    _, verdict = evaluate_gate(data, fail_on, quarantine_steps)
-    run_ok = data["ok"] if "ok" in data else evaluate_gate(data)[0]
-    status, color = ("Passed", "brightgreen") if run_ok else ("Failed", "red")
+    passed, verdict = evaluate_gate(data, fail_on, quarantine_steps)
+    status = _run_status(data)
+    badge, color = {
+        RunStatus.PASS: ("Passed", "brightgreen"),
+        RunStatus.FAIL: ("Failed", "red"),
+        RunStatus.INCONCLUSIVE: ("INCONCLUSIVE", "yellow"),
+        RunStatus.ABORTED: ("ABORTED", "lightgrey"),
+    }[status]
     counts = _severity_counts(data)
     is_stress = _is_stress_result(data)
-    findings = data.get("aggregated_findings" if is_stress else "findings") or []
+    findings = data.get("aggregated_findings", data.get("findings", []))
     unique = data.get("findings_unique", len(findings))
     total = data.get("findings_total", sum(finding.get("count", 1) for finding in findings))
     lines = [
         SUMMARY_MARKER,
         f"# {_markdown_text(title)}",
         "",
-        f"![{status}](https://img.shields.io/badge/OpenPlaytest-{status}-{color}.svg)",
+        f"![{badge}](https://img.shields.io/badge/OpenPlaytest-{badge}-{color}.svg)",
         "",
         f"- **Run ID:** {_markdown_text(data.get('run_id', '—'))}",
     ]
@@ -229,7 +352,7 @@ def render_pr_summary(
     ]
     if metrics:
         lines.extend(("", "## Telemetry", "", *metrics))
-    if quarantine_steps is not None and not is_stress:
+    if passed and status == RunStatus.FAIL and quarantine_steps and not is_stress:
         quarantined = _quarantined_failed_steps(data, quarantine_steps)
         if quarantined:
             lines.extend(("", "## Quarantined Flaky Steps", ""))
@@ -250,30 +373,60 @@ def append_github_step_summary(
     return path
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("target", type=Path)
-    parser.add_argument("--fail-on", default="P0")
-    parser.add_argument("--out", required=True, type=Path)
-    parser.add_argument("--append-step-summary", action="store_true")
-    args = parser.parse_args()
+def append_github_output(entries: dict[str, Any]) -> None:
+    if output := os.environ.get("GITHUB_OUTPUT"):
+        with Path(output).open("a", encoding="utf-8", newline="") as handle:
+            handle.write(format_github_output(entries))
 
+
+def add_summary_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("target", type=Path, help="Path to a result JSON file or a runs directory")
+    parser.add_argument("--fail-on", default="P0", help="Finding threshold: P0, P1, P2, or none")
+    parser.add_argument("--out", type=Path, help="Optional Markdown output file")
+    parser.add_argument("--title", default="OpenPlaytest Report")
+    parser.add_argument("--quarantine", type=Path, help="Optional flaky_quarantine.json path")
+    parser.add_argument("--append-step-summary", action="store_true")
+
+
+def summarize_command(args: argparse.Namespace) -> int:
     try:
         data, result_path = load_patrol_result_json(args.target)
-        markdown = render_pr_summary(data, fail_on=args.fail_on)
-        args.out.parent.mkdir(parents=True, exist_ok=True)
-        args.out.write_text(markdown + "\n", encoding="utf-8")
+    except (OSError, ValueError) as exc:
+        print(f"openplaytest summarize: {exc}", file=sys.stderr)
+        return 2
+
+    try:
+        quarantine_steps = None
+        if args.quarantine is not None:
+            from openplaytest.core.trend import load_quarantine
+
+            quarantine_steps = load_quarantine(args.quarantine)
+        passed, verdict = evaluate_gate(data, args.fail_on, quarantine_steps)
+        markdown = render_pr_summary(
+            data, title=args.title, fail_on=args.fail_on, quarantine_steps=quarantine_steps
+        )
+        outputs = {"passed": str(passed).lower(), "result-json": result_path}
+        if args.out is not None:
+            args.out.parent.mkdir(parents=True, exist_ok=True)
+            args.out.write_text(markdown + "\n", encoding="utf-8")
+            outputs["summary-file"] = args.out
+            print(f"Summary           {args.out}")
+        else:
+            print(markdown)
         if args.append_step_summary:
             append_github_step_summary(markdown)
-        if output := os.environ.get("GITHUB_OUTPUT"):
-            passed, _ = evaluate_gate(data, args.fail_on)
-            with Path(output).open("a", encoding="utf-8") as handle:
-                handle.write(f"passed={str(passed).lower()}\n")
-                handle.write(f"result-json={result_path}\n")
-                handle.write(f"summary-file={args.out}\n")
+        append_github_output(outputs)
     except (OSError, ValueError) as exc:
-        parser.exit(2, f"openplaytest summarize: {exc}\n")
-    return 0
+        print(f"openplaytest summarize: {exc}", file=sys.stderr)
+        return 1
+    print(f"Gate              {verdict}")
+    return 0 if passed else 1
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    add_summary_arguments(parser)
+    return summarize_command(parser.parse_args())
 
 
 if __name__ == "__main__":

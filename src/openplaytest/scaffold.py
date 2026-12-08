@@ -3,19 +3,15 @@
 from __future__ import annotations
 
 import json
+import os
 import re
-import secrets
+import stat
 from pathlib import Path
 from typing import Any
 
-from openplaytest.config import PlaytestConfig, load_config
-from openplaytest.plugins import resolve_plugin, validate_plugin_spec
-
-try:
-    import tomllib
-except ModuleNotFoundError:  # Python 3.10 supports JSON through load_config.
-    tomllib = None  # type: ignore[assignment]
-
+from openplaytest.config import ConfigError, load_config
+from openplaytest.core.path_safety import is_reparse_or_symlink, resolve_within_root
+from openplaytest.plugins import plugin_search_paths, resolve_plugin, validate_plugin_spec
 
 SUPPORTED_ENGINES = ("godot4", "unity", "unreal5", "python", "l0")
 INSECURE_DEFAULT_TOKENS = frozenset(
@@ -66,7 +62,7 @@ _PYTHON_ADAPTER = '''\
 """Embed an L2 adapter in a pygame or custom Python game.
 
 Set OPENPLAYTEST_ADAPTER_ENABLED=1 and export OPENPLAYTEST_ADAPTER_TOKEN
-with the token from openplaytest.toml before launching the game.
+with the same per-run secret used by OpenPlaytest before launching the game.
 
     with playtest_adapter(game.snapshot, game.ui_elements, game.queue_action):
         game.run()
@@ -141,9 +137,18 @@ jobs:
           python-version: '3.11'
       - run: python -m pip install openplaytest
       - run: openplaytest validate openplaytest.toml
-      - run: openplaytest guardrail
+      - name: Stage release artifacts
+        run: |
+          mkdir -p ./dist-release
+          # Add your production build here and stage only the files you ship
+          # in ./dist-release. The scan requires at least one readable text file.
+      - name: Scan staged release artifacts
+        run: openplaytest guardrail ./dist-release
       - name: Run and compare playtests
         if: github.event_name == 'workflow_dispatch' && inputs.run_playtest
+        env:
+          OPENPLAYTEST_ADAPTER_ENABLED: '1'
+          OPENPLAYTEST_ADAPTER_TOKEN: ${{ secrets.OPENPLAYTEST_ADAPTER_TOKEN }}
         run: |
           # Set up your game build and any display requirements before this step.
           OPENPLAYTEST_OUTPUT_DIR=runs/baseline openplaytest run openplaytest.toml
@@ -159,7 +164,6 @@ def _starter_config(engine: str, project_name: str) -> str:
     # JSON basic string escapes are valid TOML escapes. TOML also forbids raw DEL.
     name = json.dumps(project_name, ensure_ascii=False).replace("\x7f", r"\u007f")
     level = "L0" if engine == "l0" else "L2"
-    token = "" if engine == "l0" else secrets.token_urlsafe(24)
     return f"""\
 # OpenPlaytest starter configuration for {engine}
 project_name = {name}
@@ -173,8 +177,9 @@ resolution = "1280x720"
 [adapter]
 level = "{level}"
 port = 19731
-# For L2, set OPENPLAYTEST_ADAPTER_ENABLED=1 and OPENPLAYTEST_ADAPTER_TOKEN to this token.
-token = "{token}"
+# For L2, set OPENPLAYTEST_ADAPTER_ENABLED=1 for the game and supply the
+# same per-run secret through OPENPLAYTEST_ADAPTER_TOKEN to the game and CLI.
+token = ""
 
 [brain]
 kind = "scripted"
@@ -196,8 +201,10 @@ def init_project(
     if engine not in SUPPORTED_ENGINES:
         raise ValueError(f"Unsupported engine {engine!r} (expected {', '.join(SUPPORTED_ENGINES)})")
 
-    target = Path(target_dir).resolve()
-    target.mkdir(parents=True, exist_ok=True)
+    requested_root = Path(target_dir).absolute()
+    if any(is_reparse_or_symlink(path) for path in (requested_root, *requested_root.parents)):
+        raise ValueError(f"Symlink/reparse point rejected in project root: {requested_root}")
+    target = requested_root.resolve()
     resolved_name = project_name or target.name or "MyGame"
     source_dir = Path(__file__).resolve().parent / "adapters" / engine
     files: dict[str, Path | str] = {
@@ -210,19 +217,41 @@ def init_project(
     if with_ci:
         files[".github/workflows/openplaytest.yml"] = _CI_WORKFLOW
 
+    for relative_path in files:
+        resolve_within_root(target / relative_path, target, allow_missing=True, reject_symlinks=True)
+    target.mkdir(parents=True, exist_ok=True)
+
     created: list[str] = []
     overwritten: list[str] = []
     skipped: list[str] = []
     for relative_path, source in files.items():
-        destination = target / relative_path
-        existed = destination.exists() or destination.is_symlink()
+        destination = resolve_within_root(
+            target / relative_path, target, allow_missing=True, reject_symlinks=True
+        )
+        existed = destination.exists()
         if existed and not force:
             skipped.append(str(destination))
             continue
+        if existed and not destination.is_file():
+            raise ValueError(f"Scaffold destination must be a regular file: {destination}")
         content = source.read_bytes() if isinstance(source, Path) else source.encode("utf-8")
         destination.parent.mkdir(parents=True, exist_ok=True)
+        destination = resolve_within_root(
+            target / relative_path, target, allow_missing=True, reject_symlinks=True
+        )
         try:
-            with destination.open("wb" if force else "xb") as output:
+            flags = os.O_WRONLY | os.O_CREAT
+            flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+            flags |= getattr(os, "O_BINARY", 0)
+            if not force:
+                flags |= os.O_EXCL
+            fd = os.open(destination, flags, 0o666)
+            with os.fdopen(fd, "wb") as output:
+                info = os.fstat(output.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink > 1:
+                    raise ValueError(f"Unsafe scaffold destination: {destination}")
+                if force:
+                    output.truncate(0)
                 output.write(content)
         except FileExistsError:
             if force:
@@ -240,7 +269,15 @@ def init_project(
         "skipped": skipped,
         "next_steps": [
             _ENGINE_SETUP[engine],
+            *(
+                ["For L2, export the same OPENPLAYTEST_ADAPTER_TOKEN for the game and CLI."]
+                if engine != "l0" else []
+            ),
             "Set runner.client_cmd and customize brain.script_steps in openplaytest.toml.",
+            *(
+                ["Configure the CI build step to stage your production files in ./dist-release."]
+                if with_ci else []
+            ),
             "Run openplaytest validate openplaytest.toml, then openplaytest run openplaytest.toml.",
         ],
     }
@@ -262,44 +299,22 @@ def validate_config_file(config_path: str | Path, *, load_plugins: bool = False)
     result = {"ok": False, "path": str(path), "errors": errors, "warnings": warnings, "summary": summary}
 
     try:
-        if not path.exists():
-            raise FileNotFoundError(f"Configuration file does not exist: {path}")
-        if path.suffix.lower() == ".json":
-            raw = json.loads(path.read_text(encoding="utf-8"))
-        elif path.suffix.lower() == ".toml":
-            if tomllib is None:
-                raise RuntimeError("Reading .toml requires Python 3.11+ (or use .json on Python 3.10).")
-            raw = tomllib.loads(path.read_text(encoding="utf-8"))
-        else:
-            raise ValueError(f"Unsupported config format: {path.suffix} (expected .toml or .json)")
-        if not isinstance(raw, dict):
-            raise ValueError("Configuration must be a top-level object or table")
-    except (OSError, ValueError, RuntimeError) as exc:
+        config = load_config(path)
+    except ConfigError as exc:
+        message = str(exc)
+        field = message.partition(" must be ")[0]
+        diagnostics = {
+            "adapter.port": "adapter.port must be an integer from 1 to 65535",
+            "multi_client.clients": "multi_client.clients must be an integer of at least 1 and at most 65535",
+        }
+        errors.append(diagnostics.get(field, message))
+        return result
+    except (OSError, ValueError) as exc:
         errors.append(str(exc))
         return result
 
-    try:
-        config = load_config(path)
-    except Exception as exc:
-        errors.append(f"Configuration schema: {exc}")
-        config = None
-    defaults = config if config is not None else PlaytestConfig()
-
     def setting(section: str, key: str) -> Any:
-        default = getattr(getattr(defaults, section), key)
-        if config is None and isinstance(raw.get(section), dict):
-            return raw[section].get(key, default)
-        return default
-
-    def raw_section(section: str) -> dict[str, Any]:
-        value = raw.get(section)
-        return value if isinstance(value, dict) else {}
-
-    def number(label: str, value: Any, *, allow_zero: bool = False) -> None:
-        if type(value) in (int, float) and (value >= 0 if allow_zero else value > 0):
-            return
-        constraint = "non-negative" if allow_zero else "positive"
-        errors.append(f"{label} must be a {constraint} number")
+        return getattr(getattr(config, section), key)
 
     plugin_groups = {
         "runner": "openplaytest.runners",
@@ -315,15 +330,7 @@ def validate_config_file(config_path: str | Path, *, load_plugins: bool = False)
             continue
         if load_plugins:
             try:
-                search_paths: list[str] = []
-                cwd = setting("runner", "cwd")
-                if isinstance(cwd, str) and cwd:
-                    directory = Path(cwd)
-                    search_paths = list(dict.fromkeys((
-                        str((path.parent / directory).resolve()),
-                        str(directory.resolve()),
-                    )))
-                plugin = resolve_plugin(spec, group=group, search_paths=search_paths)
+                plugin = resolve_plugin(spec, group=group, search_paths=plugin_search_paths(config))
                 if not callable(plugin):
                     raise TypeError("resolved object is not callable")
             except Exception as exc:
@@ -339,24 +346,12 @@ def validate_config_file(config_path: str | Path, *, load_plugins: bool = False)
     if not setting("runner", "plugin") and not setting("runner", "client_cmd"):
         warnings.append("runner.client_cmd is empty")
 
-    level = setting("adapter", "level")
-    level = getattr(level, "value", level)
-    if isinstance(level, str):
-        level = level.upper()
-    if level not in ("L0", "L1", "L2"):
-        errors.append("adapter.level must be L0, L1, or L2")
-    port = setting("adapter", "port")
-    if type(port) is not int or not 1 <= port <= 65535:
-        errors.append("adapter.port must be an integer from 1 to 65535")
-    token = setting("adapter", "token")
-    if not isinstance(token, str):
-        errors.append("adapter.token must be a string")
-    elif level == "L2" and not token.strip():
-        warnings.append("adapter.token is empty for L2")
-    elif level == "L2" and token.strip().lower() in INSECURE_DEFAULT_TOKENS:
-        warnings.append(
-            "adapter.token uses a known placeholder token; generate a unique per-run token"
-        )
+    level = config.adapter.level.value
+    token = config.adapter.token.strip()
+    if level == "L2" and not token:
+        warnings.append("Set OPENPLAYTEST_ADAPTER_TOKEN before launching the L2 game and CLI")
+    elif level == "L2" and token.lower() in INSECURE_DEFAULT_TOKENS:
+        warnings.append("adapter.token uses a known placeholder token. Generate a unique per-run token.")
 
     scene_pattern = setting("blackbox", "expected_scene_pattern")
     if not isinstance(scene_pattern, str):
@@ -367,10 +362,6 @@ def validate_config_file(config_path: str | Path, *, load_plugins: bool = False)
         except (re.error, OverflowError, RecursionError) as exc:
             errors.append(f"blackbox.expected_scene_pattern has an invalid regular expression: {exc}")
 
-    number("blackbox.capture_hz", setting("blackbox", "capture_hz"))
-    number("blackbox.ring_buffer_sec", setting("blackbox", "ring_buffer_sec"))
-    if "ring_buffer_seconds" in raw_section("blackbox"):
-        number("blackbox.ring_buffer_seconds", raw["blackbox"]["ring_buffer_seconds"])
     for key in ("client_error_patterns", "server_error_patterns"):
         patterns = setting("blackbox", key)
         if not isinstance(patterns, list):
@@ -385,12 +376,6 @@ def validate_config_file(config_path: str | Path, *, load_plugins: bool = False)
                 re.compile(pattern)
             except (re.error, OverflowError, RecursionError) as exc:
                 errors.append(f"{label} has an invalid regular expression: {exc}")
-
-    number("sentinels.stuck_seconds", setting("sentinels", "stuck_seconds"))
-    number("sentinels.min_fps", setting("sentinels", "min_fps"), allow_zero=True)
-    number("sentinels.max_memory_growth_mb", setting("sentinels", "max_memory_growth_mb"))
-    if "memory_growth_mb" in raw_section("sentinels"):
-        number("sentinels.memory_growth_mb", raw["sentinels"]["memory_growth_mb"])
 
     kind = setting("brain", "kind")
     if kind not in ("scripted", "mcp", "lumine2", "agent"):
@@ -407,12 +392,9 @@ def validate_config_file(config_path: str | Path, *, load_plugins: bool = False)
                 if not isinstance(op, str) or not op.strip():
                     errors.append(f"brain.script_steps[{index}] must be an object with a non-empty string op")
     elif kind == "lumine2":
-        urls = {"lumine2_base_url": setting("brain", "lumine2_base_url")}
-        if "lumine2_url" in raw_section("brain"):
-            urls["lumine2_url"] = raw["brain"]["lumine2_url"]
-        for key, url in urls.items():
-            if not isinstance(url, str) or not url.startswith(("http://", "https://")):
-                errors.append(f"brain.{key} must start with http:// or https://")
+        url = config.brain.lumine2_base_url
+        if not url.startswith(("http://", "https://")):
+            errors.append("brain.lumine2_base_url must start with http:// or https://")
 
     vlm_enabled = setting("vlm_judge", "enabled")
     if type(vlm_enabled) is not bool:
@@ -422,28 +404,9 @@ def validate_config_file(config_path: str | Path, *, load_plugins: bool = False)
             value = setting("vlm_judge", key)
             if not isinstance(value, str) or not value.strip():
                 errors.append(f"vlm_judge.{key} is required when the VLM judge is enabled")
-    for key in ("max_calls_per_run", "cooldown_sec"):
-        if key in raw_section("vlm_judge"):
-            number(f"vlm_judge.{key}", raw["vlm_judge"][key], allow_zero=True)
-    number("vlm_judge.timeout_sec", setting("vlm_judge", "timeout_sec"))
 
-    multi_client = raw_section("multi_client")
-    if "clients" in multi_client:
-        clients = multi_client["clients"]
-        if type(clients) is not int or clients < 1:
-            errors.append("multi_client.clients must be an integer of at least 1")
-    if "stagger_sec" in multi_client:
-        number("multi_client.stagger_sec", multi_client["stagger_sec"], allow_zero=True)
-    if "base_port" in multi_client:
-        base_port = multi_client["base_port"]
-        if type(base_port) is not int or not 0 <= base_port <= 65535:
-            errors.append("multi_client.base_port must be an integer from 0 to 65535")
-
-    project_name = defaults.project_name
-    if config is None:
-        project_name = str(raw.get("project_name", project_name))
     summary.update(
-        project_name=project_name,
+        project_name=config.project_name,
         backend=backend,
         adapter_level=level,
         brain=kind,

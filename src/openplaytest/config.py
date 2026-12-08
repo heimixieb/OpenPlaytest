@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import json
+import math
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
@@ -16,8 +17,16 @@ except ModuleNotFoundError:  # pragma: no cover - Python 3.10 fallback
     tomllib = None  # type: ignore[assignment]
 
 
+class ConfigError(ValueError):
+    """Invalid playtest configuration."""
+
+
+class _RunnerConfigSource:
+    __slots__ = ("_config_dir",)
+
+
 @dataclass(slots=True)
-class RunnerConfig:
+class RunnerConfig(_RunnerConfigSource):
     backend: str = "local"  # "local" | "windows_vdd" | "linux_xvfb_wine"
     client_cmd: list[str] = field(default_factory=list)
     server_cmd: list[str] = field(default_factory=list)
@@ -184,50 +193,155 @@ class PlaytestConfig:
     capture: CaptureConfig = field(default_factory=CaptureConfig)
     agent: AgentConfig = field(default_factory=AgentConfig)
     triage: TriageConfig = field(default_factory=TriageConfig)
+    multi_client: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> PlaytestConfig:
-        runner_raw = dict(raw.get("runner", {}))
-        capture_raw = dict(raw.get("capture", {}))
-        blackbox_raw = dict(raw.get("blackbox", {}))
-        sentinels_raw = dict(raw.get("sentinels", {}))
-        adapter_raw = dict(raw.get("adapter", {}))
-        brain_raw = dict(raw.get("brain", {}))
-        report_raw = dict(raw.get("report", {}))
-        vlm_judge_raw = dict(raw.get("vlm_judge", {}))
+        sections = {
+            "runner": RunnerConfig,
+            "capture": CaptureConfig,
+            "blackbox": BlackboxConfig,
+            "sentinels": SentinelConfig,
+            "adapter": AdapterConfig,
+            "brain": BrainConfig,
+            "report": ReportConfig,
+            "vlm_judge": VLMConfig,
+            "agent": AgentConfig,
+            "triage": TriageConfig,
+        }
+        _check_fields(raw, {*sections, "project_name", "multi_client"}, "config")
+        config = cls(project_name=str(raw.get("project_name", "UntitledGame")))
+        for section, model in sections.items():
+            values = raw.get(section, {})
+            _check_fields(values, {item.name for item in fields(model)}, section)
+            defaults = getattr(config, section)
+            for key, value in values.items():
+                if (section, key) != ("adapter", "level"):
+                    _check_value(f"{section}.{key}", value, getattr(defaults, key))
+            setattr(config, section, model(**values))
 
-        if "level" in adapter_raw and isinstance(adapter_raw["level"], str):
-            adapter_raw["level"] = AdapterLevel(adapter_raw["level"].upper())
+        if not isinstance(config.adapter.level, str):
+            raise ConfigError("adapter.level must be L0, L1, or L2")
+        try:
+            config.adapter.level = AdapterLevel(config.adapter.level.upper())
+        except ValueError as exc:
+            raise ConfigError("adapter.level must be L0, L1, or L2") from exc
 
-        return cls(
-            project_name=str(raw.get("project_name", "UntitledGame")),
-            runner=RunnerConfig(**runner_raw),
-            capture=CaptureConfig(**capture_raw),
-            blackbox=BlackboxConfig(**blackbox_raw),
-            sentinels=SentinelConfig(**sentinels_raw),
-            adapter=AdapterConfig(**adapter_raw),
-            brain=BrainConfig(**brain_raw),
-            report=ReportConfig(**report_raw),
-            vlm_judge=VLMConfig(**vlm_judge_raw),
-            agent=AgentConfig(**dict(raw.get("agent", {}))),
-            triage=TriageConfig(**dict(raw.get("triage", {}))),
+        for key in ("client_cmd", "server_cmd"):
+            for index, argument in enumerate(getattr(config.runner, key)):
+                if not isinstance(argument, str) or not argument.strip():
+                    raise ConfigError(f"runner.{key}[{index}] must be a non-empty string")
+        if any(
+            not isinstance(key, str) or not isinstance(value, str)
+            for key, value in config.runner.env.items()
+        ):
+            raise ConfigError("runner.env must map strings to strings")
+        for index, rule in enumerate(config.sentinels.invariants):
+            if not isinstance(rule, InvariantRule):
+                _check_fields(
+                    rule, {item.name for item in fields(InvariantRule)},
+                    f"sentinels.invariants[{index}]",
+                )
+
+        if "multi_client" in raw:
+            # Resolve the stress schema lazily because it also consumes PlaytestConfig.
+            from openplaytest.core.multi_client import MultiClientConfig
+
+            values = raw["multi_client"]
+            _check_fields(
+                values, {item.name for item in fields(MultiClientConfig) if item.init}, "multi_client"
+            )
+            defaults = MultiClientConfig()
+            for key, value in values.items():
+                _check_value(f"multi_client.{key}", value, getattr(defaults, key))
+            config.multi_client = dict(values)
+        return config
+
+
+def _check_fields(value: Any, allowed: set[str], path: str) -> None:
+    if not isinstance(value, dict):
+        raise ConfigError(f"{path} must be an object or table")
+    for key in value:
+        if key not in allowed:
+            field_path = str(key) if path == "config" else f"{path}.{key}"
+            raise ConfigError(f"Unknown configuration field: {field_path}")
+
+
+_NUMERIC_BOUNDS = {
+    "runner.ready_timeout_sec": (0, 86400),
+    "capture.target_pid": (1, 2**32 - 1),
+    "capture.analysis_width": (1, 16384),
+    "capture.analysis_height": (1, 16384),
+    "blackbox.ring_buffer_sec": (0, 86400),
+    "blackbox.capture_hz": (0, 1000),
+    "blackbox.correlation_window_sec": (0, 86400),
+    "sentinels.stuck_seconds": (0, 86400),
+    "sentinels.uniform_frame_threshold": (0, 1),
+    "sentinels.min_fps": (0, 10000),
+    "adapter.port": (1, 65535),
+    "adapter.timeout_sec": (0, 86400),
+    "brain.lumine2_hz": (0, 1000),
+    "vlm_judge.timeout_sec": (0, 86400),
+    "vlm_judge.min_hamming_distance": (0, 64),
+    "agent.hz": (0, 1000),
+    "agent.timeout_sec": (0, 86400),
+    "agent.max_action_seconds": (0, 86400),
+    "agent.max_total_sec": (0, 86400),
+    "triage.timeout_sec": (0, 86400),
+    "multi_client.clients": (1, 65535),
+    "multi_client.stagger_sec": (0, 86400),
+    "multi_client.base_port": (0, 65535),
+}
+_POSITIVE_FIELDS = {
+    "runner.ready_timeout_sec", "blackbox.ring_buffer_sec", "blackbox.capture_hz",
+    "sentinels.stuck_seconds", "sentinels.max_memory_growth_mb", "adapter.timeout_sec",
+    "brain.lumine2_hz", "brain.time_scale", "vlm_judge.timeout_sec", "agent.hz",
+    "agent.timeout_sec", "agent.max_action_seconds", "agent.max_total_sec", "triage.timeout_sec",
+}
+
+
+def _check_value(path: str, value: Any, default: Any) -> None:
+    if path == "capture.target_pid" and value is None:
+        return
+    expected = int if path == "capture.target_pid" else type(default)
+    if expected in (int, float) or path in _NUMERIC_BOUNDS:
+        minimum, maximum = _NUMERIC_BOUNDS.get(path, (0, 2**31 - 1))
+        integer_only = (
+            expected is int and path != "multi_client.stagger_sec"
+            or path in ("multi_client.clients", "multi_client.base_port")
         )
+        numeric_types = (int,) if integer_only else (int, float)
+        if (
+            type(value) not in numeric_types
+            or not minimum <= value <= maximum
+            or not math.isfinite(value)
+            or (path in _POSITIVE_FIELDS and value == 0)
+        ):
+            lower_bound = "above 0" if path in _POSITIVE_FIELDS else f"at least {minimum}"
+            kind = "integer" if numeric_types == (int,) else "number"
+            raise ConfigError(f"{path} must be a finite {kind} {lower_bound} and at most {maximum}")
+    elif default is not None and not isinstance(value, expected):
+        raise ConfigError(f"{path} must be of type {expected.__name__}")
 
 
 def load_config(path: str | Path) -> PlaytestConfig:
-    """Load a `.toml` or `.json` playtest configuration with env overrides."""
+    """Load a TOML or JSON playtest configuration with env overrides."""
     cfg_path = Path(path)
-    text = cfg_path.read_text(encoding="utf-8")
-    if cfg_path.suffix.lower() == ".json":
-        raw = json.loads(text)
-    elif cfg_path.suffix.lower() == ".toml":
-        if tomllib is None:
-            raise RuntimeError("Reading .toml requires Python 3.11+ (or use .json on Python 3.10).")
-        raw = tomllib.loads(text)
-    else:
-        raise ValueError(f"Unsupported config format: {cfg_path.suffix} (expected .toml or .json)")
+    try:
+        text = cfg_path.read_text(encoding="utf-8")
+        if cfg_path.suffix.lower() == ".json":
+            raw = json.loads(text)
+        elif cfg_path.suffix.lower() == ".toml":
+            if tomllib is None:
+                raise ConfigError("Reading .toml requires Python 3.11+ (or use .json on Python 3.10).")
+            raw = tomllib.loads(text)
+        else:
+            raise ConfigError(f"Unsupported config format: {cfg_path.suffix} (expected .toml or .json)")
+    except ValueError as exc:
+        raise ConfigError(f"{cfg_path}: {exc}") from exc
 
     cfg = PlaytestConfig.from_dict(raw)
+    cfg.runner._config_dir = cfg_path.absolute().parent
 
     # Allow CI/cloud env overrides without editing files
     if env_url := os.environ.get("OPENPLAYTEST_LUMINE2_URL"):

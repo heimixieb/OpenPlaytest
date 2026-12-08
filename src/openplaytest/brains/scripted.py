@@ -22,7 +22,7 @@ from openplaytest.types import (
 _ASSERTIONS = {"assert_scene", "assert_element_visible", "assert_no_errors"}
 _SEVERITIES = (Severity.P0, Severity.P1, Severity.P2, Severity.INFO)
 _MISSING = object()
-_LAST_RESULT_TEMPLATE = re.compile(r"\{last_result\.([^{}]+)\}")
+_LAST_RESULT_TEMPLATE = re.compile(r"\$?\{last_result\.([^{}]+)\}")
 _SYNC_OPS = {"signal", "wait_signal"}
 _COMPARATORS = {
     "eq": operator.eq,
@@ -94,11 +94,19 @@ def _resolve_last_result(value: Any, last_data: dict[str, Any]) -> Any:
     whole = _LAST_RESULT_TEMPLATE.fullmatch(value)
     if whole is not None:
         resolved = _state_value(last_data, whole[1])
-        return value if resolved is _MISSING else resolved
+        if resolved is _MISSING:
+            if "|" in whole[1]:
+                return whole[1].split("|", 1)[1]
+            raise ValueError(f"Unresolved template reference last_result.{whole[1]}")
+        return resolved
 
     def substitute(match: re.Match[str]) -> str:
         resolved = _state_value(last_data, match[1])
-        return match[0] if resolved is _MISSING else str(resolved)
+        if resolved is _MISSING:
+            if "|" in match[1]:
+                return match[1].split("|", 1)[1]
+            raise ValueError(f"Unresolved template reference last_result.{match[1]}")
+        return str(resolved)
 
     return _LAST_RESULT_TEMPLATE.sub(substitute, value)
 
@@ -117,9 +125,19 @@ class ScriptedPatrolBrain:
             try:
                 coordinator = getattr(context, "sync_coordinator", None)
                 if coordinator is not None:
-                    step = coordinator.resolve_templates(original)
+                    resolved = coordinator.resolve_templates(original)
+                    step = dict(resolved)
+                    for field_name in ("op", "kind", "action", "on_fail", "retries", "timeout_sec", "retry_delay_sec", "continue_on_error"):
+                        if field_name in original:
+                            step[field_name] = original[field_name]
                 from_last_data = step.get("from_last_data", {})
-                step = _resolve_last_result(step, last_data)
+                try:
+                    step = _resolve_last_result(step, last_data)
+                except ValueError as exc:
+                    raise ValueError(f"step {index}: {exc}") from exc
+                for control in ("op", "kind", "action", "on_fail", "retries", "timeout_sec", "retry_delay_sec", "continue_on_error"):
+                    if control in original:
+                        step[control] = original[control]
                 op = str(step.get("op") or step.get("kind") or "")
                 if op == "invoke_action":
                     op = "invoke"
@@ -131,7 +149,10 @@ class ScriptedPatrolBrain:
                     payload = dict(payload)
                     for key, path in from_last_data.items():
                         template = path if "{" in path else f"{{last_result.{path}}}"
-                        payload[key] = _resolve_last_result(template, last_data)
+                        try:
+                            payload[key] = _resolve_last_result(template, last_data)
+                        except ValueError as exc:
+                            raise ValueError(f"step {index}: {exc}") from exc
                     step["payload"] = payload
                 if op == "wait_signal" and step.get("after_seq") == "auto":
                     signal = step.get("name") or step.get("signal")
@@ -143,7 +164,7 @@ class ScriptedPatrolBrain:
                     signal = outcome.data["signal"]
                     last_signal_seq[signal] = max(last_signal_seq.get(signal, 0), outcome.data["seq"])
             except Exception as exc:
-                outcome = StepResult(step_name, False, 0.0, str(exc))
+                outcome = StepResult(step_name, False, 0.0, f"step {index}: {exc}")
             if not outcome.ok and step.get("continue_on_error", False):
                 outcome.data.update(continued_on_error=True, error=outcome.detail, soft_failed=True)
                 meta = getattr(outcome, "meta", outcome.data)
@@ -195,7 +216,7 @@ class ScriptedPatrolBrain:
                 outcome = self._execute(context, step, op, index, step_name)
             except Exception as exc:
                 outcome = StepResult(step_name, False, 0.0, str(exc))
-            if outcome.ok or attempt > retries:
+            if outcome.ok or attempt > retries or outcome.data.get("action_succeeded"):
                 break
             sleep(float(step.get("retry_delay_sec", 0.2)))
 
@@ -295,8 +316,10 @@ class ScriptedPatrolBrain:
             ok, detail, state, data = self._wait_for_state(context, step)
         elif op == "invoke":
             data = context.adapter.invoke_action(str(step["action"]), step.get("params", {}))
+            data["action_succeeded"] = data.get("ok") is not False
         elif op == "move_keys":
             self._move_keys(context, step)
+            data["action_succeeded"] = True
         elif op == "wait":
             sleep(float(step.get("seconds", step.get("duration_sec", 1.0))))
         elif op == "snapshot":
@@ -304,15 +327,26 @@ class ScriptedPatrolBrain:
         elif op == "restart_client_and_verify":
             result = context.verify_relogin()
             ok, detail, data = result.ok, result.detail, result.data
+            data["action_succeeded"] = result.ok
         elif op not in {"assert_no_p0", "assert_no_errors"}:
             return StepResult(step_name, False, 0.0, f"Unknown scripted operation {op!r}")
 
         if data.get("ok") is False:
             ok = False
             detail = str(data.get("detail") or data.get("error") or detail)
-        if state is None and (op != "wait_ready" or ok):
-            state = context.adapter.get_state()
-        frame, _ = context.capture_and_check(save_label=save_label, state=state)
+        action_succeeded = data.get("action_succeeded") or (
+            op in {"click_element", "invoke", "move_keys", "restart_client_and_verify"} and ok
+        )
+        if action_succeeded:
+            data["action_succeeded"] = True
+        try:
+            if state is None and (op != "wait_ready" or ok):
+                state = context.adapter.get_state()
+            frame, _ = context.capture_and_check(save_label=save_label, state=state)
+        except Exception as exc:
+            if action_succeeded:
+                return StepResult(step_name, False, 0.0, f"Post-action observation failed: {type(exc).__name__}", data={**data, "action_succeeded": True, "diagnostic_error": True})
+            raise
         if op == "assert_no_p0":
             ok = all(finding.severity != Severity.P0 for finding in context.blackbox.findings())
             detail = "" if ok else "P0 finding detected"
@@ -460,15 +494,17 @@ class ScriptedPatrolBrain:
                 result = context.adapter.invoke_action("click", {"target_id": element.id})
             except NotImplementedError:
                 result = {"ok": False, "detail": "Semantic clicks are unavailable"}
-            if result.get("ok") or element.bounds is None:
-                return result
+            if not isinstance(result, dict):
+                result = {"ok": result is not False}
+            if result.get("ok") is not False or element.bounds is None:
+                return {**result, "action_succeeded": result.get("ok") is not False}
         if element.bounds is None:
             raise ValueError(f"UI element {target!r} has no ID or bounds")
         x, y, width, height = element.bounds
         x, y = x + width // 2, y + height // 2
         context.recorder.record_action("click", {"x": x, "y": y, "target_id": element.id})
         context.input_driver.click(x, y)
-        return {"ok": True, "x": x, "y": y}
+        return {"ok": True, "x": x, "y": y, "action_succeeded": True}
 
     def _move_keys(self, context: PatrolContext, step: dict[str, Any]) -> None:
         keys = step["keys"]

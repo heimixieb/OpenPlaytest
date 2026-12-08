@@ -125,15 +125,13 @@ class PlaytestSession:
                 snapshots=dict(context.snapshots),
             )
             status = context.run_status
-            if status == RunStatus.ABORTED.value:
-                result.status = RunStatus.ABORTED.value
+            if status in (RunStatus.ABORTED, RunStatus.INCONCLUSIVE, RunStatus.FAIL):
+                result.status = RunStatus(status).value
             elif exc is not None or result.p0_count or not all(step.ok for step in self.steps):
                 result.status = RunStatus.FAIL.value
-            elif status == RunStatus.INCONCLUSIVE.value:
-                result.status = RunStatus.INCONCLUSIVE.value
             else:
                 result.status = RunStatus.PASS.value
-                result.ok = True
+            result.ok = result.status == RunStatus.PASS.value
             self.result = result
             result.report_paths = ReportGenerator(self.config.report).generate(
                 result, context.output_dir
@@ -213,13 +211,14 @@ class PlaytestSession:
         lte: Any = _UNSET,
     ) -> PlaytestSession:
         """Check a dotted snapshot field immediately with exactly one comparator."""
-        comparisons = dict(eq=eq, ne=ne, gt=gt, gte=gte, lt=lt, lte=lte)
-        return self._step(
-            "wait_for_state",
-            path=field,
-            timeout_sec=0.0,
-            **{key: value for key, value in comparisons.items() if value is not _UNSET},
-        )
+        comparisons = {
+            key: value
+            for key, value in dict(eq=eq, ne=ne, gt=gt, gte=gte, lt=lt, lte=lte).items()
+            if value is not _UNSET
+        }
+        if len(comparisons) != 1:
+            raise ValueError("expect_state requires exactly one comparator")
+        return self._step("wait_for_state", path=field, timeout_sec=0.0, **comparisons)
 
     def verify_relogin(self) -> PlaytestSession:
         return self._step("restart_client_and_verify")

@@ -3,10 +3,42 @@
 from __future__ import annotations
 
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from importlib import import_module, metadata
 from inspect import Parameter, signature
 from pathlib import Path
+from threading import RLock
 from typing import Any
+
+_PATH_LOCK = RLock()
+
+
+def plugin_search_paths(config: Any) -> list[Path]:
+    """Resolve the runner's plugin directory relative to its config file."""
+    runner = getattr(config, "runner", config)
+    cwd = getattr(runner, "cwd", "")
+    if not cwd:
+        return []
+    directory = Path(cwd)
+    config_dir = getattr(runner, "_config_dir", None)
+    if config_dir is not None and not directory.is_absolute():
+        directory = config_dir / directory
+    return [directory.resolve()]
+
+
+@contextmanager
+def _temporary_import_paths(
+    paths: list[str | Path] | tuple[str | Path, ...],
+) -> Iterator[None]:
+    with _PATH_LOCK:
+        original = sys.path
+        directories = list(dict.fromkeys(str(Path(path).resolve()) for path in paths))
+        try:
+            sys.path = directories + [path for path in original if path not in directories]
+            yield
+        finally:
+            sys.path = original
 
 
 def validate_plugin_spec(spec: str) -> str | None:
@@ -26,20 +58,17 @@ def resolve_plugin(
     group: str | None = None,
     search_paths: list[str | Path] | tuple[str | Path, ...] | None = None,
 ) -> Any:
-    """Resolve an import path or a named entry point in the given group."""
+    """Resolve a plugin, exposing project search paths only during its import."""
     error = validate_plugin_spec(spec)
     if error is not None:
         raise ValueError(error)
     if ":" in spec:
-        for path in reversed(search_paths or ()):
-            resolved = str(Path(path).resolve())
-            if resolved not in sys.path:
-                sys.path.insert(0, resolved)
         module, attribute = spec.split(":", 1)
-        target: Any = import_module(module)
-        for part in attribute.split("."):
-            target = getattr(target, part)
-        return target
+        with _temporary_import_paths(search_paths or ()):
+            target: Any = import_module(module)
+            for part in attribute.split("."):
+                target = getattr(target, part)
+            return target
     if group is None:
         raise ValueError(f"An entry point group is required for plugin {spec!r}")
     matches = [entry for entry in metadata.entry_points(group=group) if entry.name == spec]
@@ -53,8 +82,8 @@ def instantiate_plugin(
     spec: str, *, group: str, cfg: Any = None, full_config: Any = None, **extra: Any
 ) -> Any:
     """Call a plugin factory with the configuration and options it accepts."""
-    runner_cwd = getattr(getattr(full_config, "runner", None), "cwd", None)
-    target = resolve_plugin(spec, group=group, search_paths=[runner_cwd] if runner_cwd else None)
+    search_paths = plugin_search_paths(full_config if full_config is not None else cfg)
+    target = resolve_plugin(spec, group=group, search_paths=search_paths)
     factory_signature = signature(target)
     parameters = factory_signature.parameters
     keyword_names = {
@@ -87,5 +116,8 @@ def instantiate_plugin(
             factory_signature.bind(*args, **kwargs)
         except TypeError:
             continue
+        if ":" in spec:
+            with _temporary_import_paths(search_paths):
+                return target(*args, **kwargs)
         return target(*args, **kwargs)
     raise TypeError(f"Plugin {spec!r} has an unsupported factory signature {factory_signature}")

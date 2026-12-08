@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import sys
 import threading
@@ -65,6 +66,8 @@ class PatrolContext:
     run_status: str | None = None
 
     def _attach_dashcam_bundle(self, finding: Finding) -> None:
+        if finding.meta.get("dashcam_bound"):
+            return
         label = re.sub(r"[^a-zA-Z0-9_-]+", "_", finding.fingerprint)
         bundle = self.recorder.dump_clip_bundle(self.output_dir, label=label)
         if bundle.get("video"):
@@ -78,11 +81,16 @@ class PatrolContext:
             finding.replay_path = str(replay_path)
         if repro_actions and not finding.repro_actions:
             finding.repro_actions = repro_actions
+        finding.meta["dashcam_bound"] = True
 
     def drain_logs(self) -> None:
+        before = {f.fingerprint for f in self.blackbox.findings()}
         self.blackbox.poll_logs()
         for event in self.adapter.drain_errors():
             self.blackbox.ingest_event(event)
+        for finding in self.blackbox.findings():
+            if finding.fingerprint not in before and finding.severity in (Severity.P0, Severity.P1):
+                self._attach_dashcam_bundle(finding)
 
     def capture_and_check(
         self,
@@ -108,6 +116,10 @@ class PatrolContext:
                 else:
                     label = cleaned
                 screenshot = self.output_dir / f"{label}.{frame.image_format}"
+                suffix = 1
+                while screenshot.exists():
+                    screenshot = self.output_dir / f"{label}_{suffix}.{frame.image_format}"
+                    suffix += 1
                 screenshot.write_bytes(frame.image_bytes)
                 self.snapshots[save_label] = screenshot.name
                 frame.meta["screenshot_path"] = str(screenshot)
@@ -156,13 +168,34 @@ class PatrolContext:
             before_state = self.adapter.get_state()
         if hasattr(self.sentinels, "capture_relogin_baseline"):
             self.sentinels.capture_relogin_baseline(before_state)
-        ok, detail = self.watchdog.verify_relogin(
+        verification = self.watchdog.verify_relogin(
             self.runner,
             self.adapter,
             timeout_sec=self.config.adapter.timeout_sec,
             expected_scene_pattern=self.config.blackbox.expected_scene_pattern,
             capturer=self.capturer,
         )
+        if isinstance(verification, dict):
+            ok = verification.get("ok") is True
+            detail = str(verification.get("detail") or "")
+            restart_data = verification
+        else:
+            ok, detail = verification
+            restart_data = getattr(self.runner, "last_restart_result", None)
+        if not isinstance(restart_data, dict):
+            restart_data = {}
+        candidate_pid = restart_data.get("client_pid", restart_data.get("pid"))
+        if candidate_pid is None:
+            candidate_pid = getattr(self.runner, "client_pid", None)
+        self.client_pid = candidate_pid if type(candidate_pid) is int and candidate_pid > 0 else None
+        if self.client_pid is not None:
+            try:
+                os.kill(self.client_pid, 0)
+            except (OSError, ValueError):
+                self.client_pid = None
+        if hasattr(self.capturer, "rebind_target"):
+            with suppress(Exception):
+                self.capturer.rebind_target(target_pid=self.client_pid)
         if ok and hasattr(self.sentinels, "verify_relogin_invariants"):
             after_state: GameStateSnapshot | None = None
             with suppress(Exception):
@@ -381,6 +414,8 @@ class PatrolOrchestrator:
                 p1 = sum(1 for f in findings if f.severity == Severity.P1)
                 for idx, step in enumerate(brain_steps, start=1):
                     mark = "PASS" if step.ok else "FAIL"
+                    if step.soft_failed or step.data.get("blocked"):
+                        mark = "BLOCKED" if step.data.get("blocked") else "SOFT_FAIL"
                     self._emit_progress(
                         f"[{idx:02d}/{total:02d}] {mark} {step.name} ({step.elapsed_sec:.2f}s) | P0={p0} P1={p1}"
                     )
@@ -397,12 +432,18 @@ class PatrolOrchestrator:
                 if hb_thread is not None:
                     hb_thread.join(timeout=0.5)
 
+            cancelled = context.cancel_event is not None and context.cancel_event.is_set()
+            aborted = cancelled or (context.run_status or "").upper() == RunStatus.ABORTED.value
             if stage not in ("start_runner", "connect_adapter"):
-                context.drain_logs()
+                try:
+                    context.drain_logs()
+                except Exception as exc:
+                    steps.append(StepResult("final_drain_logs", False, 0.0, f"{type(exc).__name__}: {exc}", data={"diagnostic_error": True}))
             if (
                 stage == brain.name
                 and config.blackbox.relogin_deadlock_check
                 and not context.relogin_verified
+                and not aborted
             ):
                 stage_started = monotonic()
                 try:
@@ -413,7 +454,10 @@ class PatrolOrchestrator:
                             "restart_client_and_verify", False, monotonic() - stage_started, str(exc)
                         )
                     )
-                context.drain_logs()
+                try:
+                    context.drain_logs()
+                except Exception as exc:
+                    steps.append(StepResult("relogin_drain_logs", False, 0.0, f"{type(exc).__name__}: {exc}", data={"diagnostic_error": True}))
 
             result = PatrolResult(
                 run_id=run_id,
@@ -439,27 +483,32 @@ class PatrolOrchestrator:
                 for finding in result.findings:
                     if finding.fingerprint in by_fp:
                         finding.meta["triage"] = by_fp[finding.fingerprint]
-            base_ok = result.p0_count == 0 and all(step.ok for step in steps)
+            base_ok = result.p0_count == 0 and all(step.ok or step.soft_failed for step in steps)
             ctx_status = (context.run_status or "").upper()
-            if ctx_status == RunStatus.ABORTED.value:
-                result.status = RunStatus.ABORTED.value
-                result.ok = False
-            elif not base_ok:
-                result.status = RunStatus.FAIL.value
-                result.ok = False
-            elif ctx_status == RunStatus.INCONCLUSIVE.value:
-                result.status = RunStatus.INCONCLUSIVE.value
-                result.ok = False
-            else:
-                result.status = RunStatus.PASS.value
-                result.ok = True
+            hard_fail = result.p0_count > 0 or any(not s.ok and not s.soft_failed and not s.data.get("diagnostic_error") for s in steps)
+            status_priority = (RunStatus.ABORTED, RunStatus.FAIL, RunStatus.INCONCLUSIVE, RunStatus.PASS)
+            explicit = ctx_status if ctx_status in {s.value for s in status_priority} else None
+            if aborted:
+                explicit = RunStatus.ABORTED.value
+            elif hard_fail:
+                explicit = RunStatus.FAIL.value
+            elif explicit is None:
+                explicit = RunStatus.PASS.value if base_ok else RunStatus.FAIL.value
+            result.status = explicit
+            result.ok = explicit == RunStatus.PASS.value
             result.report_paths = ReportGenerator(config.report).generate(result, output_dir)
             return result
         finally:
-            try:
-                adapter.close()
-            finally:
-                runner.stop()
+            for name, cleanup in (("adapter.close", adapter.close), ("runner.stop", runner.stop)):
+                try:
+                    cleanup()
+                except Exception as exc:
+                    # Cleanup diagnostics must not replace the generated patrol result.
+                    if 'result' in locals():
+                        result.steps.append(StepResult(name, False, 0.0, f"{type(exc).__name__}: {exc}", data={"diagnostic_error": True}))
+            if 'result' in locals() and result.report_paths:
+                with suppress(Exception):
+                    result.report_paths = ReportGenerator(config.report).generate(result, output_dir)
 
     def _build_context(
         self, runner: DisplayRunner, adapter: GameAdapter, output_dir: Path,
