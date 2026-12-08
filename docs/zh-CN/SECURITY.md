@@ -10,8 +10,8 @@
 
 OpenPlaytest 的设计用途严格限定为**开发者自有游戏的质量保障、CI 回归流水线，以及已获授权的本地或沙箱环境**：
 
-- **RPC 仅使用环回接口**：所有 L2 引擎适配器（`godot4`、`unity`、`unreal5`）都只绑定 `127.0.0.1`，禁止绑定 `0.0.0.0`。每次运行都要求提供共享密钥（`OPENPLAYTEST_ADAPTER_TOKEN`）。
-- **在发行构建中排除适配器**：适配器受调试或非发行构建标志（`#if !UE_BUILD_SHIPPING`、`DEVELOPMENT_BUILD`、`OS.is_debug_build()`）约束，并且必须通过环境变量 `OPENPLAYTEST_ADAPTER_ENABLED=1` 显式启用。
+- **RPC 仅使用环回接口**：所有 L2 引擎适配器（`godot4`、`unity`、`unreal5`）都只绑定 `127.0.0.1`，禁止绑定 `0.0.0.0`。每次运行都要求提供非空的共享令牌（`OPENPLAYTEST_ADAPTER_TOKEN`）。
+- **构建和启用条件**：Godot 4 需要 Debug 构建、`OPENPLAYTEST_ADAPTER_ENABLED=1` 和非空的 `OPENPLAYTEST_ADAPTER_TOKEN`。Unity 需要 Editor 或 Development 构建、`OPENPLAYTEST_ADAPTER_ENABLED=1` 和非空的 `OPENPLAYTEST_ADAPTER_TOKEN`。Unreal Engine 5 需要非 Shipping 构建、`OPENPLAYTEST_ADAPTER_ENABLED=1` 或 `-OpenPlaytestAdapter` 二选一（含 Play In Editor），以及非空的 `OPENPLAYTEST_ADAPTER_TOKEN`。手动启动时由操作者在游戏或编辑器的启动环境中设置变量，由 OpenPlaytest 启动游戏时通过 `[runner.env]` 传入。OpenPlaytest 使用同一个令牌。正式打包时应排除测试适配器。
 - **发行防护（`openplaytest guardrail`）**：内置静态扫描器可在分发前拦截意外包含测试适配器、调试端口或测试框架令牌的 release/shipping 制品。
 - **禁止绕过反作弊机制或未经授权的自动化**：严禁使用 OpenPlaytest 对正式运营的第三方网络游戏执行自动化操作或抓取数据，也不得违反其服务条款。
 

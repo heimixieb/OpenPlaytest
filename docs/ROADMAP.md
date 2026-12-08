@@ -23,7 +23,7 @@
 - [x] Optional VLM Visual Glitch Judge wired into `PlaytestConfig` (`[vlm_judge]` / `OPENPLAYTEST_VLM_*`) and `PatrolOrchestrator`
 - [x] Colab GPU notebook, benchmark harness, and live Colab T4 + Xvfb verification ([`deploy/colab/BENCHMARK.md`](../deploy/colab/BENCHMARK.md))
 
-## Phase 3 — Engine Ecosystem & Community Launch (In Progress)
+## Phase 3 — Engine Ecosystem & Community Launch (Completed)
 - [x] Unreal Engine 5 lightweight L2 adapter plugin (`adapters/unreal5/`, compiled out of `UE_BUILD_SHIPPING`)
 - [x] Multi-client concurrency stress orchestrator (`MultiClientOrchestrator`, interactive HTML dashboard, `openplaytest stress`, and PR summary support)
 - [x] Regression diffing and HTML dashboard with `openplaytest diff`
@@ -69,7 +69,7 @@
 ## Phase 6 — Battle-Hardened Evidence Harness, Security Parity & Closed-Loop QA (`v0.4.0`, Completed ✅)
 
 - [x] Ship four-state `RunStatus` (`PASS`, `FAIL`, `INCONCLUSIVE`, `ABORTED`), bounded client/server blackbox evidence, and token-budgeted exports.
-- [x] Enforce loopback binding, explicit enablement, and a non-empty token across Godot 4, Unity, and Unreal Engine 5. Generate random tokens in `openplaytest init` and align Inspector and Recorder web request and save protections.
+- [x] Enforce loopback binding, explicit enablement, and a non-empty token across Godot 4, Unity, and Unreal Engine 5. Generate random tokens in `openplaytest init` and align Inspector and Recorder web request and save protections. For each Unity run, export a fresh `OPENPLAYTEST_ADAPTER_TOKEN` to Unity and OpenPlaytest as described in the [Unity guide](guides/unity-ai-playtesting-mcp.md).
 - [x] Add the `AgentBrain` action allowlist (`allowed_actions`) and default to `send_screenshot = false`.
 - [x] Support MCP `2026-07-28` stateless `server/discover` and the legacy protocol flow with 11 tools. Add optional `capture_frame` and `set_time_scale` to `openplaytest-rpc/1.1`.
 - [x] Ship Visual Diff v2 with the Pillow fast path, L2 SSIM, and L3 Semantic UI Tree Diff.

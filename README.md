@@ -17,6 +17,8 @@ Optional **Lumine 2** integration adds a high-frequency (5 Hz vision → 30 Hz i
 
 ## 60-Second Quickstart
 
+TOML configs require Python 3.11+. On Python 3.10, supply a JSON config with the same fields and run `openplaytest run openplaytest.json`.
+
 With `uvx` available, run the headless demo and open its HTML report under `runs/`. The demo intentionally produces findings and runs without a GPU.
 
 ```bash
@@ -34,7 +36,8 @@ command, and CI workflow. Choose the smallest viable integration and scaffold
 openplaytest.toml with openplaytest init for a supported engine, or use a
 blackbox config. Add one deterministic smoke scenario with a game assertion.
 For an L2 adapter, enable it only in dev/test builds, bind to loopback, and
-load the adapter token from the environment. Keep screenshots off by default.
+load the adapter token from the environment. Keep remote LLM screenshot uploads
+disabled by default. Capture local screenshots as patrol evidence.
 
 Validate the config, then run openplaytest run openplaytest.toml.
 Use openplaytest export <run-dir> --format agent-brief to collect evidence.
@@ -48,7 +51,7 @@ Report the RunStatus, artifact paths, and any steps needing manual verification.
 ## What's New in v0.4.0
 
 - Four `RunStatus` outcomes (`PASS`, `FAIL`, `INCONCLUSIVE`, `ABORTED`), bounded client/server blackbox evidence, and token-budgeted exports.
-- `AgentBrain` action allowlist (`allowed_actions`) and privacy-first `send_screenshot = false`.
+- `AgentBrain` action allowlist (`allowed_actions`) and `send_screenshot = false` by default. Local evidence capture can still save screenshots to run artifacts. Set `send_screenshot = true` to include screenshots in requests to the configured LLM endpoint, where a remote endpoint receives the images.
 - MCP `2026-07-28` stateless `server/discover` alongside the legacy protocol flow (11 tools). `openplaytest-rpc/1.1` adds optional `capture_frame` and `set_time_scale` capabilities.
 - Visual Diff v2 combines the Pillow fast path, L2 SSIM, and L3 Semantic UI Tree Diff.
 - Business Invariant Sentinel, `openplaytest trend` for tracking results, and `flaky_quarantine.json` for quarantining flaky findings.
@@ -59,7 +62,7 @@ Report the RunStatus, artifact paths, and any steps needing manual verification.
 - **Playwright-Grade Scripted DX & Live Tooling** — Auto-Wait (`wait_for_scene`, `wait_for_element`, `wait_for_panel`, `wait_for_state`), declarative assertions (`assert_no_errors`), step retries, live UI tree inspection (`openplaytest inspect --web`), and click-to-record script authoring (`openplaytest record --web` / `--from-repro`).
 - **Visual Snapshot Diff** — Zero-dependency pure-Python PNG pixel diffing (optional Pillow fast path) with dynamic HUD `--ignore-region` masks, crimson heatmaps, `--max-visual-diff` CI gate, and interactive Before/After split slider in `diff_report.html`.
 - **No-GPU `agent` Brain & Coding-Agent Repair Loop** — Autonomous 0.2–0.5 Hz exploration over OpenAI-compatible APIs (with an action allowlist), one-click `openplaytest export --format agent-brief` (CLI + MCP), automated `openplaytest repro-verify`, and opt-in LLM triage strictly badged as unverified AI hypotheses.
-- **Dual-Side Blackbox, Multi-Role Cooperative Stress & 30s Dashcam** — Correlate client/server logs within ±5 s, coordinate heterogeneous multi-player roles (`host` + `guest`) via `SyncCoordinator` (`signal`/`wait_signal`), and retain 30 s ring-buffer replay clips.
+- **Dual-Side Blackbox, Multi-Role Cooperative Stress & 30s Dashcam** — Correlate client/server logs within ±5 s, coordinate heterogeneous multi-player roles (`host` + `guest`) via `SyncCoordinator` (`signal`/`wait_signal`), and export 30 s replay clips from 20 s of buffered pre-fault evidence and 10 s of post-fault recording.
 
 ---
 
@@ -77,7 +80,7 @@ flowchart LR
     subgraph Core["OpenPlaytest Harness"]
         O["PatrolOrchestrator"]
         R["DisplayRunner\nWindows VDD / Linux Xvfb+Wine+DXVK"]
-        C["Capture + 30s Ring-Buffer Dashcam"]
+        C["Capture + Dashcam (20s before, 10s after)"]
         I["InputDriver (Win32 / X11 / 30Hz)"]
         BB["Dual-Side Blackbox\nClient + Server Logs + Watchdog"]
         S["Sentinels\nStuck / Visual Glitch / Perf"]
@@ -132,6 +135,8 @@ Every run emits self-contained HTML dashboards with inline SVG telemetry charts,
 
 ### A. Installed via PyPI (`pip install openplaytest`)
 
+Use Python 3.11+ for the TOML workflow below. On Python 3.10, write the equivalent config as `my-game/openplaytest.json` and run `openplaytest validate my-game/openplaytest.json`.
+
 ```bash
 pip install openplaytest
 openplaytest doctor
@@ -139,7 +144,7 @@ openplaytest init --engine godot4 --dir my-game --with-ci
 openplaytest validate my-game/openplaytest.toml
 ```
 
-Use Python 3.11+ for TOML configs or JSON on Python 3.10. `openplaytest validate` performs static **Config Validation** by default. Add `--json` for machine-readable diagnostics. For a **Plugin Runtime Check**, use `openplaytest validate --load-plugins my-game/openplaytest.toml` only with trusted configs and plugins. See the [Security Policy](https://github.com/heimixieb/OpenPlaytest/blob/main/SECURITY.md).
+`openplaytest validate` performs static **Config Validation** by default. Add `--json` for machine-readable diagnostics. For a **Plugin Runtime Check**, use `openplaytest validate --load-plugins my-game/openplaytest.toml` only with trusted configs and plugins. See the [Security Policy](https://github.com/heimixieb/OpenPlaytest/blob/main/SECURITY.md).
 
 The wheel bundles both the headless demo (`openplaytest.demos.buggy_demo`) and the zero-dependency `tkinter` 2D visual demo (`openplaytest.demos.visual_demo`), so you can try the workflows below after installation:
 
@@ -215,10 +220,10 @@ python deploy/colab/run_colab_playtest.py --probe-only --benchmark-json runs/col
 
 ## GitHub Actions Integration
 
-Drop the reusable Action into any workflow to run playtests, enforce release guardrails, upload HTML/Markdown/JSON reports, and upsert a clean summary comment on pull requests:
+Drop the reusable Action into any workflow to run playtests, enforce release guardrails, upload HTML/Markdown/JSON reports, and upsert a clean summary comment on pull requests. Pin `uses` to the latest release commit SHA when updating this example.
 
 ```yaml
-- uses: heimixieb/OpenPlaytest@main
+- uses: heimixieb/OpenPlaytest@15bd6adf6ffb8eba78d4315370e9c2ef73566a90 # v0.4.0
   with:
     mode: run
     config: examples/configs/l2_demo_patrol.toml

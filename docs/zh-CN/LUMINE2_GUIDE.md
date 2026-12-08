@@ -25,13 +25,15 @@ openplaytest run examples/configs/lumine2_explore.toml
 
 ## 连接真实的 Lumine 2 GPU 服务
 
-启动 GPU 服务，等 `GET /health` 返回就绪状态。然后把服务根地址传给独立演示。桥接模块会自动拼接 `/reset` 和 `/v1/chat/completions`。
+启动 GPU 服务，等 `GET /health` 返回就绪状态。下方 `http://127.0.0.1:8000` 仅用于本机回环演示。将本地服务根地址传给独立演示。桥接模块会自动拼接 `/reset` 和 `/v1/chat/completions`。
 
 ```bash
 python examples/lumine2_integration/run_lumine2_demo.py --lumine2-url http://127.0.0.1:8000
 ```
 
-如果服务运行在另一台机器上，请使用当前机器可访问的 GPU 主机地址。要巡检真实游戏，可从[探索配置示例](../../examples/configs/lumine2_explore.toml)入手。设置 `runner.client_cmd`，为测试构建选择显示和输入环境，将 `brain.lumine2_dry_run` 设为 `false`，再通过 `brain.lumine2_base_url` 或 `OPENPLAYTEST_LUMINE2_URL` 指向 GPU 服务。先给智能体一个明确的目标，例如走到首个任务对话框。
+连接远程 GPU 主机时，须使用 `https://` 或经过身份验证的 SSH／VPN 隧道。远程运行时，截图和目标提示词会离开测试机器并发送到 GPU 主机，使用隧道时也是如此。默认禁止使用非回环明文 HTTP。`OPENPLAYTEST_ALLOW_INSECURE_HTTP=1` 可显式允许不安全的 HTTP，仅用于受信任的测试环境。
+
+要巡检真实游戏，可从[探索配置示例](../../examples/configs/lumine2_explore.toml)入手。设置 `runner.client_cmd`，为测试构建选择显示和输入环境，将 `brain.lumine2_dry_run` 设为 `false`，再通过 `brain.lumine2_base_url` 或 `OPENPLAYTEST_LUMINE2_URL` 指向 GPU 服务。先给智能体一个明确的目标，例如走到首个任务对话框。
 
 ## 从 5 Hz 画面采样追踪到 30 Hz 输入
 

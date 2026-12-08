@@ -18,7 +18,15 @@ The scaffold writes `OpenPlaytestAdapter.cs` under `Assets/Plugins/OpenPlaytest/
 
 ## Start the game, then start MCP
 
-1. Set `OPENPLAYTEST_ADAPTER_TOKEN` in the environment that launches the Unity Editor or Development Build. For this local example, use `dev-openplaytest-token`, which matches the generated TOML config. Enter Play Mode or start the Development Build and keep it running. The adapter defaults to loopback port `19731`.
+1. The listener requires the Unity Editor or a Development build, `OPENPLAYTEST_ADAPTER_ENABLED=1`, and a non-empty `OPENPLAYTEST_ADAPTER_TOKEN`. It listens on `127.0.0.1:19731` by default. Generate and export a fresh token on every run. For example, in PowerShell:
+
+   ```powershell
+   $env:OPENPLAYTEST_ADAPTER_ENABLED = '1'
+   $env:OPENPLAYTEST_ADAPTER_TOKEN = python -c "import secrets; print(secrets.token_hex(32))"
+   ```
+
+   Launch Unity and the OpenPlaytest MCP process from environments with the same token. If the MCP client launches OpenPlaytest, pass the token through that client's process environment or its MCP launch configuration. Set `[adapter].token` in the generated TOML to the same per-run value if that field is present. Enter Play Mode or start the Development Build and keep it running.
+
 2. Configure Claude Code, Codex, or Cursor to launch the following command over stdio from the Unity project root. If your client uses another working directory, pass the absolute path to the config. The adapter connection is opened when the MCP process starts.
 
    ```bash
@@ -33,6 +41,12 @@ The scaffold writes `OpenPlaytestAdapter.cs` under `Assets/Plugins/OpenPlaytest/
    ```
 
 Ask the client to call `playtest_get_state` and `playtest_dump_ui`. Inspect the reported button ID and ask the client to invoke the semantic `click` action for that ID. If MCP reports a connection failure, check that the scene is playing, the adapter GameObject is active, and the ports and tokens match. If you change `OPENPLAYTEST_ADAPTER_PORT` in the Unity process, update `adapter.port` in the TOML.
+
+## Inspect and record patrols (v0.3.0+)
+
+Use the capabilities advertised during `openplaytest-rpc/1.1` negotiation to choose supported adapter operations. For scripted patrols, use `wait_for_*` steps such as `wait_for_element` to wait for UI conditions and `assert_*` steps such as `assert_element_visible` to check the result. Use `openplaytest inspect` to see live game state and the semantic UI tree when choosing selectors. Use `openplaytest record` to record interactions as scripted steps. Both commands offer a local browser UI with `--web`.
+
+To use the built-in agent-driven patrol with `openplaytest run`, set `kind = "agent"` under `[brain]`.
 
 ## Scan Unity release inputs
 

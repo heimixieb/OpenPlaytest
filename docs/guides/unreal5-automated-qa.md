@@ -18,21 +18,21 @@ The scaffold stages the module source and a README under `Plugins/OpenPlaytestAd
 
 ## Run an automated patrol
 
-`UOpenPlaytestAdapterSubsystem` starts with the game instance. It enables the listener in Play In Editor. In a standalone Development Build, set `OPENPLAYTEST_ADAPTER_ENABLED=1` or pass `-OpenPlaytestAdapter`. Use one test game per listening port.
+`UOpenPlaytestAdapterSubsystem` starts with the game instance. The listener requires a non-Shipping build, a non-empty `OPENPLAYTEST_ADAPTER_TOKEN`, and either `OPENPLAYTEST_ADAPTER_ENABLED=1` or `-OpenPlaytestAdapter`. These requirements also apply to Play In Editor (PIE). When starting Unreal manually, export the variables in the editor or game's launch environment and pass the flag on its command line if using that option. The listener binds to `127.0.0.1`. Use one test game per listening port.
 
-Keep the generated `[adapter]` level at `L2`. Set `runner.client_cmd` to the path and arguments of the standalone Development Build. Set these values in the generated config, replacing the sample token with a per-run token on both sides.
+Keep the generated `[adapter]` level at `L2`. Set `runner.client_cmd` to the path and arguments of the standalone Development Build. OpenPlaytest passes `[runner.env]` to the standalone game. To use `-OpenPlaytestAdapter` instead of the enable variable, add the flag to `runner.client_cmd`. Generate a fresh token for the run and replace both token placeholders in the generated config with that value.
 
 ```toml
 [runner.env]
 OPENPLAYTEST_ADAPTER_ENABLED = "1"
-OPENPLAYTEST_ADAPTER_TOKEN = "dev-openplaytest-token"
+OPENPLAYTEST_ADAPTER_TOKEN = "<per-run-token>"
 OPENPLAYTEST_ADAPTER_PORT = "19732"
 
 [adapter]
 level = "L2"
 host = "127.0.0.1"
 port = 19732
-token = "dev-openplaytest-token"
+token = "<per-run-token>"
 
 [brain]
 kind = "scripted"
@@ -51,6 +51,10 @@ openplaytest run openplaytest.toml
 ```
 
 Open the HTML report and use the semantic UI tree from the `dump_ui` step to choose a visible, enabled UMG button. Add a `click_element` step whose `target` is the reported object-path ID. See the [L2 adapter protocol](../PROTOCOL.md) for the state and UI payloads.
+
+## Inspect and record patrols (v0.3.0+)
+
+Use the capabilities advertised during `openplaytest-rpc/1.1` negotiation to choose supported adapter operations. For scripted patrols, use `wait_for_*` steps such as `wait_for_element` to wait for UI conditions and `assert_*` steps such as `assert_element_visible` to check the result. Use `openplaytest inspect` to see live game state and the semantic UI tree when choosing selectors. Use `openplaytest record` to record interactions as scripted steps. Both commands offer a local browser UI with `--web`.
 
 ## Enforce the release guardrail
 

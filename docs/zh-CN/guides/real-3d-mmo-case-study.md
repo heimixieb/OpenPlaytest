@@ -69,7 +69,7 @@ script_steps = [
 ]
 ```
 
-从实际启动客户端的 Windows 登录会话运行以下命令。`validate --load-plugins` 会导入插件并执行模块代码，仅对可信配置和插件使用。默认的 `validate` 执行静态配置检查，巡检负责实际走通运行链路。参见[插件与 Windows 抓帧指南（英文）](../../guides/headless-python-game-testing.md)和 [L2 adapter 协议](../PROTOCOL.md)。
+从实际启动客户端的 Windows 登录会话运行以下命令。`validate --load-plugins` 会导入插件并执行模块代码，仅对可信配置和插件使用。默认的 `validate` 执行静态配置检查，巡检负责实际走通运行链路。参见[插件与 Windows 抓帧指南](headless-python-game-testing.md)和 [L2 adapter 协议](../PROTOCOL.md)。
 
 ```powershell
 openplaytest doctor

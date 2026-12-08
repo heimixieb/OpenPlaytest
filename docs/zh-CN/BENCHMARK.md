@@ -24,4 +24,6 @@
 
 - 配额可用时，在 Colab 的「更改运行时类型」中选择 **L4 GPU** 或 **A100 GPU**。
 - 要通过 Wine + DXVK 运行 Windows 二进制程序，在第 1 个单元格中设置 `INSTALL_WINE = True`。
-- 在第 3 个单元格中将 `LUMINE2_URL` 设为可访问的 Lumine 2 HTTP 服务端地址（`--lumine2-url`），以 5 Hz 的画面采样和 30 Hz 的输入频率驱动 3D 游戏。
+- 在第 3 个单元格中将 `LUMINE2_URL` 设为 Lumine 2 服务端根地址（`--lumine2-url`），以 5 Hz 的画面采样和 30 Hz 的输入频率驱动 3D 游戏。
+
+`http://127.0.0.1:<port>` 仅用于本机回环演示。连接远程 GPU 主机时，须使用 `https://` 或经过身份验证的 SSH／VPN 隧道。远程运行时，截图和目标提示词会离开测试机器并发送到 GPU 主机，使用隧道时也是如此。默认禁止使用非回环明文 HTTP。`OPENPLAYTEST_ALLOW_INSECURE_HTTP=1` 可显式允许不安全的 HTTP，仅用于受信任的测试环境。

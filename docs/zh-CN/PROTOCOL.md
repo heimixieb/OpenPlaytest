@@ -6,6 +6,14 @@
 
 通过 **TCP 回环地址（`127.0.0.1:<port>`）**传输。消息采用 UTF-8 JSON，每条消息以换行符（`\n`）分隔。
 
+引擎适配器需要同时满足以下构建与启用条件。
+
+- **Godot 4**：Debug 构建、`OPENPLAYTEST_ADAPTER_ENABLED=1` 和非空的 `OPENPLAYTEST_ADAPTER_TOKEN`。
+- **Unity**：Editor 或 Development 构建、`OPENPLAYTEST_ADAPTER_ENABLED=1` 和非空的 `OPENPLAYTEST_ADAPTER_TOKEN`。
+- **Unreal Engine 5**：非 Shipping 构建、`OPENPLAYTEST_ADAPTER_ENABLED=1` 或 `-OpenPlaytestAdapter` 二选一（Play In Editor 同样需要显式启用），以及非空的 `OPENPLAYTEST_ADAPTER_TOKEN`。
+
+手动启动游戏或编辑器时，由操作者在启动环境中设置这些变量。由 OpenPlaytest 启动游戏时，将变量写入 `[runner.env]`。OpenPlaytest 使用与游戏相同的令牌。三个引擎的监听器均绑定 `127.0.0.1`。
+
 ### 请求格式
 
 ```json
@@ -23,10 +31,12 @@
 {
   "id": "req-0001",
   "ok": true,
-  "result": { ... },
+  "result": {"elements": []},
   "error": null
 }
 ```
+
+此 `dump_ui` 示例返回空 UI 树。`result` 的内容随方法而变化。
 
 ### 标准方法（8 个基本操作）
 
@@ -102,7 +112,6 @@ PNG 分析使用内置零依赖 RGB/RGBA 解码器及现有图像统计函数。
 `{"ok": false, "supported": false}`，均无需发送对应 RPC。
 1.0 客户端可忽略新增能力名称。
 
-引擎适配器调用均要求显式启用、非空共享令牌及回环访问，并受开发或调试构建限制。
 新增方法通过与现有方法相同的鉴权分派路径执行。
 
 ### 显式选择语义暴露对象的最佳实践（Opt-In Semantic Exposure Best Practice）
@@ -117,6 +126,8 @@ PNG 分析使用内置零依赖 RGB/RGBA 解码器及现有图像统计函数。
 ---
 
 ## 2. Lumine 2 原生桥接协议
+
+`http://127.0.0.1:<port>` 仅用于本机回环演示。连接远程 GPU 主机时，须使用 `https://` 或经过身份验证的 SSH／VPN 隧道。远程运行时，截图和目标提示词会离开测试机器并发送到 GPU 主机，使用隧道时也是如此。默认禁止使用非回环明文 HTTP。`OPENPLAYTEST_ALLOW_INSECURE_HTTP=1` 可显式允许不安全的 HTTP，仅用于受信任的测试环境。
 
 OpenPlaytest 的 `Lumine2Client` 直接调用官方 `LumineResearch/Lumine2` 服务端 API：
 

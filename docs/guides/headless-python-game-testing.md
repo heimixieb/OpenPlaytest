@@ -43,7 +43,7 @@ openplaytest run openplaytest.toml
 
 ## Linux Xvfb + Wine in CI
 
-Install Xvfb, Wine, and `xdotool` on the CI runner, and install `openplaytest[vision]` for screenshot capture. For DXVK, set up a Wine prefix with DXVK installed and working Vulkan support. Replace the previous `[runner]` table with the one below and remove the Windows-specific `[capture]` table.
+Install Xvfb, Wine, and `xdotool` on the CI runner, and install `openplaytest[vision]` for screenshot capture. Replace the previous `[runner]` table with the one below and remove the Windows-specific `[capture]` table.
 
 ```toml
 [runner]
@@ -52,11 +52,15 @@ client_cmd = ["wine", "./build/MyGame.exe"]
 display = ":99"
 resolution = "1280x720"
 wine_prefix = ".wine-playtest"
-use_dxvk = true
+use_dxvk = false
 client_log_path = "runs/client.log"
 ```
 
 Replace the executable and prefix paths with those of the test build. Run from the directory containing `build/`. The runner starts Xvfb for the configured display and sets `DISPLAY` for the game. Assign each parallel job a free display number and its own Wine prefix.
+
+### Optional DXVK
+
+Verify that Vulkan works on the CI runner and install the DXVK DLLs for the game's Direct3D version and architecture in the Wine prefix selected by `wine_prefix`. Then set `use_dxvk = true` in the existing `[runner]` table.
 
 ## Plug in a custom Python runner, adapter, or capturer
 
@@ -118,5 +122,11 @@ script_steps = [
     { op = "restart_client_and_verify", label = "relogin_reaches_town_square" },
 ]
 ```
+
+## Inspect and record patrols (v0.3.0+)
+
+Use the capabilities advertised during `openplaytest-rpc/1.1` negotiation to choose supported adapter operations. For scripted patrols, use `wait_for_*` steps such as `wait_for_element` to wait for UI conditions and `assert_*` steps such as `assert_element_visible` to check the result. Use `openplaytest inspect` to see live game state and the semantic UI tree when choosing selectors. Use `openplaytest record` to record interactions as scripted steps. Both commands offer a local browser UI with `--web`.
+
+To use the built-in agent-driven patrol with `openplaytest run`, set `kind = "agent"` under `[brain]`. Use `openplaytest export` to export patrol artifacts.
 
 See the [architecture](../ARCHITECTURE.md) and [L2 adapter protocol](../PROTOCOL.md) for the component contracts.

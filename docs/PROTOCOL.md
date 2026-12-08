@@ -6,6 +6,14 @@
 
 Transport: **TCP loopback (`127.0.0.1:<port>`)**, newline-delimited UTF-8 JSON (`\n` per message).
 
+For engine adapters, the build and activation requirements are cumulative:
+
+- **Godot 4** requires a Debug build, `OPENPLAYTEST_ADAPTER_ENABLED=1`, and a non-empty `OPENPLAYTEST_ADAPTER_TOKEN`.
+- **Unity** requires the Editor or a Development build, `OPENPLAYTEST_ADAPTER_ENABLED=1`, and a non-empty `OPENPLAYTEST_ADAPTER_TOKEN`.
+- **Unreal Engine 5** requires a non-Shipping build, either `OPENPLAYTEST_ADAPTER_ENABLED=1` or `-OpenPlaytestAdapter` (including Play In Editor), and a non-empty `OPENPLAYTEST_ADAPTER_TOKEN`.
+
+For a manually launched game or editor, the operator provides these variables in the launch environment. For a game started by OpenPlaytest, set them in `[runner.env]`. OpenPlaytest must use the same token as the game. All three listeners bind to `127.0.0.1`.
+
 ### Request Envelope
 ```json
 {
@@ -21,10 +29,12 @@ Transport: **TCP loopback (`127.0.0.1:<port>`)**, newline-delimited UTF-8 JSON (
 {
   "id": "req-0001",
   "ok": true,
-  "result": { ... },
+  "result": {"elements": []},
   "error": null
 }
 ```
+
+This `dump_ui` example shows an empty UI tree. The contents of `result` vary by method.
 
 ### Standard Methods (8 Minimal Primitives)
 
@@ -111,9 +121,7 @@ seven-capability fallback. When absent, Python `capture_frame()` returns `None`
 and `set_time_scale()` returns `{"ok": false, "supported": false}` without sending
 the optional RPC. A 1.0 client can ignore the added capability names.
 
-All engine adapter calls require explicit enablement, a non-empty shared token,
-and loopback access within a development/debug build. The new methods use the
-same authenticated dispatch as the existing methods.
+The new methods use the same authenticated dispatch as the existing methods.
 
 ### Opt-In Semantic Exposure Best Practice
 
@@ -129,6 +137,8 @@ registered action handlers when integrating the adapter.
 ---
 
 ## 2. Lumine 2 Native Bridge Protocol
+
+Use `http://127.0.0.1:<port>` for local loopback demos. For a remote GPU host, require `https://` or an authenticated SSH or VPN tunnel. In a remote run, screenshots and goal prompts leave the test machine and reach the GPU host, including through a tunnel. Non-loopback plain HTTP is blocked by default. `OPENPLAYTEST_ALLOW_INSECURE_HTTP=1` explicitly opts into insecure HTTP and belongs only in a trusted test environment.
 
 OpenPlaytest's `Lumine2Client` speaks the official `LumineResearch/Lumine2` server API directly:
 

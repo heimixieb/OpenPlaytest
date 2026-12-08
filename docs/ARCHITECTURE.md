@@ -6,9 +6,9 @@
 
 OpenPlaytest solves four chronic bottlenecks in game QA automation:
 
-1. **Zero desktop hijacking**: Run real 3D game clients in a Windows Virtual Display Driver (VDD) or Linux headless `Xvfb + Wine + DXVK` environment (local, Docker, or Google Colab GPU).
+1. **Platform-specific display and input**: Windows VDD provides a virtual monitor on the interactive desktop. Win32 input still goes to the foreground window, with HWND and PID checks for the target game. Linux Xvfb provides an isolated X11 display server for the game and its X11 input, including when the game runs through Wine.
 2. **Progressive adoption (L0 -> L1 -> L2)**: Developers get value in 5 minutes with zero game code edits (L0), add server log & relogin deadlock correlation (L1), and optionally drop in a tiny Semantic UI Tree adapter (L2).
-3. **Dual-side root-cause attribution**: Correlate visual anomalies, client script exceptions, and sandbox server logs on one unified timeline, then clip the last 20s+10s from an in-memory **30-second Ring-Buffer Dashcam** when a bug fires.
+3. **Dual-side root-cause attribution**: Correlate visual anomalies, client script exceptions, and sandbox server logs on one timeline. The Dashcam ring buffer retains 20 seconds of pre-fault evidence. At a fault it records another 10 seconds for a total 30-second export window.
 4. **Unified Pluggable Brains**: Drive the exact same harness with deterministic **Scripted Patrols** (fast CI gate), an **MCP Server** (let coding agents fix a bug and immediately verify live in-game), or **Lumine 2** (autonomous real-time player exploration from scratch).
 
 ---
@@ -18,8 +18,8 @@ OpenPlaytest solves four chronic bottlenecks in game QA automation:
 | Layer | Module | Responsibility |
 | :--- | :--- | :--- |
 | Contracts | `openplaytest.types`, `openplaytest.config` | Frozen dataclasses, enums, Protocols, TOML/JSON loader |
-| Runner | `core.runner` | Isolated display + game client/server lifecycle (Local, Windows VDD, Linux Xvfb+Wine+DXVK) |
-| Capture | `core.capture` | Frame capture, perceptual hashing (pHash), uniform-frame stats, 30s Ring-Buffer Dashcam |
+| Runner | `core.runner` | Game client/server lifecycle and display setup (local, Windows VDD virtual monitor, Linux Xvfb display with Wine and optional DXVK) |
+| Capture | `core.capture` | Frame capture, perceptual hashing (pHash), uniform-frame stats, Dashcam with a 20-second pre-fault buffer and 10 seconds of post-fault recording |
 | Input | `core.input` | Cross-platform Win32 / Linux X11 input driver & 30Hz (`6x33ms`) action chunk executor |
 | Blackbox | `core.blackbox` | Client+server log tailing, error fingerprinting/dedup, ±5s timeline correlation, Watchdog |
 | Sentinels | `core.sentinels` | Stuck detector, visual glitch detector (black/white/gray/magenta/tofu), FPS/memory perf detector |

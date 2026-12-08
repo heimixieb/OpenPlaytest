@@ -14,6 +14,8 @@ cd OpenPlaytest
 python -m pip install -e .
 ```
 
+The adapter listens on `127.0.0.1` only when all three conditions are met: the game is a Debug build, `OPENPLAYTEST_ADAPTER_ENABLED=1`, and `OPENPLAYTEST_ADAPTER_TOKEN` is non-empty. Before running the sample, set those environment variables in its `[runner.env]` table and set the same token under `[adapter]`. For a manually launched game, export the variables in its launch environment and configure OpenPlaytest with the same token.
+
 Stage the adapter where the sample project's Autoload expects it.
 
 ```sh
@@ -42,7 +44,7 @@ openplaytest init --engine godot4 --with-ci
 openplaytest validate openplaytest.toml
 ```
 
-In **Project Settings → Globals → Autoload**, register `addons/openplaytest/openplaytest_adapter.gd` as `OpenPlaytestAdapter`. In `openplaytest.toml`, set the command to `["godot4", "--headless", "--path", "."]` under `[runner]`. Pass matching tokens to both sides by setting `OPENPLAYTEST_ADAPTER_TOKEN` for the launched game under `[runner.env]` and setting `token` under `[adapter]`. Leave the port at `19731` or configure the same override on both sides.
+In **Project Settings → Globals → Autoload**, register `addons/openplaytest/openplaytest_adapter.gd` as `OpenPlaytestAdapter`. In `openplaytest.toml`, set the command to `["godot4", "--headless", "--path", "."]` under `[runner]`. Use the Debug build and set `OPENPLAYTEST_ADAPTER_ENABLED = "1"` and a non-empty `OPENPLAYTEST_ADAPTER_TOKEN` under `[runner.env]` for the launched game. Set `token` to the same value under `[adapter]`. Leave the port at `19731` or configure the same override on both sides.
 
 Add `openplaytest_id` string metadata to the relevant `Control` nodes in Godot. For a visible, enabled button with the ID `btn_bag`, use these steps in the existing `[brain]` table.
 
@@ -56,3 +58,7 @@ script_steps = [
 ```
 
 Run `openplaytest run openplaytest.toml` from the game project. In the generated `.github/workflows/openplaytest.yml`, install Godot and prepare any assets before enabling the workflow's playtest steps. Set the guardrail step's positional argument to the directory where your workflow stages production inputs, such as `openplaytest guardrail build/release`. Exclude the QA autoload from production exports. See the [adapter template instructions](../../src/openplaytest/adapters/godot4/README.md).
+
+## Inspect and record patrols (v0.3.0+)
+
+Use the capabilities advertised during `openplaytest-rpc/1.1` negotiation to choose supported adapter operations. For scripted patrols, use `wait_for_*` steps such as `wait_for_element` to wait for UI conditions and `assert_*` steps such as `assert_element_visible` to check the result. Use `openplaytest inspect` to see live game state and the semantic UI tree when choosing selectors. Use `openplaytest record` to record interactions as scripted steps. Both commands offer a local browser UI with `--web`.

@@ -22,6 +22,8 @@
 
 ## 60 秒快速上手
 
+TOML 配置需要 Python 3.11 或更高版本。使用 Python 3.10 时，将相同字段写入 JSON 配置，再运行 `openplaytest run openplaytest.json`。
+
 已有 `uvx` 时，运行无头演示，然后在 `runs/` 中打开 HTML 报告。演示会故意触发缺陷，无需 GPU。
 
 ```bash
@@ -38,7 +40,8 @@ uvx openplaytest demo
 再选择最小可行的接入方式。对支持的引擎用 openplaytest init 生成
 openplaytest.toml，也可按项目情况使用黑盒配置。添加一条可稳定复现的
 冒烟用例，验证一项游戏内断言。若使用 L2 适配器，仅在开发或测试构建中
-启用，绑定回环地址，并从环境变量读取适配器令牌。默认关闭截图发送。
+启用，绑定回环地址，并从环境变量读取适配器令牌。保留本地证据截图，
+默认关闭向远程 LLM 发送截图。
 
 校验配置后运行 openplaytest run openplaytest.toml，再用
 openplaytest export <run-dir> --format agent-brief 导出证据。
@@ -51,7 +54,7 @@ openplaytest export <run-dir> --format agent-brief 导出证据。
 ## v0.4.0 更新亮点
 
 - 四态 `RunStatus`（`PASS`、`FAIL`、`INCONCLUSIVE`、`ABORTED`），限制双端黑盒的证据保留量，并按 Token 预算导出。
-- `AgentBrain` 支持动作允许列表（`allowed_actions`），默认 `send_screenshot = false`，保护截图隐私。
+- `AgentBrain` 支持动作允许列表（`allowed_actions`），默认 `send_screenshot = false`。本地证据采集仍可将截图写入运行产物。设置 `send_screenshot = true` 后，请求会携带截图，远程 LLM 端点会收到这些图像。
 - MCP `2026-07-28` 无状态 `server/discover` 与旧版协议流程并行支持，共 11 个工具。`openplaytest-rpc/1.1` 增加可选的 `capture_frame` 和 `set_time_scale` 能力。
 - Visual Diff v2 提供 Pillow 快速路径、L2 SSIM 与 L3 语义 UI 树差异对比。
 - Business Invariant Sentinel（业务不变量检测器）、`openplaytest trend` 和 `flaky_quarantine.json`。趋势命令用于追踪结果，隔离文件记录不稳定的问题。
@@ -62,7 +65,7 @@ openplaytest export <run-dir> --format agent-brief 导出证据。
 - **Playwright 级脚本体验与实时工作台**：内置自动等待（`wait_for_scene`、`wait_for_element`、`wait_for_panel`、`wait_for_state`）、声明式断言（`assert_no_errors`）、步骤重试，以及零依赖 Web 探针（`openplaytest inspect --web`）与点击录制台（`openplaytest record --web` / `--from-repro`）。
 - **像素级视觉回归（Visual Snapshot Diff）**：零依赖纯 Python PNG 编解码比对（支持 Pillow 可选加速），支持动态 HUD 屏蔽区（`--ignore-region`）、红黑差异热图、`--max-visual-diff` CI 门禁，以及 `diff_report.html` 交互式左右卷帘滑块。
 - **无显卡 `agent` 探索与 AI 修 Bug 闭环**：基于 OpenAI 兼容接口的 0.2–0.5 Hz 自主探索（支持动作允许列表）、一键导出给 Coding Agent 的 `openplaytest export --format agent-brief`（CLI + MCP）、自动复现确认 `openplaytest repro-verify` 与可选 LLM 缺陷分诊（醒目标注待人工核实的 AI 推测）。
-- **双端黑匣子、多角色协同压测与 30 秒行车记录仪**：±5 秒关联客户端与服务端日志，通过 `SyncCoordinator`（`signal`/`wait_signal`）编排异构多玩家角色协同（如 `host` 建房 + `guest` 入房交易），自动留存故障前 30 秒回放证据。
+- **双端黑匣子、多角色协同压测与 30 秒行车记录仪**：±5 秒关联客户端与服务端日志，通过 `SyncCoordinator`（`signal`/`wait_signal`）编排异构多玩家角色协同（如 `host` 建房 + `guest` 入房交易），环形缓冲区保留故障前 20 秒，触发后继续录制 10 秒，合计导出 30 秒回放片段。
 
 ---
 
@@ -80,7 +83,7 @@ flowchart LR
     subgraph Core["OpenPlaytest Harness"]
         O["PatrolOrchestrator"]
         R["DisplayRunner\nWindows VDD / Linux Xvfb+Wine+DXVK"]
-        C["Capture + 30s Ring-Buffer Dashcam"]
+        C["截图与行车记录仪（故障前 20 秒、后 10 秒）"]
         I["InputDriver (Win32 / X11 / 30Hz)"]
         BB["Dual-Side Blackbox\nClient + Server Logs + Watchdog"]
         S["Sentinels\nStuck / Visual Glitch / Perf"]
@@ -135,6 +138,8 @@ flowchart LR
 
 ### A. 从 PyPI 安装（`pip install openplaytest`）
 
+下方 TOML 工作流需要 Python 3.11 或更高版本。使用 Python 3.10 时，将等效配置写入 `my-game/openplaytest.json`，并运行 `openplaytest validate my-game/openplaytest.json`。
+
 ```bash
 pip install openplaytest
 openplaytest doctor
@@ -142,7 +147,7 @@ openplaytest init --engine godot4 --dir my-game --with-ci
 openplaytest validate my-game/openplaytest.toml
 ```
 
-使用 TOML 配置需要 Python 3.11 或更高版本。Python 3.10 可使用 JSON 配置。`openplaytest validate` 默认执行静态**配置校验**，加上 `--json` 可输出机器可读的诊断结果。需要执行**插件运行时检查**时，仅对可信配置和插件使用 `openplaytest validate --load-plugins my-game/openplaytest.toml`。详见[安全政策](SECURITY.md)。
+`openplaytest validate` 默认执行静态**配置校验**，加上 `--json` 可输出机器可读的诊断结果。需要执行**插件运行时检查**时，仅对可信配置和插件使用 `openplaytest validate --load-plugins my-game/openplaytest.toml`。详见[安全政策](docs/zh-CN/SECURITY.md)。
 
 wheel 同时内置了纯无头演示（`openplaytest.demos.buggy_demo`）和零依赖 `tkinter` 2D 可视化演示（`openplaytest.demos.visual_demo`），安装后即可体验以下工作流：
 
@@ -188,7 +193,7 @@ openplaytest run examples/configs/l2_demo_patrol.toml
 python examples/lumine2_integration/run_lumine2_demo.py
 ```
 
-如需自定义游戏启动、状态桥接或画面捕获，可在自己的 TOML 中设置 `runner.plugin`、`adapter.plugin` 或 `capture.plugin`，并确保 OpenPlaytest 所在的 Python 环境能导入对应模块。接入方法见 [Python 无头游戏测试指南](docs/guides/headless-python-game-testing.md)。
+如需自定义游戏启动、状态桥接或画面捕获，可在自己的 TOML 中设置 `runner.plugin`、`adapter.plugin` 或 `capture.plugin`，并确保 OpenPlaytest 所在的 Python 环境能导入对应模块。接入方法见 [Python 无头游戏测试指南](docs/zh-CN/guides/headless-python-game-testing.md)。
 
 ### 通过 `openplaytest mcp` 连接 AI 客户端
 
@@ -218,10 +223,10 @@ python deploy/colab/run_colab_playtest.py --probe-only --benchmark-json runs/col
 
 ## 集成 GitHub Actions
 
-将可复用的 Action 加入任意工作流，即可运行游戏测试、执行发行防护检查、上传 HTML／Markdown／JSON 报告，并在拉取请求中创建或更新摘要评论：
+将可复用的 Action 加入任意工作流，即可运行游戏测试、执行发行防护检查、上传 HTML／Markdown／JSON 报告，并在拉取请求中创建或更新摘要评论。更新工作流时，请将 `uses` 固定到最新发行版的提交 SHA。
 
 ```yaml
-- uses: heimixieb/OpenPlaytest@main
+- uses: heimixieb/OpenPlaytest@15bd6adf6ffb8eba78d4315370e9c2ef73566a90 # v0.4.0
   with:
     mode: run
     config: examples/configs/l2_demo_patrol.toml
@@ -268,7 +273,7 @@ python deploy/colab/run_colab_playtest.py --probe-only --benchmark-json runs/col
 - Godot 4 自动化测试：无头 CI 与语义 UI 树（[中文指南](docs/zh-CN/guides/godot4-automated-testing.md) · [英文指南](docs/guides/godot4-automated-testing.md)）
 - Unity AI 游戏测试：连接 Claude Code、Codex 和 Cursor 的 MCP（[中文指南](docs/zh-CN/guides/unity-ai-playtesting-mcp.md) · [英文指南](docs/guides/unity-ai-playtesting-mcp.md)）
 - Unreal Engine 5 自动化 QA 与发行防护（[中文指南](docs/zh-CN/guides/unreal5-automated-qa.md) · [英文指南](docs/guides/unreal5-automated-qa.md)）
-- [Lumine 2 独立集成演示说明](examples/lumine2_integration/README.md)
+- [Lumine 2 独立集成演示说明（英文）](examples/lumine2_integration/README.md)
 
 ## 文档
 
@@ -278,7 +283,7 @@ python deploy/colab/run_colab_playtest.py --probe-only --benchmark-json runs/col
 - [Colab GPU 基准测试](docs/zh-CN/BENCHMARK.md)（[英文原文](deploy/colab/BENCHMARK.md)）
 - [引擎适配器](docs/zh-CN/ADAPTERS.md)
 - [贡献指南](docs/zh-CN/CONTRIBUTING.md)（[英文原文](CONTRIBUTING.md)）
-- [安全政策](SECURITY.md)（[中文译文](docs/zh-CN/SECURITY.md)）
+- [安全政策](docs/zh-CN/SECURITY.md)（[英文原文](SECURITY.md)）
 
 ## 非目标与安全边界
 

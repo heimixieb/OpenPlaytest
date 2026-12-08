@@ -25,7 +25,7 @@
 - [x] 将可选的 VLM 画面异常判定模块接入 `PlaytestConfig`（`[vlm_judge]` / `OPENPLAYTEST_VLM_*`）和 `PatrolOrchestrator`
 - [x] Colab GPU Notebook、基准测试工具，以及在 Colab T4 + Xvfb 环境中的实际运行验证（[基准测试记录](BENCHMARK.md)）
 
-## 第三阶段：引擎生态与社区发布（进行中）
+## 第三阶段：引擎生态与社区发布（已完成）
 
 - [x] Unreal Engine 5 轻量级 L2 适配器插件（`adapters/unreal5/`，在 `UE_BUILD_SHIPPING` 构建中排除相关代码）
 - [x] 多客户端并发压测编排（`MultiClientOrchestrator`、交互式 HTML 仪表盘、`openplaytest stress` 和 PR 摘要支持）
@@ -47,7 +47,7 @@
 - [x] 通过 TOML 插件设置和 Python 入口点加载自定义运行器、适配器和画面捕获组件。
 - [x] 收录完整的 [Apache-2.0 许可证](../../LICENSE)文本。
 - [x] 提供[可运行的 Lumine 2 集成教程](LUMINE2_GUIDE.md)，介绍随版本交付的独立模拟服务演示和 GPU 接入方式。
-- [x] 发布 [Godot 4](../guides/godot4-automated-testing.md)、[Unity](../guides/unity-ai-playtesting-mcp.md)、[UE5](../guides/unreal5-automated-qa.md) 和 [Python 无头测试](../guides/headless-python-game-testing.md)指南。
+- [x] 发布 [Godot 4](guides/godot4-automated-testing.md)、[Unity](guides/unity-ai-playtesting-mcp.md)、[UE5](guides/unreal5-automated-qa.md) 和 [Python 无头测试](guides/headless-python-game-testing.md)指南。
 
 ## 第 4.1 阶段（`v0.2.1`）— 生产稳定性与 wheel 开箱体验
 
@@ -72,7 +72,7 @@
 ## 第 6 阶段（`v0.4.0`，已完成 ✅）— 证据框架加固、安全机制对齐与闭环 QA
 
 - [x] 提供四态 `RunStatus`（`PASS`、`FAIL`、`INCONCLUSIVE`、`ABORTED`），限制双端黑盒的证据保留量，并按 Token 预算导出。
-- [x] Godot 4、Unity 和 Unreal Engine 5 适配器统一要求绑定回环地址、显式启用和非空令牌。`openplaytest init` 生成随机令牌，Inspector 和 Recorder 统一请求与文件保存保护。
+- [x] Godot 4、Unity 和 Unreal Engine 5 适配器统一要求绑定回环地址、显式启用和非空令牌。`openplaytest init` 生成随机令牌，Inspector 和 Recorder 统一请求与文件保存保护。每次运行 Unity 测试时，按 [Unity 指南](guides/unity-ai-playtesting-mcp.md)生成随机 `OPENPLAYTEST_ADAPTER_TOKEN`，并把同一个值导出给 Unity 和 OpenPlaytest。
 - [x] 新增 `AgentBrain` 动作允许列表（`allowed_actions`），默认 `send_screenshot = false`。
 - [x] 同时支持 MCP `2026-07-28` 无状态 `server/discover` 和旧版协议流程，共 11 个工具。`openplaytest-rpc/1.1` 增加可选的 `capture_frame` 与 `set_time_scale`。
 - [x] 发布 Visual Diff v2，提供 Pillow 快速路径、L2 SSIM 及 L3 语义 UI 树差异对比。

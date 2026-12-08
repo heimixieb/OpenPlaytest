@@ -18,7 +18,15 @@ openplaytest validate openplaytest.toml
 
 ## 先启动游戏，再启动 MCP 服务
 
-1. 在启动 Unity Editor 或 Development Build 的环境中设置 `OPENPLAYTEST_ADAPTER_TOKEN`。本地示例使用 `dev-openplaytest-token`，与生成的 TOML 配置一致。进入 Play Mode 或启动 Development Build，并让游戏保持运行。适配器默认在回环地址的 `19731` 端口监听。
+1. 启用监听器需要 Unity Editor 或 Development 构建、`OPENPLAYTEST_ADAPTER_ENABLED=1` 和非空的 `OPENPLAYTEST_ADAPTER_TOKEN`。默认监听 `127.0.0.1:19731`。每次运行都生成并导出新的随机令牌。以 PowerShell 为例：
+
+   ```powershell
+   $env:OPENPLAYTEST_ADAPTER_ENABLED = '1'
+   $env:OPENPLAYTEST_ADAPTER_TOKEN = python -c "import secrets; print(secrets.token_hex(32))"
+   ```
+
+   启动 Unity 和 OpenPlaytest MCP 进程时，让两者继承相同的令牌。如果由 MCP 客户端启动 OpenPlaytest，可在客户端进程环境或 MCP 启动配置中传入令牌。如果生成的 TOML 含有 `[adapter].token`，将其更新为同一个值。进入 Play Mode 或启动 Development Build，并让游戏保持运行。
+
 2. 在 Claude Code、Codex 或 Cursor 中配置以下命令，以 Unity 项目根目录为工作目录，通过 stdio 启动 MCP 服务。如果客户端使用其他工作目录，请传入配置文件的绝对路径。MCP 进程启动时会连接适配器。
 
    ```bash
@@ -34,7 +42,11 @@ openplaytest validate openplaytest.toml
 
 让客户端调用 `playtest_get_state` 和 `playtest_dump_ui`。查看返回的按钮 ID，再让客户端对该 ID 执行语义 `click` 操作。如果 MCP 报告连接失败，请检查场景是否正在运行、挂载适配器的 GameObject 是否处于激活状态，以及两端的端口和令牌是否一致。如果在 Unity 进程中修改了 `OPENPLAYTEST_ADAPTER_PORT`，请同步更新 TOML 中的 `adapter.port`。
 
-在 v0.3.0 中，`openplaytest-rpc/1.1` 的能力声明可用于判断适配器支持哪些操作。OpenPlaytest 也提供内置的 `agent` brain，可通过 `[brain]` 的 `kind = "agent"` 选择，用于在 `openplaytest run` 巡检中接入代理。
+## 检查和录制巡检（v0.3.0+）
+
+根据 `openplaytest-rpc/1.1` 协商时适配器通告的能力选择可用操作。脚本巡检可用 `wait_for_*` 步骤（如 `wait_for_element`）等待 UI 条件，再用 `assert_*` 步骤（如 `assert_element_visible`）检查结果。编写选择器时，可用 `openplaytest inspect` 查看实时游戏状态和语义 UI 树，也可用 `openplaytest record` 将交互录制为脚本步骤。两个命令均可通过 `--web` 打开本地 Web 界面。
+
+要在 `openplaytest run` 中使用内置的代理驱动巡检，在 `[brain]` 中设置 `kind = "agent"`。
 
 ## 扫描 Unity 待发布文件
 

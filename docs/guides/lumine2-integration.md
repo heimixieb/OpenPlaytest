@@ -25,13 +25,15 @@ openplaytest run examples/configs/lumine2_explore.toml
 
 ## Point the demo at a real Lumine 2 GPU server
 
-Start your GPU server and wait for its `GET /health` endpoint to report readiness. Pass the server root URL to the standalone demo. The bridge appends `/reset` and `/v1/chat/completions` itself.
+Start your GPU server and wait for its `GET /health` endpoint to report readiness. The `http://127.0.0.1:8000` example is for a local loopback demo. Pass the local server root URL to the standalone demo. The bridge appends `/reset` and `/v1/chat/completions` itself.
 
 ```bash
 python examples/lumine2_integration/run_lumine2_demo.py --lumine2-url http://127.0.0.1:8000
 ```
 
-Use the GPU host's reachable address if it runs on another machine. For an actual game patrol, use [the exploration config](../../examples/configs/lumine2_explore.toml) as a starting point. Set `runner.client_cmd`, choose the display and input setup for your test build, set `brain.lumine2_dry_run = false`, and set `brain.lumine2_base_url` (or `OPENPLAYTEST_LUMINE2_URL`) to the GPU server. Start with a focused goal such as reaching the first quest dialog.
+For a remote GPU host, require `https://` or an authenticated SSH or VPN tunnel. In a remote run, screenshots and goal prompts leave the test machine and reach the GPU host, including through a tunnel. Non-loopback plain HTTP is blocked by default. `OPENPLAYTEST_ALLOW_INSECURE_HTTP=1` explicitly opts into insecure HTTP and belongs only in a trusted test environment.
+
+For an actual game patrol, use [the exploration config](../../examples/configs/lumine2_explore.toml) as a starting point. Set `runner.client_cmd`, choose the display and input setup for your test build, set `brain.lumine2_dry_run = false`, and set `brain.lumine2_base_url` (or `OPENPLAYTEST_LUMINE2_URL`) to the GPU server. Start with a focused goal such as reaching the first quest dialog.
 
 ## Trace 5 Hz vision to 30 Hz input
 
