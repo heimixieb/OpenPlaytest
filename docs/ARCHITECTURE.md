@@ -21,9 +21,10 @@ OpenPlaytest solves four chronic bottlenecks in game QA automation:
 | Input | `core.input` | Cross-platform Win32 / Linux X11 input driver & 30Hz (`6x33ms`) action chunk executor |
 | Blackbox | `core.blackbox` | Client+server log tailing, error fingerprinting/dedup, ±5s timeline correlation, Watchdog |
 | Sentinels | `core.sentinels` | Stuck detector, visual glitch detector (black/white/gray/magenta/tofu), FPS/memory perf detector |
-| Reporting | `core.report` | Self-contained interactive HTML report, Markdown summary, JSON machine output, repro clips |
+| Reporting | `core.report`, `ci_summary` | Self-contained interactive HTML report, Markdown summary, JSON machine output, PR summary & severity gate |
+| Stress | `core.multi_client` | Concurrent multi-client stress orchestrator with start barriers, isolated ports/tokens/logs, and cross-client finding aggregation |
 | Brains | `brains.{base,scripted,mcp_server,lumine2}` | PatrolOrchestrator, ScriptedPatrolBrain, stdio MCP Server, Lumine 2 OpenAI-protocol bridge |
-| Adapters | `adapters.{protocol,l0_blackbox,godot4,unity}` | L0 zero-code adapter, L2 Semantic UI Tree JSON-RPC v1 codec, Godot 4 & Unity templates |
+| Adapters | `adapters.{protocol,l0_blackbox,godot4,unity,unreal5}` | L0 zero-code adapter, L2 Semantic UI Tree JSON-RPC v1 codec, Godot 4, Unity & Unreal Engine 5 templates |
 | Guardrail | `openplaytest.guardrail` | Release build scanner blocking playtest hook leakage into shipping artifacts |
 
 ---

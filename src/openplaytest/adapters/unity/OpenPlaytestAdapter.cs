@@ -80,6 +80,14 @@ public sealed class OpenPlaytestAdapter : MonoBehaviour
     }
 
     [Serializable]
+    private sealed class FrameStats
+    {
+        public double ts;
+        public int width, height;
+        public float fps;
+    }
+
+    [Serializable]
     private sealed class Element
     {
         public string id, role, name, text;
@@ -118,11 +126,18 @@ public sealed class OpenPlaytestAdapter : MonoBehaviour
         return DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000.0;
     }
 
+    private static float FramesPerSecond =>
+        Time.unscaledDeltaTime > 0f ? 1f / Time.unscaledDeltaTime : 0f;
+
     private void OnEnable()
     {
         quitRequested = false;
         token = Environment.GetEnvironmentVariable("OPENPLAYTEST_ADAPTER_TOKEN") ?? "";
-        listener = new TcpListener(IPAddress.Loopback, Port);
+        string portOverride = Environment.GetEnvironmentVariable("OPENPLAYTEST_ADAPTER_PORT");
+        int port = int.TryParse(portOverride, out int parsedPort) && parsedPort >= 1 && parsedPort <= 65535
+            ? parsedPort
+            : Port;
+        listener = new TcpListener(IPAddress.Loopback, port);
         try
         {
             listener.Start(MaxClients);
@@ -263,7 +278,7 @@ public sealed class OpenPlaytestAdapter : MonoBehaviour
                 {
                     ts = Now(),
                     scene = SceneManager.GetActiveScene().name,
-                    fps = Time.unscaledDeltaTime > 0 ? 1f / Time.unscaledDeltaTime : 0f,
+                    fps = FramesPerSecond,
                     memory_mb = Profiler.GetTotalAllocatedMemoryLong() / 1048576.0,
                 });
             case "dump_ui":
@@ -280,6 +295,17 @@ public sealed class OpenPlaytestAdapter : MonoBehaviour
                 string payload = JsonUtility.ToJson(pending);
                 errors.Clear();
                 return payload;
+            case "get_frame_stats":
+                return JsonUtility.ToJson(new FrameStats
+                {
+                    ts = Now(),
+                    width = Screen.width,
+                    height = Screen.height,
+                    fps = FramesPerSecond,
+                });
+            case "reload_or_relogin":
+                SceneManager.LoadScene(SceneManager.GetActiveScene().buildIndex);
+                return JsonUtility.ToJson(new ActionResult { ok = true, detail = "Reloaded active scene" });
             case "shutdown":
                 quitRequested = true;
                 return "{\"ok\":true}";

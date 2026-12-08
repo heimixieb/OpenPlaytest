@@ -19,7 +19,15 @@ func _ready() -> void:
 	if not OS.has_feature("debug") and OS.get_environment("OPENPLAYTEST_ADAPTER_ENABLED") != "1":
 		return
 	_token = OS.get_environment("OPENPLAYTEST_ADAPTER_TOKEN")
-	if _server.listen(PORT, "127.0.0.1") != OK:
+	var port := PORT
+	var port_override := OS.get_environment("OPENPLAYTEST_ADAPTER_PORT").strip_edges()
+	if port_override.is_valid_int():
+		var digits := port_override.lstrip("+0")
+		if digits.length() <= 5:
+			var parsed_port := digits.to_int()
+			if parsed_port >= 1 and parsed_port <= 65535:
+				port = parsed_port
+	if _server.listen(port, "127.0.0.1") != OK:
 		push_warning("OpenPlaytest could not bind its loopback port.")
 		return
 	set_process(true)
@@ -138,6 +146,23 @@ func _dispatch(line: String) -> Dictionary:
 			var pending := _errors.duplicate()
 			_errors.clear()
 			return _reply(id, {"errors": pending})
+		"get_frame_stats":
+			var viewport := get_viewport()
+			var size := Vector2.ZERO
+			if viewport != null:
+				size = viewport.get_visible_rect().size
+			return _reply(id, {
+				"ts": Time.get_unix_time_from_system(),
+				"width": int(size.x),
+				"height": int(size.y),
+				"fps": Engine.get_frames_per_second(),
+			})
+		"reload_or_relogin":
+			var err := get_tree().reload_current_scene()
+			return _reply(id, {
+				"ok": err == OK,
+				"detail": "Reloaded current scene" if err == OK else "Reload failed",
+			})
 		"shutdown":
 			_quit_requested = true
 			return _reply(id, {"ok": true})

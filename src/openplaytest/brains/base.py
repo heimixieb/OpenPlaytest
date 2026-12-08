@@ -16,6 +16,7 @@ from openplaytest.core.input import build_input_driver
 from openplaytest.core.report import ReportGenerator
 from openplaytest.core.runner import build_runner
 from openplaytest.core.sentinels import SentinelEngine
+from openplaytest.core.vlm_judge import VLMJudgeConfig, VLMVisualJudge
 from openplaytest.types import (
     BrainDriver,
     DisplayRunner,
@@ -42,6 +43,7 @@ class PatrolContext:
     watchdog: Watchdog
     output_dir: Path
     relogin_verified: bool = False
+    vlm_judge: VLMVisualJudge | None = None
 
     def drain_logs(self) -> None:
         self.blackbox.poll_logs()
@@ -66,9 +68,15 @@ class PatrolContext:
                 frame.meta["screenshot_path"] = str(screenshot)
 
         findings = self.sentinels.observe(frame=frame, state=state, active_input=active_input)
+        if self.vlm_judge is not None and frame is not None:
+            findings.extend(
+                self.vlm_judge.judge_frame(frame, context_hint=state.scene if state is not None else "")
+            )
         for finding in findings:
             label = re.sub(r"[^a-zA-Z0-9_-]+", "_", finding.fingerprint)
             bundle = self.recorder.dump_clip_bundle(self.output_dir, label=label)
+            if bundle.get("video"):
+                finding.meta["video"] = str(bundle["video"])
             screenshot_path = bundle.get("screenshot_path") or bundle.get("keyframe")
             replay_path = bundle.get("replay_path") or bundle.get("repro")
             repro_actions = self.recorder.recent_actions()
@@ -107,6 +115,7 @@ class PatrolOrchestrator:
         input_driver: InputDriver | None = None,
         capturer: ScreenCapturer | None = None,
         brain: BrainDriver | None = None,
+        vlm_judge: VLMVisualJudge | None = None,
     ) -> None:
         self.config = config
         self.runner = runner
@@ -114,6 +123,7 @@ class PatrolOrchestrator:
         self.input_driver = input_driver
         self.capturer = capturer
         self.brain = brain
+        self.vlm_judge = vlm_judge
 
     def run(self) -> PatrolResult:
         from openplaytest.brains.lumine2 import Lumine2Brain
@@ -195,7 +205,7 @@ class PatrolOrchestrator:
         if input_driver is None:
             backend = {
                 "windows_vdd": "win32",
-                "linux_xvfb_wine": "xdotool",
+                "linux_xvfb_wine": "x11",
             }.get(config.runner.backend, "dry_run")
             input_driver = build_input_driver(backend=backend, display=config.runner.display)
         capturer = self.capturer
@@ -209,6 +219,18 @@ class PatrolOrchestrator:
             client_log_path=config.runner.client_log_path,
             server_log_path=config.runner.server_log_path,
         )
+        vlm_judge = self.vlm_judge
+        if vlm_judge is None and config.vlm_judge.enabled:
+            vlm_config = config.vlm_judge
+            vlm_judge = VLMVisualJudge(
+                VLMJudgeConfig(
+                    base_url=vlm_config.base_url,
+                    model=vlm_config.model,
+                    api_key=vlm_config.api_key,
+                    timeout_sec=vlm_config.timeout_sec,
+                    min_hamming_distance=vlm_config.min_hamming_distance,
+                )
+            )
         return PatrolContext(
             config=config,
             runner=runner,
@@ -220,4 +242,5 @@ class PatrolOrchestrator:
             sentinels=SentinelEngine(config.sentinels),
             watchdog=Watchdog(),
             output_dir=output_dir,
+            vlm_judge=vlm_judge,
         )

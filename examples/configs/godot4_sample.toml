@@ -1,0 +1,36 @@
+project_name = "TownSquare Godot4"
+
+[runner]
+backend = "local"
+client_cmd = ["godot4", "--headless", "--path", "examples/godot4_sample"]
+client_log_path = "runs/godot4-sample/client.log"
+
+[runner.env]
+OPENPLAYTEST_ADAPTER_ENABLED = "1"
+OPENPLAYTEST_ADAPTER_TOKEN = "godot4-ci-token"
+OPENPLAYTEST_ADAPTER_PORT = "19731"
+
+[adapter]
+level = "L2"
+port = 19731
+token = "godot4-ci-token"
+
+[blackbox]
+relogin_deadlock_check = false
+
+[sentinels]
+enable_visual_glitch = false
+
+[brain]
+kind = "scripted"
+script_steps = [
+    { op = "wait_ready" },
+    { op = "get_state" },
+    { op = "dump_ui" },
+    { op = "click_element", target = "btn_bag" },
+    { op = "invoke", action = "reset_scene" },
+    { op = "assert_no_p0" },
+]
+
+[report]
+output_dir = "runs/godot4-sample"

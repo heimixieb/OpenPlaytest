@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "openplaytest"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 description = "Playwright for Games: virtual-display & headless AI playtesting harness with semantic UI tree, dual-side blackbox, ring-buffer replay, MCP, and Lumine 2."
 readme = "README.md"
 license = { text = "Apache-2.0" }
@@ -41,11 +41,25 @@ video = ["imageio>=2.34", "imageio-ffmpeg>=0.5"]
 dev = ["ruff>=0.8", "pytest>=8.0"]
 all = ["openplaytest[vision,mcp,lumine2,video]"]
 
+[project.urls]
+Homepage = "https://github.com/heimixieb/OpenPlaytest"
+Repository = "https://github.com/heimixieb/OpenPlaytest"
+Issues = "https://github.com/heimixieb/OpenPlaytest/issues"
+Changelog = "https://github.com/heimixieb/OpenPlaytest/blob/main/CHANGELOG.md"
+
 [project.scripts]
 openplaytest = "openplaytest.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+openplaytest = [
+    "py.typed",
+    "adapters/godot4/*",
+    "adapters/unity/*",
+    "adapters/unreal5/*",
+]
 
 [tool.ruff]
 target-version = "py310"

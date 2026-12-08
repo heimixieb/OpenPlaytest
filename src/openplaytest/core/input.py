@@ -302,6 +302,6 @@ def build_input_driver(
         return DryRunInputDriver(sleep_fn)
     if name in {"win32", "windows_vdd"}:
         return Win32InputDriver(sleep_fn)
-    if name in {"x11", "linux_xvfb_wine"}:
+    if name in {"x11", "linux_xvfb_wine", "xdotool"}:
         return X11InputDriver(display, sleep_fn)
     raise ValueError(f"Unknown input backend: {backend}")

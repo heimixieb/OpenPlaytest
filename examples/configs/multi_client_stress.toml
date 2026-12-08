@@ -1,0 +1,41 @@
+project_name = "TownSquare Demo"
+
+# Pass this table to MultiClientConfig and load the patrol with load_config.
+[multi_client]
+clients = 3
+stagger_sec = 0.0
+sync_barrier = true
+barrier_timeout_sec = 30.0
+base_port = 0
+shared_server = true
+stop_on_p0 = false
+
+[runner]
+backend = "local"
+client_cmd = [
+    "python", "-m", "examples.demo_game.buggy_demo",
+    "--port", "{port}",
+    "--client-log", "{client_log}",
+    "--server-log", "{server_log}",
+]
+
+[runner.env]
+OPENPLAYTEST_ADAPTER_TOKEN = "{token}"
+
+[adapter]
+level = "L2"
+
+[blackbox]
+client_error_patterns = ['\bAttributeError\b']
+relogin_deadlock_check = false
+
+[brain]
+kind = "scripted"
+script_steps = [
+    { op = "get_state" },
+    { op = "invoke", action = "open_buggy_panel" },
+    { op = "invoke", action = "reset_scene" },
+]
+
+[report]
+output_dir = "runs/stress"

@@ -69,8 +69,30 @@ openplaytest doctor
 # 4. Run a custom config (L0 zero-code, L2 patrol, or Lumine 2 explore)
 openplaytest run examples/configs/l2_demo_patrol.toml
 
-# 5. Start the MCP server for Claude Code / Codex / Cursor
+# 5. Start the MCP server for Claude Code / Codex / Cursor (supports --config for logs, capture & input)
 openplaytest mcp --host 127.0.0.1 --port 19731
+
+# 6. Run a multi-client concurrency stress test (N synchronized clients)
+openplaytest stress --demo --clients 3
+
+# 7. Generate a GitHub PR summary & enforce a severity gate (P0/P1/P2/none)
+openplaytest summarize runs --fail-on P0 --out runs/PR_SUMMARY.md
+```
+
+---
+
+## GitHub Actions Integration
+
+Drop the reusable Action into any workflow to run playtests, enforce release guardrails, upload HTML/Markdown/JSON reports, and upsert a clean summary comment on pull requests:
+
+```yaml
+- uses: heimixieb/OpenPlaytest@main
+  with:
+    mode: run
+    config: examples/configs/l2_demo_patrol.toml
+    fail-on: P0
+    guardrail-dir: build/release
+    post-pr-comment: "true"
 ```
 
 ---
@@ -79,7 +101,7 @@ openplaytest mcp --host 127.0.0.1 --port 19731
 
 1. **L0 — Zero-Code Blackbox (5 minutes)**: Point OpenPlaytest at any game binary. No engine changes required. Gets isolated display, crash/log watch, visual/stuck sentinels, 30s dashcam, and Lumine 2 driving.
 2. **L1 — Dual-Side Sandbox**: Add client + server log paths and restart commands in TOML to correlate client glitches with server errors and run kill/relogin save-deadlock checks.
-3. **L2 — Semantic UI Tree**: Drop in our lightweight engine adapter (`adapters/godot4/`, `adapters/unity/`, or any TCP JSON-RPC client) for deterministic element clicking, entity/position inspection, and precision MCP control.
+3. **L2 — Semantic UI Tree**: Drop in our lightweight engine adapter (`adapters/godot4/`, `adapters/unity/`, `adapters/unreal5/`, or any TCP JSON-RPC client) for deterministic element clicking, entity/position inspection, and precision MCP control.
 
 ---
 

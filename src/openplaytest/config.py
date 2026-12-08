@@ -92,6 +92,16 @@ class ReportConfig:
 
 
 @dataclass(slots=True)
+class VLMConfig:
+    enabled: bool = False
+    base_url: str = "http://127.0.0.1:11434/v1"
+    model: str = "gpt-4o-mini"
+    api_key: str = ""
+    timeout_sec: float = 20.0
+    min_hamming_distance: int = 6
+
+
+@dataclass(slots=True)
 class PlaytestConfig:
     project_name: str = "UntitledGame"
     runner: RunnerConfig = field(default_factory=RunnerConfig)
@@ -100,6 +110,7 @@ class PlaytestConfig:
     adapter: AdapterConfig = field(default_factory=AdapterConfig)
     brain: BrainConfig = field(default_factory=BrainConfig)
     report: ReportConfig = field(default_factory=ReportConfig)
+    vlm_judge: VLMConfig = field(default_factory=VLMConfig)
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> PlaytestConfig:
@@ -109,6 +120,7 @@ class PlaytestConfig:
         adapter_raw = dict(raw.get("adapter", {}))
         brain_raw = dict(raw.get("brain", {}))
         report_raw = dict(raw.get("report", {}))
+        vlm_judge_raw = dict(raw.get("vlm_judge", {}))
 
         if "level" in adapter_raw and isinstance(adapter_raw["level"], str):
             adapter_raw["level"] = AdapterLevel(adapter_raw["level"].upper())
@@ -121,6 +133,7 @@ class PlaytestConfig:
             adapter=AdapterConfig(**adapter_raw),
             brain=BrainConfig(**brain_raw),
             report=ReportConfig(**report_raw),
+            vlm_judge=VLMConfig(**vlm_judge_raw),
         )
 
 
@@ -146,4 +159,15 @@ def load_config(path: str | Path) -> PlaytestConfig:
         cfg.report.output_dir = env_out
     if env_token := os.environ.get("OPENPLAYTEST_ADAPTER_TOKEN"):
         cfg.adapter.token = env_token
+    if (vlm_base_url := os.environ.get("OPENPLAYTEST_VLM_BASE_URL")) is not None:
+        cfg.vlm_judge.base_url = vlm_base_url
+    if (vlm_model := os.environ.get("OPENPLAYTEST_VLM_MODEL")) is not None:
+        cfg.vlm_judge.model = vlm_model
+    if (vlm_api_key := os.environ.get("OPENPLAYTEST_VLM_API_KEY")) is not None:
+        cfg.vlm_judge.api_key = vlm_api_key
+    vlm_enabled = os.environ.get("OPENPLAYTEST_VLM_ENABLED", "").strip().lower()
+    if vlm_enabled in {"1", "true", "yes", "on"}:
+        cfg.vlm_judge.enabled = True
+    elif vlm_enabled in {"0", "false", "no", "off"}:
+        cfg.vlm_judge.enabled = False
     return cfg

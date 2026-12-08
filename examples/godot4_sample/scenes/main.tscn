@@ -1,0 +1,36 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://scripts/main.gd" id="1_main"]
+
+[node name="Main" type="Control"]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+script = ExtResource("1_main")
+
+[node name="TitleLabel" type="Label" parent="."]
+layout_mode = 0
+offset_left = 24.0
+offset_top = 24.0
+offset_right = 320.0
+offset_bottom = 52.0
+text = "TownSquare Godot4"
+
+[node name="BagButton" type="Button" parent="."]
+layout_mode = 0
+offset_left = 24.0
+offset_top = 68.0
+offset_right = 168.0
+offset_bottom = 108.0
+text = "Open Bag"
+
+[node name="BuggyButton" type="Button" parent="."]
+layout_mode = 0
+offset_left = 24.0
+offset_top = 124.0
+offset_right = 168.0
+offset_bottom = 164.0
+text = "Trigger Fault"

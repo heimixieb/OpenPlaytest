@@ -1,0 +1,33 @@
+project_name = "TownSquare Unity"
+
+[runner]
+backend = "local"
+client_cmd = ["examples/unity_sample/build/TownSquare.exe"]
+client_log_path = "runs/unity-sample/client.log"
+
+[runner.env]
+OPENPLAYTEST_ADAPTER_TOKEN = "unity-ci-token"
+OPENPLAYTEST_ADAPTER_PORT = "19731"
+
+[adapter]
+level = "L2"
+port = 19731
+token = "unity-ci-token"
+
+[blackbox]
+relogin_deadlock_check = false
+
+[brain]
+kind = "scripted"
+script_steps = [
+    { op = "wait_ready" },
+    { op = "get_state" },
+    { op = "dump_ui" },
+    { op = "click_element", target = "BagButton" },
+    { op = "invoke", action = "open_bag" },
+    { op = "invoke", action = "reset_scene" },
+    { op = "assert_no_p0" },
+]
+
+[report]
+output_dir = "runs/unity-sample"

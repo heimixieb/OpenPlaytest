@@ -13,6 +13,8 @@ _FORBIDDEN_PATTERNS = (
     "openplaytest_adapter",
     "ai_playtest_agent",
     "L2AdapterServer",
+    "UOpenPlaytestAdapterSubsystem",
+    "OpenPlaytestAdapter.h",
     "19731",
 )
 _SKIPPED_DIRS = {".git", ".venv", "__pycache__"}

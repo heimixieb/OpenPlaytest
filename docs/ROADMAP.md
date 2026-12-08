@@ -15,11 +15,14 @@
 - [x] Windows monitor / VDD preflight detection (`core/vdd.py` + `openplaytest doctor`)
 - [x] Optional OpenAI-compatible VLM Visual Glitch Judge (`core/vlm_judge.py`) with pHash dedup
 - [x] GitHub Actions CI pipeline (`.github/workflows/ci.yml`)
+- [x] Reusable GitHub Action (`action.yml`) + `openplaytest summarize` posting PR summary comments & enforcing severity gates
+- [x] Optional VLM Visual Glitch Judge wired into `PlaytestConfig` (`[vlm_judge]` / `OPENPLAYTEST_VLM_*`) and `PatrolOrchestrator`
 - [ ] Live cloud Colab L4/A100 benchmark running `Lumine 2 Server + Xvfb + Wine + DXVK`
-- [ ] Reusable GitHub Action posting PR summary comments directly from `PATROL_REPORT.md`
 
-## Phase 3 — Engine Ecosystem & Community Launch
-- [ ] Verified Godot 4 & Unity sample projects running live in CI
-- [ ] Unreal Engine 5 lightweight L2 adapter plugin
-- [ ] Multi-client concurrency stress orchestrator (party/economy/race-condition testing)
-- [ ] PyPI publish (`pip install openplaytest`) & v0.1.0 public launch
+## Phase 3 — Engine Ecosystem & Community Launch (In Progress)
+- [x] Unreal Engine 5 lightweight L2 adapter plugin (`adapters/unreal5/`, compiled out of `UE_BUILD_SHIPPING`)
+- [x] Multi-client concurrency stress orchestrator (`MultiClientOrchestrator`, interactive HTML dashboard, `openplaytest stress`, and PR summary support)
+- [x] Full 8-method `openplaytest-rpc/1.0` parity & `OPENPLAYTEST_ADAPTER_PORT` across Godot 4, Unity, and Unreal Engine 5
+- [x] Godot 4 headless sample project running live in CI (`godot4-e2e`) + Unity sample controller & configs
+- [x] PyPI Trusted Publishing & GitHub Release automation (`.github/workflows/release.yml` + CI wheel verification)
+- [ ] First PyPI publish (`pip install openplaytest`) & v0.1.0 public launch

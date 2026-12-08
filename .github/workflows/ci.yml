@@ -14,20 +14,62 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-      - name: Install project and Ruff
-        run: python -m pip install ruff -e .
+      - name: Install project and development dependencies
+        run: python -m pip install -e ".[dev]"
       - name: Lint
         run: ruff check src tests examples deploy
       - name: Unit tests
         if: ${{ !cancelled() }}
-        run: python -m unittest discover -s tests -v
+        run: python -m pytest -v
       - name: Demo
         id: demo
         if: ${{ !cancelled() }}
         run: python -m openplaytest.cli demo --out runs
+      - name: Summarize demo
+        if: ${{ !cancelled() && steps.demo.outcome == 'success' }}
+        run: python -m openplaytest.ci_summary runs --fail-on none --out runs/PR_SUMMARY.md --append-step-summary
       - name: Guardrail
         if: ${{ !cancelled() }}
-        run: python -m openplaytest.cli guardrail src/openplaytest/adapters/godot4
+        run: |
+          python - <<'PY'
+          import subprocess
+          import sys
+          from tempfile import TemporaryDirectory
+
+          command = [sys.executable, "-m", "openplaytest.cli", "guardrail"]
+          with TemporaryDirectory() as clean_dir:
+              for path, expected in ((clean_dir, 0), ("src/openplaytest/adapters/godot4", 1)):
+                  actual = subprocess.run([*command, path], check=False).returncode
+                  if actual != expected:
+                      raise SystemExit(f"Guardrail for {path}: expected exit {expected}, got {actual}")
+          PY
+      - name: Verify wheel packaging
+        if: matrix.python-version == '3.12'
+        run: |
+          python -m pip install build twine
+          python -m build --wheel
+          twine check dist/*
+          python - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+
+          required = {
+              "openplaytest/py.typed",
+              "openplaytest/adapters/godot4/openplaytest_adapter.gd",
+              "openplaytest/adapters/unity/OpenPlaytestAdapter.cs",
+              "openplaytest/adapters/unreal5/OpenPlaytestAdapter.cpp",
+          }
+          wheel, = Path("dist").glob("*.whl")
+          with ZipFile(wheel) as archive:
+              missing = required.difference(archive.namelist())
+          if missing:
+              raise SystemExit(f"{wheel} is missing: {sorted(missing)}")
+          PY
+      - name: Multi-client stress demo
+        if: ${{ !cancelled() }}
+        run: |
+          python -m openplaytest.cli stress --demo --clients 2 --out runs/stress
+          python -m openplaytest.ci_summary runs/stress --fail-on none --out runs/STRESS_PR_SUMMARY.md
       - name: Upload demo reports
         if: ${{ !cancelled() && matrix.python-version == '3.12' && steps.demo.outcome == 'success' }}
         uses: actions/upload-artifact@v4
@@ -36,4 +78,60 @@ jobs:
           path: |
             runs/**/*.html
             runs/**/*.md
+            runs/**/*.json
+          if-no-files-found: error
+
+  godot4-e2e:
+    runs-on: ubuntu-latest
+    continue-on-error: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install OpenPlaytest
+        run: pip install -e .
+      - name: Cache Godot 4.3
+        id: godot-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/openplaytest/godot
+          key: godot-4.3-stable-linux-x86_64
+      - name: Download Godot 4.3
+        if: steps.godot-cache.outputs.cache-hit != 'true'
+        run: |
+          godot_dir="$HOME/.cache/openplaytest/godot"
+          archive=Godot_v4.3-stable_linux.x86_64.zip
+          mkdir -p "$godot_dir"
+          curl --fail --location --retry 3 \
+            "https://github.com/godotengine/godot/releases/download/4.3-stable/$archive" \
+            --output "$RUNNER_TEMP/$archive"
+          unzip -oq "$RUNNER_TEMP/$archive" -d "$godot_dir"
+      - name: Install Godot on PATH
+        run: |
+          mkdir -p "$RUNNER_TEMP/godot-bin"
+          install -m 0755 "$HOME/.cache/openplaytest/godot/Godot_v4.3-stable_linux.x86_64" \
+            "$RUNNER_TEMP/godot-bin/godot4"
+          echo "$RUNNER_TEMP/godot-bin" >> "$GITHUB_PATH"
+      - name: Prepare Godot sample and adapter
+        run: |
+          sample=examples/godot4_sample
+          mkdir -p "$sample/addons/openplaytest"
+          cp src/openplaytest/adapters/godot4/openplaytest_adapter.gd \
+            "$sample/addons/openplaytest/openplaytest_adapter.gd"
+      - name: Run Godot headless playtest
+        id: godot-playtest
+        env:
+          OPENPLAYTEST_ADAPTER_ENABLED: '1'
+          OPENPLAYTEST_OUTPUT_DIR: runs/godot4
+        run: openplaytest run examples/configs/godot4_sample.toml
+      - name: Upload Godot reports
+        if: ${{ !cancelled() && steps.godot-playtest.outcome != 'skipped' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: godot4-reports
+          path: |
+            runs/godot4/**/*.html
+            runs/godot4/**/*.md
+            runs/godot4/**/*.json
           if-no-files-found: error

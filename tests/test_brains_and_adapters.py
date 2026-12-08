@@ -276,10 +276,10 @@ class Lumine2Tests(unittest.TestCase):
 
 
 class ConfigTests(unittest.TestCase):
-    def test_load_all_three_example_toml_configs(self) -> None:
+    def test_load_all_example_toml_configs(self) -> None:
         config_dir = Path(__file__).resolve().parents[1] / "examples" / "configs"
         paths = sorted(config_dir.glob("*.toml"))
-        self.assertEqual(len(paths), 3)
+        self.assertEqual(len(paths), 6)
         with patch.dict(
             os.environ,
             {
