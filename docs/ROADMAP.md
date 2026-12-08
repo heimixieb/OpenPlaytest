@@ -19,7 +19,7 @@
 - [x] GitHub Actions CI pipeline (`.github/workflows/ci.yml`)
 - [x] Reusable GitHub Action (`action.yml`) + `openplaytest summarize` posting PR summary comments & enforcing severity gates
 - [x] Optional VLM Visual Glitch Judge wired into `PlaytestConfig` (`[vlm_judge]` / `OPENPLAYTEST_VLM_*`) and `PatrolOrchestrator`
-- [x] Colab GPU notebook and benchmark harness (`deploy/colab/`)
+- [x] Colab GPU notebook, benchmark harness, and live Colab T4 + Xvfb verification ([`deploy/colab/BENCHMARK.md`](../deploy/colab/BENCHMARK.md))
 - [ ] Live cloud Colab L4/A100 benchmark running `Lumine 2 Server + Xvfb + Wine + DXVK`
 
 ## Phase 3 — Engine Ecosystem & Community Launch (In Progress)

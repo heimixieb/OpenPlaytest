@@ -38,11 +38,16 @@ def _probe_gpu() -> list[dict[str, str]]:
 
 
 def _load_patrol_summary(out: Path) -> object:
-    path = out / "patrol_result.json"
+    direct = out / "patrol_result.json"
+    if direct.is_file():
+        path = direct
+    else:
+        matches = [p for p in out.rglob("patrol_result.json") if p.is_file()] if out.is_dir() else []
+        path = max(matches, key=lambda p: (p.stat().st_mtime_ns, p.as_posix()), default=None)
+        if path is None:
+            return None
     try:
         return json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return None
     except (OSError, ValueError) as exc:
         print(f"Could not read patrol summary at {path}: {exc}", file=sys.stderr)
         return None
