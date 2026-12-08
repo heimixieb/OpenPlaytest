@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from openplaytest.ci_summary import load_patrol_result_json
+from openplaytest.core.exporter import _markdown_code, _markdown_text
 from openplaytest.core.llm_client import (
     LLMBudgetExceededError,
     LLMClientConfig,
@@ -15,6 +16,7 @@ from openplaytest.core.llm_client import (
     OpenAICompatibleClient,
     classify_endpoint_error,
 )
+from openplaytest.core.path_safety import DEFAULT_MAX_IMAGE_BYTES, safe_read_image_bytes
 from openplaytest.types import Finding
 
 DISCLAIMER = "AI Hypothesis — Requires Developer Verification"
@@ -78,17 +80,15 @@ def _finding_prompt(finding: dict[str, Any]) -> str:
 def _screenshot_images(
     screenshot_path: str | None, base_dir: Path | None
 ) -> list[tuple[bytes, str]]:
-    if not screenshot_path:
+    if not screenshot_path or base_dir is None:
         return []
-    path = Path(screenshot_path)
-    if not path.is_file() and base_dir is not None:
-        path = base_dir / path
-    if path.is_file():
-        try:
-            return [(path.read_bytes(), path.suffix.lstrip(".") or "png")]
-        except OSError:
-            pass
-    return []
+    try:
+        data, subtype, _ = safe_read_image_bytes(
+            screenshot_path, root=base_dir, max_bytes=DEFAULT_MAX_IMAGE_BYTES
+        )
+    except (OSError, RuntimeError, ValueError):
+        return []
+    return [(data, subtype)]
 
 
 def triage_findings(
@@ -143,6 +143,19 @@ def triage_findings(
                 images=images,
                 json_mode=True,
             )
+        except LLMBudgetExceededError:
+            break
+        except (LLMClientError, OSError, ValueError) as exc:
+            endpoint_error = classify_endpoint_error(exc)
+            item.confidence = "low"
+            item.error = str(endpoint_error or exc)
+            item.endpoint_error = endpoint_error is not None
+            results.append(item)
+            if item.endpoint_error:
+                break
+            continue
+
+        try:
             item.model = response.model or item.model
             text_fields = ("suspected_root_cause", "repro_summary", "suggested_fix")
             for name in text_fields:
@@ -154,21 +167,15 @@ def triage_findings(
             for name in text_fields:
                 setattr(item, name, reply[name].strip())
             item.confidence = confidence
-        except LLMBudgetExceededError:
-            break
-        except (LLMClientError, OSError, ValueError) as exc:
-            endpoint_error = classify_endpoint_error(exc)
+        except ValueError as exc:
             item.confidence = "low"
-            item.error = str(endpoint_error or exc)
-            item.endpoint_error = endpoint_error is not None
+            item.error = str(exc)
         else:
             if isinstance(original, Finding):
                 original.lifecycle_state = "triaged"
             else:
                 original["lifecycle_state"] = "triaged"
         results.append(item)
-        if item.endpoint_error:
-            break
     return results
 
 
@@ -214,7 +221,10 @@ def triage_run(
         report_paths.update(rendered)
     if out_dir is not None:
         patrol_path = dest / "patrol_result.json"
-        if patrol_path.resolve() != result_path.resolve() or (ok and not update_report):
+        same_file = patrol_path.resolve() == result_path.resolve()
+        if not same_file and patrol_path.exists():
+            same_file = patrol_path.samefile(result_path)
+        if not same_file:
             patrol_path.write_text(
                 json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
             )
@@ -319,28 +329,28 @@ def _rerender_patrol_report(data: dict[str, Any], out_dir: Path) -> dict[str, st
 def render_triage_markdown(payload: dict[str, Any]) -> str:
     lines = ["# Finding Triage", "", f"> **{DISCLAIMER}**", ""]
     if run_id := payload.get("run_id"):
-        lines.extend([f"Run: `{run_id}`", ""])
+        lines.extend([f"Run: {_markdown_code(run_id)}", ""])
     if error := payload.get("error"):
-        lines.extend([f"Triage failed: {error}", ""])
+        lines.extend([f"Triage failed: {_markdown_text(error)}", ""])
     for item in payload.get("items", []):
         lines.extend(
             [
-                f"## {item['severity']} {item['title']}",
+                f"## {_markdown_text(item['severity'])} {_markdown_text(item['title'])}",
                 "",
-                f"- Fingerprint: `{item['fingerprint']}`",
-                f"- Confidence: {item['confidence']}",
+                f"- Fingerprint: {_markdown_code(item['fingerprint'])}",
+                f"- Confidence: {_markdown_text(item['confidence'])}",
             ]
         )
         if item.get("model"):
-            lines.append(f"- Model: {item['model']}")
+            lines.append(f"- Model: {_markdown_text(item['model'])}")
         if item.get("error"):
-            lines.append(f"- Triage unavailable: {item['error']}")
+            lines.append(f"- Triage unavailable: {_markdown_text(item['error'])}")
         else:
             lines.extend(
                 [
-                    f"- Suspected root cause: {item['suspected_root_cause']}",
-                    f"- Reproduction summary: {item['repro_summary']}",
-                    f"- Suggested fix: {item['suggested_fix']}",
+                    f"- Suspected root cause: {_markdown_text(item['suspected_root_cause'])}",
+                    f"- Reproduction summary: {_markdown_text(item['repro_summary'])}",
+                    f"- Suggested fix: {_markdown_text(item['suggested_fix'])}",
                 ]
             )
         lines.append("")

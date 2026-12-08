@@ -12,10 +12,23 @@ import socket
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from itertools import islice
 from threading import Lock
 from typing import Any
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+from openplaytest.core.path_safety import validate_remote_url
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def urlopen(request: Request, *, timeout: float) -> Any:
+    return build_opener(_NoRedirect()).open(request, timeout=timeout)
 
 
 @dataclass
@@ -31,6 +44,8 @@ class LLMClientConfig:
     temperature: float | None = None
     max_tokens: int | None = None
     extra_headers: dict[str, str] = field(default_factory=dict)
+    allow_insecure_http: bool | None = None
+    max_response_bytes: int = 2 * 1024 * 1024
 
 
 class LLMClientError(RuntimeError):
@@ -49,12 +64,26 @@ class LLMBudgetExceededError(LLMClientError):
     """The client has used its configured number of HTTP attempts."""
 
 
+class LLMUnavailableError(LLMClientError):
+    """The endpoint is temporarily unavailable."""
+
+
+@dataclass
+class _EndpointState:
+    consecutive_failures: int = 0
+    cooldown_until: float = 0.0
+
+
+_FAILURE_LIMIT = 3
+_COOLDOWN_SECONDS = 30.0
+
+
 _UNREACHABLE_ERRNOS = {errno.ECONNREFUSED, errno.ENETUNREACH, errno.EHOSTUNREACH, errno.ENETDOWN}
 _UNREACHABLE_WINERRORS = {10050, 10051, 10061, 10065}
 
 
-def classify_endpoint_error(exc: BaseException) -> LLMConnectionError | LLMAuthError | None:
-    if isinstance(exc, (LLMConnectionError, LLMAuthError)):
+def classify_endpoint_error(exc: BaseException) -> LLMConnectionError | LLMAuthError | LLMUnavailableError | None:
+    if isinstance(exc, (LLMConnectionError, LLMAuthError, LLMUnavailableError)):
         return exc
     if isinstance(exc, HTTPError):
         if exc.code in (401, 403):
@@ -94,7 +123,7 @@ def extract_json_object(text: str) -> dict[str, Any]:
     except (ValueError, RecursionError):
         decoder = json.JSONDecoder()
         # Try outer opening braces first. The decoder handles nesting and quoted braces.
-        for match in re.finditer(r"\{", text):
+        for match in islice(re.finditer(r"\{", text), 16):
             try:
                 value, _ = decoder.raw_decode(text, match.start())
             except (ValueError, RecursionError):
@@ -124,6 +153,7 @@ class OpenAICompatibleClient:
         self.cfg = cfg
         self.calls_used = 0
         self._budget_lock = Lock()
+        self._endpoint_states: dict[str, _EndpointState] = {}
         self._transport = transport
 
     @property
@@ -160,22 +190,44 @@ class OpenAICompatibleClient:
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
         headers.update(self.cfg.extra_headers)
-        url = f"{self.cfg.base_url.rstrip('/')}/chat/completions"
+        base_url = validate_remote_url(
+            self.cfg.base_url, allow_insecure_http=self.cfg.allow_insecure_http
+        )
+        endpoint = urlsplit(base_url)
+        if endpoint.query or endpoint.fragment:
+            raise ValueError("Chat completion base URL cannot include a query or fragment")
+        _ = endpoint.port  # Validate port syntax before constructing the request.
+        url = f"{base_url.rstrip('/')}/chat/completions"
+        limit = self.cfg.max_response_bytes
+        if limit <= 0:
+            raise ValueError("max_response_bytes must be positive")
         transport = urlopen if self._transport is None else self._transport
         started = time.monotonic()
         retries = 0
+
+        with self._budget_lock:
+            if self.calls_remaining == 0:
+                raise LLMBudgetExceededError("Chat completion call budget exhausted")
+            state = self._endpoint_states.setdefault(url, _EndpointState())
+            if state.cooldown_until > time.monotonic():
+                raise LLMUnavailableError("Chat completion endpoint is in cooldown")
 
         while True:
             with self._budget_lock:
                 if self.calls_remaining == 0:
                     raise LLMBudgetExceededError("Chat completion call budget exhausted")
                 self.calls_used += 1
+
+            failure: BaseException | None = None
             try:
                 request = Request(
                     url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST"
                 )
                 with transport(request, timeout=self.cfg.timeout_sec) as response:
-                    raw = json.load(response)
+                    body = response.read(limit + 1)
+                    if len(body) > limit:
+                        raise LLMClientError("Chat completion response exceeds byte limit")
+                    raw = json.loads(body)
             except HTTPError as exc:
                 exc.close()
                 if endpoint_error := classify_endpoint_error(exc):
@@ -183,7 +235,7 @@ class OpenAICompatibleClient:
                 if exc.code == 400 and "response_format" in payload:
                     del payload["response_format"]
                     continue
-                if not (exc.code == 429 or 500 <= exc.code <= 599):
+                if exc.code != 429 and not 500 <= exc.code <= 599:
                     raise LLMClientError(f"Chat completion failed: {exc}") from exc
                 failure = exc
             except (OSError, http.client.HTTPException) as exc:
@@ -194,11 +246,22 @@ class OpenAICompatibleClient:
                 raise LLMClientError(f"Invalid chat completion request or response: {exc}") from exc
             else:
                 break
+            finally:
+                # A response or a permanent error ends a streak of transient failures.
+                if failure is None:
+                    with self._budget_lock:
+                        state.consecutive_failures = 0
+                        state.cooldown_until = 0.0
 
             if retries >= self.cfg.max_retries:
+                with self._budget_lock:
+                    state.consecutive_failures += 1
+                    if state.consecutive_failures >= _FAILURE_LIMIT:
+                        state.cooldown_until = time.monotonic() + _COOLDOWN_SECONDS
                 raise LLMClientError(f"Chat completion failed: {failure}") from failure
-            if self.calls_remaining != 0:
-                time.sleep(self.cfg.retry_backoff_sec * (2 ** retries))
+            if self.calls_remaining == 0:
+                raise LLMBudgetExceededError("Chat completion call budget exhausted") from failure
+            time.sleep(self.cfg.retry_backoff_sec * (2 ** retries))
             retries += 1
 
         try:

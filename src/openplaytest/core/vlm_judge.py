@@ -23,12 +23,26 @@ class VLMJudgeConfig:
     api_key: str = ""
     timeout_sec: float = 20.0
     min_hamming_distance: int = 6
+    allow_insecure_http: bool | None = None
 
 
 class VLMVisualJudge:
     def __init__(self, cfg: VLMJudgeConfig) -> None:
         self.cfg = cfg
         self._recent_hashes: deque[int] = deque(maxlen=32)
+        self.last_error = ""
+        self.last_status = "pending"
+        self._client = llm_client.OpenAICompatibleClient(
+            llm_client.LLMClientConfig(
+                base_url=self.cfg.base_url,
+                model=self.cfg.model,
+                api_key=self.cfg.api_key,
+                timeout_sec=self.cfg.timeout_sec,
+                max_retries=0,
+                allow_insecure_http=self.cfg.allow_insecure_http,
+            ),
+            transport=lambda request, *, timeout: urlopen(request, timeout=timeout),
+        )
 
     def judge_frame(self, frame: FrameSample, context_hint: str = "") -> list[Finding]:
         if frame.image_format.lower() != "png" or not frame.image_bytes:
@@ -52,23 +66,19 @@ class VLMVisualJudge:
         )
         if context_hint:
             prompt += f"\nGame context: {context_hint}"
-        client = llm_client.OpenAICompatibleClient(
-            llm_client.LLMClientConfig(
-                base_url=self.cfg.base_url,
-                model=self.cfg.model,
-                api_key=self.cfg.api_key,
-                timeout_sec=self.cfg.timeout_sec,
-                max_retries=0,
-            ),
-            transport=urlopen,
-        )
         try:
-            result, _ = client.chat_json(prompt, images=[(frame.image_bytes, "png")])
-        except (llm_client.LLMClientError, ValueError):
+            result, _ = self._client.chat_json(prompt, images=[(frame.image_bytes, "png")])
+        except (llm_client.LLMClientError, ValueError) as exc:
+            self.last_status = "unavailable"
+            self.last_error = str(exc)
             return []
+        self.last_error = ""
         glitches = result.get("glitches")
         if not isinstance(glitches, list):
+            self.last_status = "unavailable"
+            self.last_error = "Visual judge reply is missing the glitches list"
             return []
+        self.last_status = "available"
         if phash is not None:
             self._recent_hashes.append(phash)
 

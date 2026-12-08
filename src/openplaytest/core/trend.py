@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+from openplaytest.core.exporter import _markdown_cell, _markdown_text
 
 
 @dataclass
@@ -37,6 +39,8 @@ class FlakyStep:
     passes: int
     fail_rate: float
     recent_outcomes: list[bool]
+    project: str = ''
+    suite: str = ''
 
 
 @dataclass
@@ -49,12 +53,14 @@ class TrendReport:
     persisting_fingerprints: list[str]
     new_in_latest: list[str]
     resolved_since_first: list[str]
+    corrupted_files: list[str] = field(default_factory=list)
+    ambiguous_step_names: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
 
-def _timestamp(data: dict[str, Any], path: Path) -> float:
+def _timestamp(data: dict[str, Any], fallback: float) -> float:
     value = data.get("started_ts")
     if isinstance(value, (int, float)):
         return float(value)
@@ -66,28 +72,60 @@ def _timestamp(data: dict[str, Any], path: Path) -> float:
             return parsed.timestamp()
         except (ValueError, OverflowError, OSError):
             pass
-    return path.stat().st_mtime
+    return fallback
+
+
+def run_step_scope(data: dict[str, Any]) -> tuple[str, str]:
+    return (
+        str(data.get("project_name") or data.get("project") or ""),
+        str(data.get("suite_name") or data.get("suite") or data.get("brain_name") or data.get("brain") or ""),
+    )
 
 
 def collect_trend(
     runs_dir: str | Path, *, last: int = 30, flaky_threshold: float = 0.0
 ) -> TrendReport:
     source = Path(runs_dir)
+    corrupted_files = []
+    candidates = []
+    if last > 0:
+        for path in source.rglob("patrol_result.json"):
+            try:
+                mtime = path.stat().st_mtime
+            except OSError:
+                mtime = float("-inf")
+            candidates.append((_timestamp({"started_ts": path.parent.name}, mtime), path.as_posix(), path))
     runs = []
-    for path in source.rglob("patrol_result.json"):
-        data = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(data, dict):
-            raise ValueError(f"Expected a JSON object in {path}")
-        runs.append((_timestamp(data, path), path.as_posix(), path, data))
+    for timestamp, name, path in sorted(candidates, reverse=True):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                raise ValueError("Expected a JSON object")
+            collections = [
+                data.get("findings") or [],
+                data.get("steps") or data.get("step_results") or [],
+            ]
+            if (
+                any(not isinstance(items, list) for items in collections)
+                or any(not isinstance(finding, dict) for finding in collections[0])
+                or not isinstance(data.get("telemetry") or {}, dict)
+            ):
+                raise ValueError("Invalid result structure")
+        except (OSError, ValueError, RecursionError):
+            corrupted_files.append(str(path))
+            continue
+        runs.append((_timestamp(data, timestamp), name, path, data))
+        if len(runs) == last:
+            break
     runs.sort(key=lambda run: (run[0], run[1]))
-    runs = runs[-last:] if last > 0 else []
 
     points = []
     status_counts: dict[str, int] = {}
-    outcomes: dict[str, list[bool]] = {}
+    outcomes: dict[tuple[str, str, str], list[bool]] = {}
+    scopes_by_name: dict[str, set[tuple[str, str]]] = {}
     fingerprints: list[set[str]] = []
     for _, _, path, data in runs:
-        status = data.get("status") or ("PASS" if data.get("ok") else "FAIL")
+        status = str(data.get("status") or ("PASS" if data.get("ok") else "FAIL"))
         status_counts[status] = status_counts.get(status, 0) + 1
         findings = data.get("findings") or []
         telemetry = data.get("telemetry") or {}
@@ -106,24 +144,32 @@ def collect_trend(
             output_dir=str(data.get("output_dir") or path.parent),
         ))
         fingerprints.append({str(f["fingerprint"]) for f in findings if f.get("fingerprint")})
+        project, suite = run_step_scope(data)
+        run_outcomes: dict[str, bool] = {}
         for step in data.get("steps") or data.get("step_results") or []:
             if isinstance(step, dict) and step.get("name") and isinstance(step.get("ok"), bool):
-                outcomes.setdefault(step["name"], []).append(step["ok"])
+                name = str(step["name"])
+                run_outcomes[name] = run_outcomes.get(name, True) and step["ok"]
+        for name, ok in run_outcomes.items():
+            outcomes.setdefault((project, suite, name), []).append(ok)
+            scopes_by_name.setdefault(name, set()).add((project, suite))
 
     flaky_steps = []
-    for name, values in outcomes.items():
+    for (project, suite, name), values in outcomes.items():
         passes = sum(values)
         failures = len(values) - passes
         fail_rate = failures / len(values)
         if passes and failures and fail_rate >= flaky_threshold:
-            flaky_steps.append(FlakyStep(name, len(values), failures, passes, fail_rate, values))
-    flaky_steps.sort(key=lambda step: (-step.fail_rate, -step.failures, step.name))
+            flaky_steps.append(FlakyStep(name, len(values), failures, passes, fail_rate, values, project, suite))
+    flaky_steps.sort(key=lambda step: (-step.fail_rate, -step.failures, step.name, step.project, step.suite))
     persisting = set.intersection(*fingerprints) if fingerprints else set()
     previous = set.union(*fingerprints[:-1]) if len(fingerprints) > 1 else set()
     latest = fingerprints[-1] if fingerprints else set()
     first = fingerprints[0] if fingerprints else set()
     return TrendReport(str(source), len(points), points, status_counts, flaky_steps,
-                       sorted(persisting), sorted(latest - previous), sorted(first - latest))
+                       sorted(persisting), sorted(latest - previous), sorted(first - latest),
+                       corrupted_files, sorted(name for name, scopes in scopes_by_name.items()
+                                               if len(scopes) > 1))
 
 
 def export_quarantine(
@@ -133,31 +179,56 @@ def export_quarantine(
     path = Path(out_path)
     selected = [step for step in report.flaky_steps
                 if min_fail_rate <= step.fail_rate <= max_fail_rate]
-    payload = {"schema_version": 1, "source_dir": report.source_dir,
-               "runs_analyzed": report.runs_analyzed,
-               "quarantined_steps": [step.name for step in selected],
-               "details": [asdict(step) for step in selected]}
+    ambiguous = set(report.ambiguous_step_names)
+    payload = {
+        "schema_version": 1,
+        "source_dir": report.source_dir,
+        "runs_analyzed": report.runs_analyzed,
+        "quarantined_steps": sorted({step.name for step in selected if step.name not in ambiguous}),
+        "details": [asdict(step) for step in selected],
+    }
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return path
 
 
+class QuarantineSteps(set[str]):
+    """Expose unambiguous legacy names and preserve scoped entries for diff."""
+
+    def __init__(self, names: list[str], scoped: set[tuple[str, str, str]]) -> None:
+        super().__init__(names)
+        self.scoped = scoped
+
+    def for_scope(self, scope: tuple[str, str]) -> set[str]:
+        scoped_names = {name for _, _, name in self.scoped}
+        return (set(self) - scoped_names) | {
+            name for project, suite, name in self.scoped if (project, suite) == scope
+        }
+
+
 def load_quarantine(path: str | Path) -> set[str]:
     data = json.loads(Path(path).read_text(encoding="utf-8"))
-    return set(data["quarantined_steps"])
+    scoped = {
+        (step["project"], step["suite"], step["name"])
+        for step in data.get("details", [])
+        if {"project", "suite", "name"} <= step.keys()
+    }
+    names = data["quarantined_steps"]
+    return QuarantineSteps(names, scoped) if scoped else set(names)
 
 
 def render_trend_markdown(report: TrendReport) -> str:
-    def cell(value: Any) -> str:
-        return str(value).replace("\\", "\\\\").replace("|", "\\|").replace("\n", " ")
-
+    cell = _markdown_cell
     lines = ["# Cross-build Trend", "", f"Runs analyzed: {report.runs_analyzed}", "",
              "| Run | Started | Status | Steps | Findings |", "| --- | --- | --- | --- | ---: |"]
     for point in report.points:
         lines.append(f"| {cell(point.run_id)} | {cell(point.started_ts)} | {cell(point.status)} | "
                      f"{point.steps_passed}/{point.steps_total} | {point.finding_count} |")
-    lines.extend(["", "## Flaky Steps", "", "| Step | Failures | Runs | Fail rate |",
-                  "| --- | ---: | ---: | ---: |"])
+    lines.extend(["", "## Flaky Steps", "", "| Project | Suite / Brain | Step | Failures | Runs | Fail rate |",
+                  "| --- | --- | --- | ---: | ---: | ---: |"])
     for step in report.flaky_steps:
-        lines.append(f"| {cell(step.name)} | {step.failures} | {step.runs_seen} | {step.fail_rate:.1%} |")
+        lines.append(f"| {cell(step.project)} | {cell(step.suite)} | {cell(step.name)} | {step.failures} | {step.runs_seen} | {step.fail_rate:.1%} |")
+    if report.corrupted_files:
+        lines.extend(["", "## Skipped Results", ""])
+        lines.extend(f"- {_markdown_text(path)}" for path in report.corrupted_files)
     return "\n".join(lines)

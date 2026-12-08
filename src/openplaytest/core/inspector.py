@@ -5,13 +5,19 @@ from __future__ import annotations
 import json
 from dataclasses import replace
 from http import HTTPStatus
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from inspect import Parameter, signature
 from threading import Lock, Thread
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-from openplaytest.core.local_http import is_allowed_local_request, read_json_body
+from openplaytest.core.local_http import (
+    BoundedLocalHTTPServer,
+    guard_request,
+    read_json_body,
+    send_console_html,
+    send_json_response,
+)
 from openplaytest.core.report_assets import load_asset
 from openplaytest.types import UIElement
 
@@ -174,33 +180,8 @@ class _RequestHandler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:
         pass
 
-    def _send(self, status: HTTPStatus, content_type: str, body: bytes) -> None:
-        self.send_response(status)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(body)
-
-    def _json(self, payload: dict[str, Any], status: HTTPStatus = HTTPStatus.OK) -> None:
-        self._send(status, "application/json; charset=utf-8", json.dumps(payload).encode("utf-8"))
-
-    def _allowed(self) -> bool:
-        if is_allowed_local_request(self.headers, self.server.server_port):
-            return True
-        raw_len = self.headers.get("Content-Length", "").strip()
-        if raw_len.isascii() and raw_len.isdecimal():
-            length = int(raw_len)
-            if 0 < length <= 65536:
-                try:
-                    self.rfile.read(length)
-                except OSError:
-                    pass
-        self._json({"ok": False, "error": "Expected a local request"}, HTTPStatus.FORBIDDEN)
-        return False
-
     def do_GET(self) -> None:
-        if not self._allowed():
+        if not guard_request(self):
             return
         url = urlsplit(self.path)
         if url.path == "/":
@@ -208,7 +189,7 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 html = load_asset("inspector_web.html")
             except FileNotFoundError:
                 html = "<!doctype html><title>OpenPlaytest Inspector</title><h1>UI Inspector</h1>"
-            self._send(HTTPStatus.OK, "text/html; charset=utf-8", html.encode("utf-8"))
+            send_console_html(self, html)
             return
 
         query = {key: values[0] for key, values in parse_qs(url.query).items()}
@@ -218,7 +199,7 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 payload, status = self._get_api(url.path, query, adapter)
         except Exception as exc:
             payload, status = {"ok": False, "error": str(exc)}, HTTPStatus.INTERNAL_SERVER_ERROR
-        self._json(payload, status)
+        send_json_response(self, payload, status)
 
     @staticmethod
     def _get_api(
@@ -260,14 +241,21 @@ class _RequestHandler(BaseHTTPRequestHandler):
         return {"ok": False, "error": "Endpoint not found"}, HTTPStatus.NOT_FOUND
 
     def do_POST(self) -> None:
-        if not self._allowed():
+        if not guard_request(self, is_write=True):
             return
         if urlsplit(self.path).path != "/api/invoke":
-            self._json({"ok": False, "error": "Endpoint not found"}, HTTPStatus.NOT_FOUND)
+            send_json_response(
+                self, {"ok": False, "error": "Endpoint not found"}, HTTPStatus.NOT_FOUND,
+                close_connection=True,
+            )
             return
-        body, error_status, error_detail = read_json_body(self.rfile, self.headers)
+        body, error_status, error_detail = read_json_body(
+            self.rfile, self.headers, require_json=True
+        )
         if error_status is not None:
-            self._json({"ok": False, "error": error_detail}, error_status)
+            send_json_response(
+                self, {"ok": False, "error": error_detail}, error_status, close_connection=True
+            )
             return
         try:
             action = body.get("action")
@@ -280,26 +268,34 @@ class _RequestHandler(BaseHTTPRequestHandler):
             if not isinstance(action, str) or not action.strip() or not isinstance(params, dict):
                 raise ValueError("Expected a nonempty action and a params object")
         except ValueError as exc:
-            self._json({"ok": False, "error": str(exc)}, HTTPStatus.BAD_REQUEST)
+            send_json_response(self, {"ok": False, "error": str(exc)}, HTTPStatus.BAD_REQUEST)
             return
 
         adapter = self.server.adapter
         try:
             with self.server.adapter_lock:
                 result = adapter.invoke_action(action, params)
-                payload = {
-                    "ok": result.get("ok", True),
-                    "result": result,
-                    "state": adapter.get_state().to_dict(),
-                    "elements": [element.to_dict() for element in adapter.dump_ui()],
-                }
+                action_ok = not isinstance(result, dict) or result.get("ok") is not False
+                payload = {"ok": action_ok, "action_ok": action_ok, "result": result}
+                if not action_ok:
+                    payload["error"] = result.get("error") or result.get("detail") or "Action failed"
+                try:
+                    state = adapter.get_state().to_dict()
+                    elements = [element.to_dict() for element in adapter.dump_ui()]
+                except Exception as exc:
+                    payload.update(refresh_ok=False, refresh_error=str(exc))
+                else:
+                    payload.update(refresh_ok=True, state=state, elements=elements)
         except Exception as exc:
-            self._json({"ok": False, "error": str(exc)}, HTTPStatus.INTERNAL_SERVER_ERROR)
+            send_json_response(
+                self, {"ok": False, "action_ok": False, "error": str(exc)},
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+            )
             return
-        self._json(payload)
+        send_json_response(self, payload)
 
 
-class _HTTPServer(ThreadingHTTPServer):
+class _HTTPServer(BoundedLocalHTTPServer):
     def __init__(self, port: int, adapter: Any) -> None:
         self.adapter = adapter
         self.adapter_lock = Lock()

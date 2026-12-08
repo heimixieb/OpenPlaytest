@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from openplaytest.ci_summary import load_patrol_result_json
+from openplaytest.core.trend import QuarantineSteps, run_step_scope
 from openplaytest.core.visual_diff import (
     IgnoreRegion,
     VisualDiffItem,
@@ -91,6 +92,7 @@ class RunDiffResult:
     quarantine_steps: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     ui_diffs: list[dict[str, Any]] = field(default_factory=list)
+    allow_external_snapshots: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -272,6 +274,7 @@ def compare_run_dicts(
     min_ssim: float | None = None,
     include_keyframes: bool = False,
     quarantine_steps: set[str] | None = None,
+    allow_external_snapshots: bool = False,
 ) -> RunDiffResult:
     """Compare findings, telemetry, completion counts, and captured UI from two runs."""
     baseline_stress = _is_stress(baseline)
@@ -315,7 +318,11 @@ def compare_run_dicts(
         verdict="",
         max_visual_diff_pct=max_visual_diff_pct,
         min_ssim=min_ssim,
-        quarantine_steps=sorted(quarantine_steps or ()),
+        quarantine_steps=sorted(
+            quarantine_steps.for_scope(run_step_scope(baseline))
+            if isinstance(quarantine_steps, QuarantineSteps) else (quarantine_steps or ())
+        ),
+        allow_external_snapshots=allow_external_snapshots,
     )
     regions = [
         region if isinstance(region, IgnoreRegion) else parse_ignore_region(region)
@@ -331,20 +338,31 @@ def compare_run_dicts(
         ignore_regions=regions,
         max_diff_pct=max_visual_diff_pct,
         include_keyframes=include_keyframes,
+        allow_external_snapshots=allow_external_snapshots,
     )
     if (max_visual_diff_pct is not None or min_ssim is not None) and not any(
-        item.baseline_path and item.candidate_path for item in diff.visual_diffs
+        item.status in {"unchanged", "changed", "regressed"} for item in diff.visual_diffs
     ):
         diff.warnings.append(
             "Visual gate requested but 0 snapshot pairs were found. "
             "Check that both runs captured screenshots with matching labels."
         )
+    if isinstance(quarantine_steps, QuarantineSteps) and run_step_scope(baseline) != run_step_scope(candidate):
+        diff.quarantine_steps = sorted(
+            set(diff.quarantine_steps) & quarantine_steps.for_scope(run_step_scope(candidate))
+        )
     before_trees = collect_run_ui_trees(baseline)
     after_trees = collect_run_ui_trees(candidate)
-    diff.ui_diffs = [
-        {"label": label, **compare_ui_trees(before_trees[label], after_trees[label])}
-        for label in sorted(before_trees.keys() & after_trees.keys())
-    ]
+    for label in sorted(before_trees.keys() | after_trees.keys()):
+        entry = {
+            "label": label,
+            **compare_ui_trees(before_trees.get(label, []), after_trees.get(label, [])),
+        }
+        if label not in before_trees:
+            entry["status"] = "added"
+        elif label not in after_trees:
+            entry["status"] = "removed"
+        diff.ui_diffs.append(entry)
     diff.passed, diff.verdict = evaluate_diff_gate(diff, fail_on_new)
     return diff
 
@@ -365,6 +383,7 @@ def compare_runs(
     min_ssim: float | None = None,
     include_keyframes: bool = False,
     quarantine_steps: set[str] | None = None,
+    allow_external_snapshots: bool = False,
 ) -> RunDiffResult:
     """Load patrol or stress results from files or run directories and compare them."""
     baseline, baseline_path = load_patrol_result_json(baseline_target)
@@ -380,6 +399,7 @@ def compare_runs(
         heatmap_dir=heatmap_dir,
         min_ssim=min_ssim,
         include_keyframes=include_keyframes,
+        allow_external_snapshots=allow_external_snapshots,
         quarantine_steps=quarantine_steps,
     )
 
@@ -407,15 +427,34 @@ def evaluate_diff_gate(diff: RunDiffResult, fail_on_new: str = "P0") -> tuple[bo
         item for item in diff.visual_diffs
         if item.label not in quarantine and re.sub(r"#\d+$", "", item.label) not in quarantine
     ]
+    if diff.max_visual_diff_pct is not None or diff.min_ssim is not None:
+        expected = [
+            item for item in gated_visual_diffs
+            if getattr(item, "baseline_expected", None) is not False and item.status != "added"
+        ]
+        valid_pairs = [
+            item for item in expected if item.status in {"unchanged", "changed", "regressed"}
+        ]
+        if not valid_pairs and (gated_visual_diffs or not diff.visual_diffs):
+            reasons.append("0 valid visual snapshot pairs")
+        for item in expected:
+            if item.status == "removed":
+                reasons.append(f"{item.label}: baseline snapshot missing from candidate")
+            elif item.status == "unavailable":
+                reasons.append(f"{item.label}: {item.detail or 'snapshot evidence unavailable'}")
+            elif item.status == "size_mismatch":
+                reasons.append(f"{item.label}: visual snapshot changed dimensions")
+            elif diff.min_ssim is not None and item.ssim is None:
+                reasons.append(f"{item.label}: SSIM unavailable")
     if diff.max_visual_diff_pct is not None:
         limit = diff.max_visual_diff_pct
         options += f", --max-visual-diff {limit:.2f}%"
-        regressed = sum(item.status == "regressed" for item in gated_visual_diffs)
-        mismatched = sum(item.status == "size_mismatch" for item in gated_visual_diffs)
+        regressed = sum(
+            item.status in {"changed", "regressed", "unchanged"} and item.changed_pct > limit
+            for item in gated_visual_diffs
+        )
         if regressed:
             reasons.append(f"{regressed} visual snapshot(s) exceeded {limit:.2f}% diff limit")
-        if mismatched:
-            reasons.append(f"{mismatched} visual snapshot(s) changed dimensions")
     if diff.min_ssim is not None:
         limit = diff.min_ssim
         options += f", --min-ssim {limit:g}"
@@ -560,7 +599,7 @@ def write_diff_bundle(
     for item in diff.visual_diffs:
         if item.heatmap_path or not item.baseline_path or not item.candidate_path:
             continue
-        if item.status == "size_mismatch":
+        if item.status in {"size_mismatch", "unavailable"}:
             continue
         comparison = compare_png_files(
             item.label,
@@ -568,6 +607,9 @@ def write_diff_bundle(
             Path(item.candidate_path),
             heatmap_out=heatmaps[item.label],
             ignore_regions=regions,
+            baseline_root=_run_directory(diff.baseline_path),
+            candidate_root=_run_directory(diff.candidate_path),
+            allow_external_snapshots=diff.allow_external_snapshots,
         )
         item.heatmap_path = comparison.heatmap_path
 

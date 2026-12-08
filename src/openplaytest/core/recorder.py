@@ -5,15 +5,24 @@ from __future__ import annotations
 import json
 import os
 import re
+import tempfile
 import threading
+from bisect import bisect_right
 from copy import deepcopy
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from dataclasses import dataclass
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from openplaytest.brains.scripted import _find_element
-from openplaytest.core.local_http import is_allowed_local_request, read_json_body
+from openplaytest.core.local_http import (
+    BoundedLocalHTTPServer,
+    guard_request,
+    read_json_body,
+    send_console_html,
+    send_json_response,
+)
 from openplaytest.core.replay import load_repro_actions
 from openplaytest.core.report_assets import load_asset
 
@@ -152,7 +161,13 @@ def extract_steps_from_repro(
     return steps, source
 
 
-def _toml_string(value: str) -> str:
+def _toml_string(value: str, *, allow_del: bool = False) -> str:
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise ValueError("TOML strings must be valid UTF-8") from exc
+    if re.search(r"[\x00-\x07\x0b\x0e-\x1f]", value) or (not allow_del and "\x7f" in value):
+        raise ValueError("TOML strings contain an invalid control character")
     return json.dumps(value, ensure_ascii=False).replace("\x7f", r"\u007f")
 
 
@@ -175,8 +190,11 @@ def _toml_value(value: Any) -> str:
     raise ValueError(f"Cannot represent {value!r} in TOML")
 
 
-def render_recorded_toml(
-    steps: list[dict[str, Any]],
+_EMPTY_STEPS = "\nscript_steps = []"
+_TOML_FOOTER = '\n\n[report]\noutput_dir = "runs"\n'
+
+
+def _toml_header(
     *,
     project_name: str = "Recorded Playtest",
     host: str = "127.0.0.1",
@@ -184,9 +202,8 @@ def render_recorded_toml(
     adapter_level: str = "L2",
     client_cmd: list[str] | None = None,
 ) -> str:
-    """Render a standalone OpenPlaytest configuration."""
-    lines = [
-        f"project_name = {_toml_string(project_name)}",
+    return "\n".join([
+        f"project_name = {_toml_string(project_name, allow_del=True)}",
         "",
         "[runner]",
         'backend = "local"',
@@ -199,14 +216,45 @@ def render_recorded_toml(
         "",
         "[brain]",
         'kind = "scripted"',
-    ]
-    if not steps:
-        lines.append("script_steps = []")
-    for step in steps:
-        lines.extend(("", "[[brain.script_steps]]"))
-        lines.extend(f"{_toml_key(key)} = {_toml_value(value)}" for key, value in step.items())
-    lines.extend(("", "[report]", 'output_dir = "runs"', ""))
-    return "\n".join(lines)
+    ])
+
+
+def _toml_step(step: dict[str, Any]) -> str:
+    return "\n\n[[brain.script_steps]]" + "".join(
+        f"\n{_toml_key(key)} = {_toml_value(value)}" for key, value in step.items()
+    )
+
+
+def render_recorded_toml(
+    steps: list[dict[str, Any]],
+    *,
+    project_name: str = "Recorded Playtest",
+    host: str = "127.0.0.1",
+    port: int = 19731,
+    adapter_level: str = "L2",
+    client_cmd: list[str] | None = None,
+) -> str:
+    """Render a standalone OpenPlaytest configuration."""
+    header = _toml_header(
+        project_name=project_name, host=host, port=port,
+        adapter_level=adapter_level, client_cmd=client_cmd,
+    )
+    return header + ("".join(map(_toml_step, steps)) if steps else _EMPTY_STEPS) + _TOML_FOOTER
+
+
+def _write_toml(destination: Path, toml: str) -> None:
+    data = toml.encode("utf-8")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as stream:
+            temporary = Path(stream.name)
+            stream.write(data)
+        os.replace(temporary, destination)
+        temporary = None
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 def record_from_repro(
@@ -220,14 +268,24 @@ def record_from_repro(
     steps, source = extract_steps_from_repro(target)
     toml = render_recorded_toml(steps, project_name=project_name, port=port)
     if out_path is not None:
-        destination = Path(out_path)
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_text(toml, encoding="utf-8", newline="\n")
+        _write_toml(Path(out_path), toml)
     return toml, steps, source
+
+
+@dataclass(frozen=True)
+class _RecordedStep:
+    step: dict[str, Any]
+    toml: str
+    toml_bytes: int
+    payload_bytes: int
+    version: int
 
 
 class LiveRecorderSession:
     """Collect scripted steps while driving a connected L2 adapter."""
+
+    max_steps = 2000
+    max_session_bytes = 2 * 1024 * 1024
 
     def __init__(
         self,
@@ -245,48 +303,92 @@ class LiveRecorderSession:
         self.port = port
         self.out_path = Path(out_path)
         self.auto_panel_waits = auto_panel_waits
-        self.steps: list[dict[str, Any]] = []
+        self._steps: list[_RecordedStep] = []
+        self.version = 0
+        self._last_reset_version = 0
+        self._header = _toml_header(project_name=project_name, host=host, port=port)
+        self._base_toml_bytes = len((self._header + _TOML_FOOTER).encode("utf-8"))
+        if self._base_toml_bytes + len(_EMPTY_STEPS) > self.max_session_bytes:
+            raise ValueError("Recorder session exceeds the TOML byte limit")
+        self._toml_bytes = 0
+        self._payload_bytes = 0
+        self._preview_cache: tuple[int, str] | None = None
         self.last_scene: str | None = None
         self.last_panels: list[str] = []
         self._lock = threading.Lock()
+        self._save_lock = threading.Lock()
 
-    def _poll_state(self) -> tuple[Any, list[Any]]:
-        state = self.adapter.get_state()
-        elements = self.adapter.dump_ui()
-        if self.last_scene is not None:
-            if state.scene and state.scene != self.last_scene:
-                self._append_wait("wait_for_scene", "scene", state.scene)
+    @property
+    def steps(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return deepcopy([entry.step for entry in self._steps])
+
+    def _prepare_steps(self, steps: list[dict[str, Any]]) -> list[_RecordedStep]:
+        if len(self._steps) + len(steps) > self.max_steps:
+            raise ValueError("Recorder session exceeds the step limit")
+        entries = []
+        toml_bytes, payload_bytes = self._toml_bytes, self._payload_bytes
+        for step in steps:
+            toml = _toml_step(step)
+            entry = _RecordedStep(
+                step, toml, len(toml.encode("utf-8")),
+                len(json.dumps(step, allow_nan=False)) + 2,
+                self.version + 1,
+            )
+            toml_bytes += entry.toml_bytes
+            payload_bytes += entry.payload_bytes
+            if (self._base_toml_bytes + toml_bytes > self.max_session_bytes
+                    or payload_bytes > self.max_session_bytes):
+                raise ValueError("Recorder session exceeds the byte limit")
+            entries.append(entry)
+        return entries
+
+    def _append_steps(self, entries: list[_RecordedStep]) -> None:
+        if entries:
+            self._steps.extend(entries)
+            self._toml_bytes += sum(entry.toml_bytes for entry in entries)
+            self._payload_bytes += sum(entry.payload_bytes for entry in entries)
+            self.version += 1
+
+    def _record_waits(self, state: Any, previous_scene: str | None, previous_panels: list[str]) -> None:
+        waits = []
+        panels = list(state.active_panels)
+        if previous_scene is not None:
+            if state.scene and state.scene != previous_scene:
+                waits.append({"op": "wait_for_scene", "scene": state.scene, "timeout_sec": 5.0})
             if self.auto_panel_waits:
-                for panel in dict.fromkeys(state.active_panels):
-                    if panel not in self.last_panels:
-                        self._append_wait("wait_for_panel", "panel", panel)
+                waits.extend(
+                    {"op": "wait_for_panel", "panel": panel, "timeout_sec": 5.0}
+                    for panel in dict.fromkeys(panels) if panel not in previous_panels
+                )
+        if waits and self._steps:
+            first, last = waits[0], self._steps[-1].step
+            key = "scene" if first["op"] == "wait_for_scene" else "panel"
+            if last.get("op") == first["op"] and last.get(key) == first[key] and last.get("open", True):
+                waits.pop(0)
+        self._append_steps(self._prepare_steps(waits))
         self.last_scene = state.scene
-        self.last_panels = list(state.active_panels)
-        return state, elements
-
-    def _append_wait(self, op: str, key: str, value: str) -> None:
-        last = self.steps[-1] if self.steps else {}
-        if last.get("op") == op and last.get(key) == value and last.get("open", True):
-            return
-        self.steps.append({"op": op, key: value, "timeout_sec": 5.0})
+        self.last_panels = panels
 
     def _state_data(self) -> dict[str, Any]:
-        state, elements = self._poll_state()
-        return {"state": state.to_dict(), "elements": [element.to_dict() for element in elements]}
+        return {
+            "state": self.adapter.get_state().to_dict(),
+            "elements": [element.to_dict() for element in self.adapter.dump_ui()],
+        }
 
     def poll_state(self) -> dict[str, Any]:
         with self._lock:
             return self._state_data()
 
-    def _status(self) -> dict[str, Any]:
+    def _status(self, *, light: bool = False, since_version: int | None = None) -> dict[str, Any]:
         with self._lock:
-            return {
+            payload = {
                 "ok": True,
                 **self._state_data(),
-                "steps": deepcopy(self.steps),
-                "toml": self._render(),
                 "output_path": str(self.out_path),
             }
+            preview = self._attach_snapshot(payload, light=light, since_version=since_version)
+        return self._finish_snapshot(payload, preview)
 
     def _make_step(self, payload: dict[str, Any]) -> dict[str, Any]:
         op = payload.get("op")
@@ -298,7 +400,7 @@ class LiveRecorderSession:
         if op == "click_element":
             return {"op": op, "target": _required_text(payload, "target")}
         if op == "snapshot":
-            return {"op": op, "label": payload.get("label") or f"snap_{len(self.steps) + 1}"}
+            return {"op": op, "label": payload.get("label") or f"snap_{len(self._steps) + 1}"}
         if op == "wait":
             return {"op": op, "seconds": float(payload.get("seconds", 1.0))}
         if op == "assert_scene":
@@ -317,67 +419,150 @@ class LiveRecorderSession:
 
     def record_action(self, payload: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
-            recorded = None
-            detail: Any = ""
-            try:
-                step = self._make_step(payload)
-                _toml_value(step)
-                op = step["op"]
-                if op == "click_element":
-                    _, elements = self._poll_state()
-                    element = _find_element(elements, step["target"])
-                    if element is None or not element.id:
-                        raise ValueError(f"No clickable element with an ID matches {step['target']!r}")
-                    detail = self.adapter.invoke_action("click", {"target_id": element.id})
-                elif op == "invoke":
-                    if self.last_scene is None:
-                        self._poll_state()
-                    detail = self.adapter.invoke_action(step["action"], step.get("params", {}))
-                if isinstance(detail, dict) and detail.get("ok") is False:
-                    return self._result(False, detail=detail)
-                self.steps.append(step)
-                recorded = step
-                if op in {"click_element", "invoke"}:
-                    self._poll_state()
-            except Exception as exc:
-                return self._result(False, recorded, str(exc))
-            return self._result(True, recorded, detail)
+            result = self._record_action(payload)
+            preview = self._attach_snapshot(result)
+        return self._finish_snapshot(result, preview)
 
-    def _result(
-        self, ok: bool, step: dict[str, Any] | None = None, detail: Any = ""
+    def _record_action(self, payload: dict[str, Any]) -> dict[str, Any]:
+        detail: Any = ""
+        previous_scene, previous_panels = self.last_scene, self.last_panels
+        try:
+            step = deepcopy(self._make_step(payload))
+            entries = self._prepare_steps([step])
+            op = step["op"]
+            if op in {"click_element", "invoke"} and previous_scene is None:
+                try:
+                    before = self.adapter.get_state()
+                    previous_scene, previous_panels = before.scene, list(before.active_panels)
+                except Exception:
+                    pass  # A missing baseline only prevents automatic wait detection.
+            if op == "click_element":
+                element = _find_element(self.adapter.dump_ui(), step["target"])
+                if element is None or not element.id:
+                    raise ValueError(f"No clickable element with an ID matches {step['target']!r}")
+                _toml_string(element.id)
+                detail = self.adapter.invoke_action("click", {"target_id": element.id})
+            elif op == "invoke":
+                detail = self.adapter.invoke_action(step["action"], deepcopy(step.get("params", {})))
+        except Exception as exc:
+            return {"ok": False, "action_ok": False, "step": None, "detail": str(exc)}
+        if isinstance(detail, dict) and detail.get("ok") is False:
+            return {
+                "ok": False, "action_ok": False, "step": None, "detail": detail,
+                "error": detail.get("error") or detail.get("detail") or "Action failed",
+            }
+
+        self._append_steps(entries)
+        result = {"ok": True, "action_ok": True, "step": step, "detail": detail}
+        if op in {"click_element", "invoke"}:
+            try:
+                state = self.adapter.get_state()
+                result.update(
+                    state=state.to_dict(),
+                    elements=[element.to_dict() for element in self.adapter.dump_ui()],
+                    refresh_ok=True,
+                )
+            except Exception as exc:
+                result.update(refresh_ok=False, refresh_error=str(exc))
+            else:
+                try:
+                    self._record_waits(state, previous_scene, previous_panels)
+                except (TypeError, ValueError) as exc:
+                    result["wait_error"] = str(exc)
+        return result
+
+    def poll_waits(self) -> dict[str, Any]:
+        with self._lock:
+            state = self.adapter.get_state()
+            result = {"ok": True, "state": state.to_dict()}
+            self._record_waits(state, self.last_scene, self.last_panels)
+            preview = self._attach_snapshot(result)
+        return self._finish_snapshot(result, preview)
+
+    def _attach_snapshot(
+        self, payload: dict[str, Any], *, light: bool = False, since_version: int | None = None,
+    ) -> str | tuple[str, ...] | None:
+        payload.update(steps_count=len(self._steps), version=self.version, seq=self.version)
+        if since_version is not None:
+            reset = not self._last_reset_version <= since_version <= self.version
+            offset = 0 if reset else bisect_right(
+                self._steps, since_version, key=lambda entry: entry.version
+            )
+            payload.update(
+                steps_offset=offset, steps_reset=reset,
+                steps=[entry.step for entry in self._steps[offset:]],
+            )
+        elif not light:
+            payload["steps"] = [entry.step for entry in self._steps]
+        if light or since_version == self.version:
+            return None
+        return self._preview_snapshot()
+
+    def _preview_snapshot(self) -> str | tuple[str, ...]:
+        if self._preview_cache is not None and self._preview_cache[0] == self.version:
+            return self._preview_cache[1]
+        return tuple(entry.toml for entry in self._steps)
+
+    def _render_preview(self, version: int, preview: str | tuple[str, ...]) -> str:
+        if isinstance(preview, str):
+            return preview
+        toml = self._header + ("".join(preview) if preview else _EMPTY_STEPS) + _TOML_FOOTER
+        with self._lock:
+            if self.version == version:
+                self._preview_cache = (version, toml)
+        return toml
+
+    def _finish_snapshot(
+        self, payload: dict[str, Any], preview: str | tuple[str, ...] | None,
     ) -> dict[str, Any]:
-        return {
-            "ok": ok,
-            "step": deepcopy(step),
-            "steps": deepcopy(self.steps),
-            "toml": self._render(),
-            "detail": detail,
-        }
+        if "step" in payload:
+            payload["step"] = deepcopy(payload["step"])
+        if "steps" in payload:
+            payload["steps"] = deepcopy(payload["steps"])
+        if preview is not None:
+            payload["toml"] = self._render_preview(payload["version"], preview)
+        return payload
 
     def undo(self) -> dict[str, Any]:
         with self._lock:
-            return self._result(True, self.steps.pop() if self.steps else None)
+            step = None
+            if self._steps:
+                entry = self._steps.pop()
+                step = entry.step
+                self._toml_bytes -= entry.toml_bytes
+                self._payload_bytes -= entry.payload_bytes
+                self.version += 1
+                self._last_reset_version = self.version
+            result = {"ok": True, "step": step, "detail": ""}
+            preview = self._attach_snapshot(result)
+        return self._finish_snapshot(result, preview)
 
     def clear(self) -> dict[str, Any]:
         with self._lock:
-            self.steps.clear()
-            return self._result(True)
-
-    def _render(self) -> str:
-        return render_recorded_toml(
-            self.steps, project_name=self.project_name, host=self.host, port=self.port
-        )
+            if self._steps:
+                self._steps.clear()
+                self._toml_bytes = self._payload_bytes = 0
+                self.version += 1
+                self._last_reset_version = self.version
+            result = {"ok": True, "step": None, "detail": ""}
+            preview = self._attach_snapshot(result)
+        return self._finish_snapshot(result, preview)
 
     def to_toml(self) -> str:
         with self._lock:
-            return self._render()
+            version, preview = self.version, self._preview_snapshot()
+        return self._render_preview(version, preview)
 
     def save(self, path: str | Path | None = None) -> Path:
-        with self._lock:
+        return self._save_with_count(path)[0]
+
+    def _save_with_count(self, path: str | Path | None = None) -> tuple[Path, int]:
+        with self._save_lock:
             destination = self.out_path if path is None else Path(path)
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            destination.write_text(self._render(), encoding="utf-8", newline="\n")
-            return destination
+            with self._lock:
+                count, version, preview = len(self._steps), self.version, self._preview_snapshot()
+            _write_toml(destination, self._render_preview(version, preview))
+            return destination, count
 
 
 def _required_text(payload: dict[str, Any], key: str) -> str:
@@ -435,61 +620,60 @@ class RecorderWebServer:
             def log_message(self, format: str, *args: Any) -> None:
                 pass
 
-            def _send(self, status: int, content_type: str, data: bytes) -> None:
-                self.send_response(status)
-                self.send_header("Content-Type", content_type)
-                self.send_header("Content-Length", str(len(data)))
-                self.end_headers()
-                self.wfile.write(data)
-
-            def _json(self, result: dict[str, Any], status: int = 200) -> None:
-                self._send(status, "application/json", json.dumps(result).encode("utf-8"))
-
-            def _allowed(self) -> bool:
-                if is_allowed_local_request(self.headers, self.server.server_port):
-                    return True
-                raw_len = self.headers.get("Content-Length", "").strip()
-                if raw_len.isascii() and raw_len.isdecimal():
-                    length = int(raw_len)
-                    if 0 < length <= 65536:
-                        try:
-                            self.rfile.read(length)
-                        except OSError:
-                            pass
-                self._json({"ok": False, "detail": "Expected a local request"}, 403)
-                return False
-
             def do_GET(self) -> None:
-                if not self._allowed():
+                if not guard_request(self):
                     return
-                path = urlsplit(self.path).path
-                if path == "/":
+                url = urlsplit(self.path)
+                if url.path == "/":
                     try:
                         html = load_asset("recorder_web.html")
                     except FileNotFoundError:
                         html = "<!doctype html><title>OpenPlaytest Recorder</title>"
                         html += '<h1>OpenPlaytest Recorder</h1><a href="/api/status">Status</a>'
-                    self._send(200, "text/html; charset=utf-8", html.encode("utf-8"))
-                elif path == "/api/status":
+                    send_console_html(self, html)
+                elif url.path == "/api/status":
+                    query = parse_qs(url.query, keep_blank_values=True)
+                    light = query.get("light", query.get("lightweight", [""]))[0].casefold() in {
+                        "1", "true", "yes", "on",
+                    }
+                    versions = query.get("since_version")
+                    since_version = None
+                    if versions is not None:
+                        try:
+                            if len(versions) != 1 or not versions[0].isascii() or not versions[0].isdecimal():
+                                raise ValueError
+                            since_version = int(versions[0])
+                        except ValueError:
+                            send_json_response(
+                                self, {"ok": False, "detail": "Expected a nonnegative since_version"}, 400
+                            )
+                            return
                     try:
-                        result = session._status()
+                        result = session._status(light=light, since_version=since_version)
                     except Exception as exc:
-                        self._json({"ok": False, "detail": str(exc)}, 502)
+                        send_json_response(self, {"ok": False, "detail": str(exc)}, 502)
                     else:
-                        self._json(result)
+                        send_json_response(self, result)
                 else:
-                    self._json({"ok": False, "detail": "Unknown endpoint"}, 404)
+                    send_json_response(self, {"ok": False, "detail": "Unknown endpoint"}, 404)
 
             def do_POST(self) -> None:
-                if not self._allowed():
+                if not guard_request(self, is_write=True):
                     return
                 path = urlsplit(self.path).path
-                if path not in {"/api/action", "/api/undo", "/api/clear", "/api/save"}:
-                    self._json({"ok": False, "detail": "Unknown endpoint"}, 404)
+                if path not in {"/api/action", "/api/undo", "/api/clear", "/api/poll_waits", "/api/save"}:
+                    send_json_response(
+                        self, {"ok": False, "detail": "Unknown endpoint"}, 404, close_connection=True
+                    )
                     return
-                body, error_status, error_detail = read_json_body(self.rfile, self.headers)
+                body, error_status, error_detail = read_json_body(
+                    self.rfile, self.headers, require_json=True,
+                    allow_bodyless=path in {"/api/undo", "/api/clear", "/api/poll_waits"},
+                )
                 if error_status is not None:
-                    self._json({"ok": False, "detail": error_detail}, error_status)
+                    send_json_response(
+                        self, {"ok": False, "detail": error_detail}, error_status, close_connection=True
+                    )
                     return
                 try:
                     if path == "/api/action":
@@ -498,26 +682,26 @@ class RecorderWebServer:
                         result = session.undo()
                     elif path == "/api/clear":
                         result = session.clear()
+                    elif path == "/api/poll_waits":
+                        result = session.poll_waits()
                     else:
                         destination = None
                         if "out_path" in body:
-                            try:
-                                destination = _resolve_save_path(
-                                    session.out_path, _required_text(body, "out_path")
-                                )
-                            except PermissionError as exc:
-                                self._json({"ok": False, "detail": str(exc)}, 403)
-                                return
-                        saved = session.save(destination)
-                        result = {"ok": True, "path": str(saved), "steps_count": len(session.steps)}
+                            destination = _resolve_save_path(
+                                session.out_path, _required_text(body, "out_path")
+                            )
+                        saved, count = session._save_with_count(destination)
+                        result = {"ok": True, "path": str(saved), "steps_count": count}
+                except PermissionError as exc:
+                    send_json_response(self, {"ok": False, "detail": str(exc)}, 403)
                 except (TypeError, ValueError) as exc:
-                    self._json({"ok": False, "detail": str(exc)}, 400)
-                except OSError as exc:
-                    self._json({"ok": False, "detail": str(exc)}, 500)
+                    send_json_response(self, {"ok": False, "detail": str(exc)}, 400)
+                except Exception as exc:
+                    send_json_response(self, {"ok": False, "detail": str(exc)}, 500)
                 else:
-                    self._json(result)
+                    send_json_response(self, result)
 
-        self._server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+        self._server = BoundedLocalHTTPServer(("127.0.0.1", port), Handler)
         self.port = self._server.server_port
         self.url = f"http://127.0.0.1:{self.port}"
         self._lock = threading.Lock()
