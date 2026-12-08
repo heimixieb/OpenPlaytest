@@ -9,11 +9,14 @@ import math
 import os
 import re
 import secrets
+import socket
+import struct
 import sys
 import tempfile
+import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from threading import Lock, Thread
+from threading import BoundedSemaphore, Lock, Thread
 from time import monotonic, sleep
 from typing import Any
 
@@ -30,24 +33,109 @@ from openplaytest.types import ActionChunk30Hz  # noqa: E402
 
 DEFAULT_GOAL = "Explore TownSquare, open menus, and test movement collision"
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
-MENU_KEYS = {"b": "open_bag", "j": "open_buggy_panel", "t": "send_unknown_rpc"}
+MENU_KEYS = {"b": "toggle_bag", "j": "open_buggy_panel", "t": "send_unknown_rpc"}
+MOVEMENT_KEYS = {"w", "a", "s", "d"}
+MAX_REQUEST_BYTES = 4 * 1024 * 1024
+MAX_PNG_CHUNKS = 4096
+MAX_PNG_DIMENSION = 4096
+SOCKET_TIMEOUT = 10.0
+MAX_WORKERS = 8
+
+
+def _valid_png(frame: bytes) -> bool:
+    if not frame.startswith(PNG_SIGNATURE) or len(frame) > MAX_REQUEST_BYTES:
+        return False
+    offset = len(PNG_SIGNATURE)
+    idat_bytes = 0
+    for index in range(MAX_PNG_CHUNKS):
+        if len(frame) - offset < 12:
+            return False
+        length, kind = struct.unpack_from(">I4s", frame, offset)
+        start = offset + 8
+        end = start + length
+        if end + 4 > len(frame):
+            return False
+        if not kind.isalpha():
+            return False
+        (crc,) = struct.unpack_from(">I", frame, end)
+        if zlib.crc32(memoryview(frame)[offset + 4:end]) != crc:
+            return False
+        if index == 0:
+            if kind != b"IHDR" or length != 13:
+                return False
+            width, height, depth, color, compression, filtering, interlace = (
+                struct.unpack_from(">IIBBBBB", frame, start)
+            )
+            depths = {0: (1, 2, 4, 8, 16), 2: (8, 16), 3: (1, 2, 4, 8), 4: (8, 16), 6: (8, 16)}
+            if (
+                not (0 < width <= MAX_PNG_DIMENSION and 0 < height <= MAX_PNG_DIMENSION)
+                or depth not in depths.get(color, ())
+                or compression != 0 or filtering != 0 or interlace not in (0, 1)
+            ):
+                return False
+        elif kind == b"IHDR":
+            return False
+        elif kind == b"IDAT":
+            idat_bytes += length
+        elif kind == b"IEND":
+            return length == 0 and idat_bytes > 0 and end + 4 == len(frame)
+        offset = end + 4
+    return False
 
 
 class MockLumine2Server(ThreadingHTTPServer):
+    daemon_threads = False
+
     def __init__(self) -> None:
         super().__init__(("127.0.0.1", 0), MockLumine2Handler)
         self.frames_received = 0
         self.next_action = 0
         self.lock = Lock()
+        self.worker_slots = BoundedSemaphore(MAX_WORKERS)
+        self.connections: set[socket.socket] = set()
+        self.connections_lock = Lock()
+
+    def process_request(self, request: socket.socket, address: tuple[str, int]) -> None:
+        if not self.worker_slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        with self.connections_lock:
+            self.connections.add(request)
+        try:
+            request.settimeout(SOCKET_TIMEOUT)
+            super().process_request(request, address)
+        except BaseException:
+            self._release_connection(request)
+            raise
+
+    def _release_connection(self, request: socket.socket) -> None:
+        with self.connections_lock:
+            self.connections.discard(request)
+        self.worker_slots.release()
+
+    def process_request_thread(self, request: socket.socket, address: tuple[str, int]) -> None:
+        try:
+            super().process_request_thread(request, address)
+        finally:
+            self._release_connection(request)
+
+    def server_close(self) -> None:
+        with self.connections_lock:
+            for request in self.connections:
+                try:
+                    request.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+        super().server_close()
 
     def action(self) -> ActionChunk30Hz:
-        route = (("w", "b"), ("w", "d"), ("w", "a"), ("s",), ("d", "t"))
+        route = (("w", "b"), ("d",), ("w", "a"), ("s",), ("d", "t"))
         with self.lock:
             index = self.next_action
             self.next_action += 1
             self.frames_received += 1
         keys = list(route[index % len(route)])
-        movement = [key for key in keys if key in {"w", "a", "s", "d"}]
+        movement = [key for key in keys if key in MOVEMENT_KEYS]
         return ActionChunk30Hz(
             dx=12 if index % 2 == 0 else -8,
             dy=-3 if index % 2 == 0 else 2,
@@ -59,14 +147,22 @@ class MockLumine2Server(ThreadingHTTPServer):
 class MockLumine2Handler(BaseHTTPRequestHandler):
     server: MockLumine2Server
 
+    def handle(self) -> None:
+        try:
+            super().handle()
+        except ConnectionError:
+            self.close_connection = True
+
     def log_message(self, fmt: str, *args: Any) -> None:
         pass
 
     def _reply(self, status: int, payload: dict[str, Any]) -> None:
         data = json.dumps(payload).encode("utf-8")
+        self.close_connection = True
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
+        self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(data)
 
@@ -82,9 +178,12 @@ class MockLumine2Handler(BaseHTTPRequestHandler):
             return
         try:
             length = int(self.headers.get("Content-Length", "0"))
-            if not 0 < length <= 4 * 1024 * 1024:
+            if not 0 < length <= MAX_REQUEST_BYTES:
                 raise ValueError("Invalid request size")
-            payload = json.loads(self.rfile.read(length))
+            body = self.rfile.read(length)
+            if len(body) != length:
+                raise ValueError("Incomplete request body")
+            payload = json.loads(body)
             if not isinstance(payload, dict):
                 raise ValueError("Expected a JSON object")
             if self.path == "/v1/chat/completions":
@@ -95,11 +194,11 @@ class MockLumine2Handler(BaseHTTPRequestHandler):
                 if not isinstance(image, str):
                     raise ValueError("Expected an inline PNG data URL")
                 prefix, _, encoded = image.partition(",")
-                if prefix != "data:image/png;base64" or not base64.b64decode(
-                    encoded, validate=True
-                ).startswith(PNG_SIGNATURE):
+                if prefix != "data:image/png;base64" or not _valid_png(
+                    base64.b64decode(encoded, validate=True)
+                ):
                     raise ValueError("Expected an inline PNG frame")
-        except (ValueError, TypeError, KeyError, IndexError, StopIteration):
+        except (ValueError, TypeError, KeyError, IndexError, StopIteration, RecursionError):
             self._reply(400, {"error": "Invalid Lumine 2 request"})
             return
 
@@ -132,7 +231,8 @@ class LiveLumine2Client(Lumine2Client):
         goal, frame = user["content"]
         prompt = (
             "Control the player in the TownSquare game. Use WASD to move, B for Bag, "
-            "J for Journal, and T for Trade. Blue is the square, dark blue is the wall, "
+            "J for Journal, and T for Trade. Blue is the player, green is the plaza, "
+            "dark blue is the wall, "
             "and solid gray is a broken menu. "
             f"Task: {goal['text']}"
         )
@@ -189,6 +289,7 @@ class TownSquareInput(DryRunInputDriver):
         super().__init__()
         self.adapter = adapter
         self.chunks = 0
+        self.held_menu_keys: set[str] = set()
 
     def _invoke(self, action: str, params: dict[str, Any] | None = None) -> None:
         reply = self.adapter.invoke_action(action, params)
@@ -202,13 +303,16 @@ class TownSquareInput(DryRunInputDriver):
             self._invoke("walk_into_wall")
 
         super().execute_chunk_30hz(chunk)
-        keys = dict.fromkeys(key for keys in chunk.normalized_chunks() for key in keys)
-        movement = [key for key in keys if key in {"w", "a", "s", "d"}]
-        if movement:
-            self._invoke("move_keys", {"keys": movement})
-        for key in keys:
-            if key in MENU_KEYS:
-                self._invoke(MENU_KEYS[key])
+        for keys in chunk.normalized_chunks():
+            pressed = dict.fromkeys(key.lower() for key in keys)
+            movement = [key for key in pressed if key in MOVEMENT_KEYS]
+            if movement:
+                self._invoke("move_keys", {"keys": movement})
+            menu = [key for key in pressed if key in MENU_KEYS]
+            for key in menu:
+                if key not in self.held_menu_keys:
+                    self._invoke(MENU_KEYS[key])
+            self.held_menu_keys = set(menu)
 
         # Seed both log streams even if the live model never opens these menus.
         if self.chunks == 1:
@@ -219,7 +323,11 @@ class TownSquareInput(DryRunInputDriver):
 def run_demo(args: argparse.Namespace, base_url: str) -> int:
     output = args.out.resolve()
     output.mkdir(parents=True, exist_ok=True)
-    logs = Path(tempfile.mkdtemp(prefix="townsquare-logs-", dir=output))
+    with tempfile.TemporaryDirectory(prefix="townsquare-logs-", dir=output) as logs:
+        return _run_demo(args, base_url, output, Path(logs))
+
+
+def _run_demo(args: argparse.Namespace, base_url: str, output: Path, logs: Path) -> int:
     client_log, server_log = logs / "client.log", logs / "server.log"
     token = secrets.token_urlsafe(24)
     config = PlaytestConfig.from_dict({
@@ -238,7 +346,7 @@ def run_demo(args: argparse.Namespace, base_url: str) -> int:
             "client_log_path": str(client_log),
             "server_log_path": str(server_log),
         },
-        "adapter": {"level": "L2", "port": 0, "token": token, "timeout_sec": 5.0},
+        "adapter": {"level": "L2", "port": 19731, "token": token, "timeout_sec": 5.0},
         "blackbox": {
             "client_error_patterns": [r"\bAttributeError\b"],
             "relogin_deadlock_check": False,
@@ -285,7 +393,10 @@ def run_demo(args: argparse.Namespace, base_url: str) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--lumine2-url", help="Base URL of a live GPU server")
+    parser.add_argument(
+        "--lumine2-url",
+        help="Live GPU server URL, e.g. https://gpu.example.com:8000 (HTTP only for loopback or trusted tunnels)",
+    )
     parser.add_argument("--steps", type=int, default=8)
     parser.add_argument("--hz", type=float, default=5.0)
     parser.add_argument("--out", type=Path, default=Path("runs/lumine2-demo"))

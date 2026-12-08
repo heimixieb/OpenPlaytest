@@ -2,13 +2,19 @@ project_name = "TownSquare Demo"
 
 [runner]
 backend = "local"
-client_cmd = ["python", "-m", "openplaytest.demos.buggy_demo"]
+client_cmd = [
+    "python", "-m", "openplaytest.demos.buggy_demo",
+    "--client-log", "runs/demo-client.log",
+    "--server-log", "runs/demo-server.log",
+]
 client_log_path = "runs/demo-client.log"
 server_log_path = "runs/demo-server.log"
 
 [adapter]
 level = "L2"
 port = 19731
+# For an authenticated run, generate a fresh random token, export it as
+# OPENPLAYTEST_ADAPTER_TOKEN, and set token to the same value in a private copy.
 
 [blackbox]
 capture_hz = 5.0
@@ -27,7 +33,7 @@ script_steps = [
     { op = "wait", seconds = 0.2 },
     { op = "invoke", action = "reset_scene" },
     { op = "invoke", action = "walk_into_wall" },
-    { op = "move_keys", keys = ["w"], seconds = 1.4 },
+    { op = "move_keys", keys = ["d"], seconds = 1.4 },
     { op = "invoke", action = "leak_memory" },
     { op = "wait", seconds = 0.2 },
 ]

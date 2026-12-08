@@ -7,13 +7,13 @@ client_log_path = "runs/godot4-sample/client.log"
 
 [runner.env]
 OPENPLAYTEST_ADAPTER_ENABLED = "1"
-OPENPLAYTEST_ADAPTER_TOKEN = "godot4-ci-token"
 OPENPLAYTEST_ADAPTER_PORT = "19731"
 
 [adapter]
 level = "L2"
 port = 19731
-token = "godot4-ci-token"
+# For an authenticated run, set token in a private copy to the fresh value
+# exported as OPENPLAYTEST_ADAPTER_TOKEN. See examples/godot4_sample/README.md.
 
 [blackbox]
 relogin_deadlock_check = false

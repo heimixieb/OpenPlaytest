@@ -12,6 +12,7 @@ level = "L0"
 
 [brain]
 kind = "lumine2"
+# Use HTTPS for a remote GPU endpoint. Plain HTTP is for loopback or trusted tunnels.
 lumine2_base_url = "http://127.0.0.1:8000"
 lumine2_model = "Lumine2"
 lumine2_goal = "Explore the starting area, inspect menus, and progress through the tutorial."

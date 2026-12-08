@@ -6,13 +6,14 @@ client_cmd = ["examples/unity_sample/build/TownSquare.exe"]
 client_log_path = "runs/unity-sample/client.log"
 
 [runner.env]
-OPENPLAYTEST_ADAPTER_TOKEN = "unity-ci-token"
+OPENPLAYTEST_ADAPTER_ENABLED = "1"
 OPENPLAYTEST_ADAPTER_PORT = "19731"
 
 [adapter]
 level = "L2"
 port = 19731
-token = "unity-ci-token"
+# For an authenticated run, set token in a private copy to the fresh value
+# exported as OPENPLAYTEST_ADAPTER_TOKEN. See examples/unity_sample/README.md.
 
 [blackbox]
 relogin_deadlock_check = false

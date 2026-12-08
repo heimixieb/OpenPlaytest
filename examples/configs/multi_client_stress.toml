@@ -20,6 +20,7 @@ client_cmd = [
 ]
 
 [runner.env]
+# The multi-client launcher supplies the per-client token at runtime.
 OPENPLAYTEST_ADAPTER_TOKEN = "{token}"
 
 [adapter]
