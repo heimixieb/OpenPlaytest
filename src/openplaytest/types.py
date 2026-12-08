@@ -22,6 +22,27 @@ class RunStatus(str, Enum):
     ABORTED = "ABORTED"
 
 
+VALID_RUN_STATUSES = frozenset(s.value for s in RunStatus)
+
+
+def normalize_run_status(
+    status: str | RunStatus | None = None,
+    *,
+    ok: bool | None = None,
+) -> str:
+    """Return a canonical 4-state RunStatus string (PASS/FAIL/INCONCLUSIVE/ABORTED)."""
+    if isinstance(status, RunStatus):
+        return status.value
+    if isinstance(status, str) and status.strip():
+        upper = status.strip().upper()
+        if upper in VALID_RUN_STATUSES:
+            return upper
+        raise ValueError(f"Invalid RunStatus value: {status!r}")
+    if ok is False:
+        return RunStatus.FAIL.value
+    return RunStatus.PASS.value
+
+
 class FindingCategory(str, Enum):
     CLIENT_ERROR = "client_error"
     SERVER_ERROR = "server_error"
@@ -71,7 +92,21 @@ class UIElement:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> UIElement:
         raw_bounds = data.get("bounds")
-        bounds = tuple(int(v) for v in raw_bounds) if raw_bounds and len(raw_bounds) == 4 else None
+        bounds: tuple[int, int, int, int] | None = None
+        if isinstance(raw_bounds, (list, tuple)) and len(raw_bounds) == 4:
+            try:
+                parsed = tuple(int(v) for v in raw_bounds)
+                bounds = (parsed[0], parsed[1], parsed[2], parsed[3])
+            except (TypeError, ValueError):
+                bounds = None
+        raw_children = data.get("children")
+        children = (
+            [cls.from_dict(c) for c in raw_children if isinstance(c, dict)]
+            if isinstance(raw_children, list)
+            else []
+        )
+        raw_meta = data.get("meta")
+        meta = dict(raw_meta) if isinstance(raw_meta, dict) else {}
         return cls(
             id=str(data.get("id", "")),
             role=str(data.get("role", "unknown")),
@@ -79,9 +114,9 @@ class UIElement:
             text=str(data.get("text", "")),
             visible=bool(data.get("visible", True)),
             enabled=bool(data.get("enabled", True)),
-            bounds=bounds,  # type: ignore[arg-type]
-            children=[cls.from_dict(c) for c in data.get("children", [])],
-            meta=dict(data.get("meta", {})),
+            bounds=bounds,
+            children=children,
+            meta=meta,
         )
 
 
@@ -243,7 +278,17 @@ class PatrolResult:
     report_paths: dict[str, str] = field(default_factory=dict)
     snapshots: dict[str, str] = field(default_factory=dict)
     snapshot_ui_trees: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
-    status: str = RunStatus.PASS.value
+    status: str = ""
+
+    def __post_init__(self) -> None:
+        if isinstance(self.status, RunStatus):
+            self.status = self.status.value
+        elif isinstance(self.status, str) and self.status.strip():
+            self.status = normalize_run_status(self.status)
+        else:
+            self.status = RunStatus.PASS.value if self.ok else RunStatus.FAIL.value
+        # Keep ok strictly aligned with canonical 4-state status.
+        self.ok = self.status == RunStatus.PASS.value
 
     @property
     def elapsed_sec(self) -> float:
