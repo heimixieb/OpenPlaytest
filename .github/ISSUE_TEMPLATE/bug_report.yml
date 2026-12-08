@@ -1,0 +1,41 @@
+name: Bug Report / 缺陷反馈
+description: Report a bug in OpenPlaytest harness, adapters, CLI, or HTML dashboards / 提交 OpenPlaytest 框架、适配器、CLI 或报告看板的问题
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Problem Description / 问题描述
+      description: What happened vs. what you expected / 描述实际现象与预期行为
+    validations:
+      required: true
+  - type: dropdown
+    id: engine
+    attributes:
+      label: Game Engine & Adapter Level / 游戏引擎与接入级别
+      options:
+        - L0 (Zero-Code Blackbox / 零代码黑匣子)
+        - L1 (Dual-Side Logs / 双端日志)
+        - Godot 4 (L2)
+        - Unity (L2)
+        - Unreal Engine 5 (L2)
+        - Custom Plugin / 自定义插件
+        - Built-in Demo / 内置 Demo
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Environment (`openplaytest doctor` output) / 环境信息
+      description: Paste `openplaytest --version` and `openplaytest doctor` output
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce & Logs / 复现步骤与日志
+      description: Include CLI command, redacted TOML config, or traceback / 附上命令、脱敏后的配置或报错栈
+    validations:
+      required: true

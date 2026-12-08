@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Q&A & Showcases (GitHub Discussions) / 问答与交流
+    url: https://github.com/heimixieb/OpenPlaytest/discussions
+    about: Ask questions, share game QA setups, or discuss Lumine 2 / MCP workflows
+  - name: Security Vulnerability / 安全漏洞私密报告
+    url: https://github.com/heimixieb/OpenPlaytest/security/advisories/new
+    about: Report security issues privately instead of opening a public issue

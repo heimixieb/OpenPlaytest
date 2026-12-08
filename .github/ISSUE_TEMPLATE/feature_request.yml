@@ -1,0 +1,24 @@
+name: Feature or Engine Adapter Request / 新功能或引擎适配需求
+description: Propose a new sentinel, engine adapter, plugin hook, or workflow improvement / 建议新的哨兵、引擎适配器、插件扩展或工作流增强
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Use Case & Pain Point / 使用场景与痛点
+      description: Describe the real game QA scenario you are trying to solve / 描述你遇到的真实游戏测试痛点
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution / 期望方案
+      description: CLI command, TOML option, adapter method, or report improvement
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Engine / Platform / Agent Context / 引擎与平台补充
+      description: Optional details (Godot/Unity/UE5/custom engine, Windows/Linux/Colab, MCP/Lumine 2)

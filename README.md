@@ -4,10 +4,10 @@
 [![Release](https://img.shields.io/github/v/release/heimixieb/OpenPlaytest?include_prereleases)](https://github.com/heimixieb/OpenPlaytest/releases)
 [![PyPI](https://img.shields.io/pypi/v/openplaytest)](https://pypi.org/project/openplaytest/)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776ab.svg)](https://www.python.org/downloads/)
-[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://github.com/heimixieb/OpenPlaytest/blob/main/LICENSE)
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/heimixieb/OpenPlaytest/blob/main/deploy/colab/OpenPlaytest_Colab_GPU.ipynb)
 
-**English** | [简体中文](README.zh-CN.md)
+**English** | [简体中文](https://github.com/heimixieb/OpenPlaytest/blob/main/README.zh-CN.md)
 
 **Playwright for Games** — an open-source, virtual-display & headless AI playtesting harness that combines **isolated display runners**, **progressive L0/L1/L2 Semantic UI Tree adapters**, a **dual-side client/server blackbox with a 30-second ring-buffer dashcam**, **multi-dimensional QA sentinels**, **MCP**, and native **Lumine 2** support.
 
@@ -72,21 +72,21 @@ Every run emits self-contained HTML dashboards with inline SVG telemetry charts,
 <details open>
 <summary><strong>1. Playtest Run Dashboard</strong> — FPS/Memory telemetry, Step Gantt trace, Dual-Side client/server logs &amp; inline Dashcam video</summary>
 
-![Playtest Run Dashboard](docs/assets/patrol-report.png)
+![Playtest Run Dashboard](https://raw.githubusercontent.com/heimixieb/OpenPlaytest/main/docs/assets/patrol-report.png)
 
 </details>
 
 <details>
 <summary><strong>2. Multi-Client Concurrency Stress Dashboard</strong> — Synchronized N-client slot matrix, latency comparison &amp; cross-client bug deduplication</summary>
 
-![Multi-Client Stress Dashboard](docs/assets/stress-dashboard.png)
+![Multi-Client Stress Dashboard](https://raw.githubusercontent.com/heimixieb/OpenPlaytest/main/docs/assets/stress-dashboard.png)
 
 </details>
 
 <details>
 <summary><strong>3. Regression Diff Dashboard</strong> — Baseline vs Candidate new/fixed/persisting findings, telemetry deltas &amp; CI regression gate</summary>
 
-![Regression Diff Dashboard](docs/assets/regression-diff.png)
+![Regression Diff Dashboard](https://raw.githubusercontent.com/heimixieb/OpenPlaytest/main/docs/assets/regression-diff.png)
 
 </details>
 
@@ -124,13 +124,13 @@ python -m pip install -e .
 openplaytest run examples/configs/l2_demo_patrol.toml
 ```
 
-Once the v0.2.0 integration example is present in your checkout, run the standalone Lumine 2 mock-server demo from the same directory.
+Run the standalone Lumine 2 mock-server integration demo from the same directory (no GPU required, or pass `--lumine2-url` for a live GPU server):
 
 ```bash
 python examples/lumine2_integration/run_lumine2_demo.py
 ```
 
-Use a v0.2.0 checkout with plugin support for custom game launch, game state, or frame capture. Set `runner.plugin`, `adapter.plugin`, or `capture.plugin` in your own TOML and make the corresponding Python modules importable in the OpenPlaytest environment. Follow the [headless Python guide](docs/guides/headless-python-game-testing.md) for the wiring.
+For custom game launch, state bridge, or frame capture, configure `runner.plugin`, `adapter.plugin`, or `capture.plugin` in your TOML and make the corresponding Python modules importable in the OpenPlaytest environment. Follow the [headless Python guide](https://github.com/heimixieb/OpenPlaytest/blob/main/docs/guides/headless-python-game-testing.md) for the wiring.
 
 ### Connect an AI client with `openplaytest mcp`
 
@@ -150,7 +150,7 @@ Use a v0.2.0 checkout with plugin support for custom game launch, game state, or
 
 ### Colab GPU benchmark
 
-Open the [Colab GPU notebook](deploy/colab/OpenPlaytest_Colab_GPU.ipynb) in Google Colab, select a GPU runtime, and follow the notebook cells. From a clone, use this command to write a runtime probe as JSON.
+Open the [Colab GPU notebook](https://github.com/heimixieb/OpenPlaytest/blob/main/deploy/colab/OpenPlaytest_Colab_GPU.ipynb) in Google Colab, select a GPU runtime, and follow the notebook cells. From a clone, use this command to write a runtime probe as JSON.
 
 ```bash
 python deploy/colab/run_colab_playtest.py --probe-only --benchmark-json runs/colab_probe.json
@@ -184,22 +184,22 @@ Drop the reusable Action into any workflow to run playtests, enforce release gua
 
 ## Guides & Integration Walkthroughs
 
-- [Lumine 2 integration and automated QA for autonomous game agents](docs/guides/lumine2-integration.md)
-- [Headless AI game testing with Python, Windows VDD, PrintWindow, and Xvfb + Wine](docs/guides/headless-python-game-testing.md)
-- [Godot 4 automated game testing with headless CI and a semantic UI tree](docs/guides/godot4-automated-testing.md)
-- [Unity AI playtesting with MCP for Claude Code, Codex, and Cursor](docs/guides/unity-ai-playtesting-mcp.md)
-- [Unreal Engine 5 automated QA and release guardrail](docs/guides/unreal5-automated-qa.md)
-- [Standalone Lumine 2 integration demo README](examples/lumine2_integration/README.md) (v0.2.0 integration example)
+- [Lumine 2 integration and automated QA for autonomous game agents](https://github.com/heimixieb/OpenPlaytest/blob/main/docs/guides/lumine2-integration.md)
+- [Headless AI game testing with Python, Windows VDD, PrintWindow, and Xvfb + Wine](https://github.com/heimixieb/OpenPlaytest/blob/main/docs/guides/headless-python-game-testing.md)
+- [Godot 4 automated game testing with headless CI and a semantic UI tree](https://github.com/heimixieb/OpenPlaytest/blob/main/docs/guides/godot4-automated-testing.md)
+- [Unity AI playtesting with MCP for Claude Code, Codex, and Cursor](https://github.com/heimixieb/OpenPlaytest/blob/main/docs/guides/unity-ai-playtesting-mcp.md)
+- [Unreal Engine 5 automated QA and release guardrail](https://github.com/heimixieb/OpenPlaytest/blob/main/docs/guides/unreal5-automated-qa.md)
+- [Standalone Lumine 2 integration demo README](https://github.com/heimixieb/OpenPlaytest/blob/main/examples/lumine2_integration/README.md)
 
 ## Documentation
 
-- [Architecture Blueprint](docs/ARCHITECTURE.md)
-- [Semantic UI Tree & Lumine 2 Protocol Spec](docs/PROTOCOL.md)
-- [Roadmap](docs/ROADMAP.md)
-- [Colab GPU Benchmark](deploy/colab/BENCHMARK.md)
-- [Contributing Guide](CONTRIBUTING.md)
-- [Security Policy](SECURITY.md)
-- [中文文档](README.zh-CN.md)
+- [Architecture Blueprint](https://github.com/heimixieb/OpenPlaytest/blob/main/docs/ARCHITECTURE.md)
+- [Semantic UI Tree & Lumine 2 Protocol Spec](https://github.com/heimixieb/OpenPlaytest/blob/main/docs/PROTOCOL.md)
+- [Roadmap](https://github.com/heimixieb/OpenPlaytest/blob/main/docs/ROADMAP.md)
+- [Colab GPU Benchmark](https://github.com/heimixieb/OpenPlaytest/blob/main/deploy/colab/BENCHMARK.md)
+- [Contributing Guide](https://github.com/heimixieb/OpenPlaytest/blob/main/CONTRIBUTING.md)
+- [Security Policy](https://github.com/heimixieb/OpenPlaytest/blob/main/SECURITY.md)
+- [中文文档](https://github.com/heimixieb/OpenPlaytest/blob/main/README.zh-CN.md)
 
 ## Safety & Intended Use
 
@@ -207,4 +207,4 @@ OpenPlaytest is designed strictly for **game QA, automated playtesting, CI regre
 
 ## License
 
-Apache-2.0 — see [LICENSE](LICENSE).
+Apache-2.0 — see [LICENSE](https://github.com/heimixieb/OpenPlaytest/blob/main/LICENSE).

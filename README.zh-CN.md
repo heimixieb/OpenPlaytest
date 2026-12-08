@@ -124,13 +124,13 @@ python -m pip install -e .
 openplaytest run examples/configs/l2_demo_patrol.toml
 ```
 
-当检出的源码已包含 v0.2.0 集成示例时，在同一目录运行独立的 Lumine 2 模拟服务演示。
+在同一目录即可运行独立的 Lumine 2 模拟服务集成演示（无需 GPU，也可传入 `--lumine2-url` 直连真实 GPU 服务）：
 
 ```bash
 python examples/lumine2_integration/run_lumine2_demo.py
 ```
 
-使用包含插件支持的 v0.2.0 源码，可自定义游戏启动、状态读取和画面捕获。在自己的 TOML 中设置 `runner.plugin`、`adapter.plugin` 或 `capture.plugin`，并确保 OpenPlaytest 所在的 Python 环境能导入对应模块。接入方法见 [Python 无头游戏测试指南](docs/guides/headless-python-game-testing.md)。
+如需自定义游戏启动、状态桥接或画面捕获，可在自己的 TOML 中设置 `runner.plugin`、`adapter.plugin` 或 `capture.plugin`，并确保 OpenPlaytest 所在的 Python 环境能导入对应模块。接入方法见 [Python 无头游戏测试指南](docs/guides/headless-python-game-testing.md)。
 
 ### 通过 `openplaytest mcp` 连接 AI 客户端
 
@@ -189,7 +189,7 @@ python deploy/colab/run_colab_playtest.py --probe-only --benchmark-json runs/col
 - [Godot 4 自动化测试：无头 CI 与语义 UI 树](docs/guides/godot4-automated-testing.md)
 - [Unity AI 游戏测试：连接 Claude Code、Codex 和 Cursor 的 MCP](docs/guides/unity-ai-playtesting-mcp.md)
 - [Unreal Engine 5 自动化 QA 与发行防护](docs/guides/unreal5-automated-qa.md)
-- [Lumine 2 独立集成演示说明](examples/lumine2_integration/README.md)（v0.2.0 集成示例）
+- [Lumine 2 独立集成演示说明](examples/lumine2_integration/README.md)
 
 ## 文档
 
