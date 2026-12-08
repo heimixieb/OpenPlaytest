@@ -1,17 +1,30 @@
 name: CI
 
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   checks:
+    timeout-minutes: 25
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         python-version: ["3.10", "3.11", "3.12", "3.13"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install project and development dependencies
@@ -34,11 +47,13 @@ jobs:
           python - <<'PY'
           import subprocess
           import sys
+          from pathlib import Path
           from tempfile import TemporaryDirectory
 
           command = [sys.executable, "-m", "openplaytest.cli", "guardrail"]
           with TemporaryDirectory() as clean_dir:
-              for path, expected in ((clean_dir, 0), ("src/openplaytest/adapters/godot4", 1)):
+              (Path(clean_dir) / "clean_release.txt").write_text("clean release build\n", encoding="utf-8")
+              for path, expected in ((clean_dir, 0), ("src/openplaytest/adapters/godot4", 1), ("src/openplaytest/adapters/unity", 1), ("src/openplaytest/adapters/unreal5", 1)):
                   actual = subprocess.run([*command, path], check=False).returncode
                   if actual != expected:
                       raise SystemExit(f"Guardrail for {path}: expected exit {expected}, got {actual}")
@@ -64,6 +79,7 @@ jobs:
               "openplaytest/demos/buggy_demo.py",
               "openplaytest/demos/visual_demo.py",
               "openplaytest/core/local_http.py",
+              "openplaytest/core/path_safety.py",
               "openplaytest/core/telemetry.py",
               "openplaytest/core/trend.py",
               "openplaytest/core/trend_report.py",
@@ -168,7 +184,7 @@ jobs:
           PY
       - name: Upload demo reports
         if: ${{ !cancelled() && matrix.python-version == '3.12' && steps.demo.outcome == 'success' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: demo-reports
           path: |
@@ -178,33 +194,42 @@ jobs:
           if-no-files-found: error
 
   godot4-e2e:
+    timeout-minutes: 20
     runs-on: ubuntu-latest
     continue-on-error: false
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12'
       - name: Install OpenPlaytest
         run: pip install -e .
       - name: Cache Godot 4.3
         id: godot-cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.cache/openplaytest/godot
-          key: godot-4.3-stable-linux-x86_64
+          key: godot-4.3-stable-linux-x86_64-sha512-official
       - name: Download Godot 4.3
         if: steps.godot-cache.outputs.cache-hit != 'true'
         run: |
           godot_dir="$HOME/.cache/openplaytest/godot"
           archive=Godot_v4.3-stable_linux.x86_64.zip
           mkdir -p "$godot_dir"
+          curl --fail --location --retry 3 "https://github.com/godotengine/godot/releases/download/4.3-stable/$archive.sha512" --output "$RUNNER_TEMP/$archive.sha512"
+          (cd "$RUNNER_TEMP" && sha512sum -c "$archive.sha512")
           curl --fail --location --retry 3 \
             "https://github.com/godotengine/godot/releases/download/4.3-stable/$archive" \
             --output "$RUNNER_TEMP/$archive"
+          (cd "$RUNNER_TEMP" && sha512sum -c "$archive.sha512")
           unzip -oq "$RUNNER_TEMP/$archive" -d "$godot_dir"
-      - name: Install Godot on PATH
+          sha256sum "$godot_dir/Godot_v4.3-stable_linux.x86_64" > "$godot_dir/Godot_v4.3-stable_linux.x86_64.sha256"
+      - name: Verify cached Godot and install on PATH
         run: |
+          test -x "$HOME/.cache/openplaytest/godot/Godot_v4.3-stable_linux.x86_64"
+          (cd "$HOME/.cache/openplaytest/godot" && sha256sum -c Godot_v4.3-stable_linux.x86_64.sha256)
           mkdir -p "$RUNNER_TEMP/godot-bin"
           install -m 0755 "$HOME/.cache/openplaytest/godot/Godot_v4.3-stable_linux.x86_64" \
             "$RUNNER_TEMP/godot-bin/godot4"
@@ -223,7 +248,7 @@ jobs:
         run: openplaytest run examples/configs/godot4_sample.toml
       - name: Upload Godot reports
         if: ${{ !cancelled() && steps.godot-playtest.outcome != 'skipped' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: godot4-reports
           path: |

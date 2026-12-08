@@ -1,6 +1,6 @@
 ---
 name: Bug report
-about: Report a bug in OpenPlaytest harness, adapters, brains, or HTML dashboard
+about: Legacy Markdown bug form for detailed reports. Use bug_report.yml for the structured form.
 title: "[Bug]: "
 labels: bug
 ---
@@ -14,4 +14,4 @@ A concise description of what went wrong.
 3. Expected vs actual behavior:
 
 ## Logs / Report Snippet
-Paste relevant output or attach `PATROL_REPORT.md` (please redact any private paths/tokens).
+Paste relevant output or attach `PATROL_REPORT.md`. Redact file paths, tokens, internal hostnames/IPs, and other secrets.

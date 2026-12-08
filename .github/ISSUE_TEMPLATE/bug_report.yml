@@ -28,7 +28,7 @@ body:
     id: doctor
     attributes:
       label: Environment (`openplaytest doctor` output) / 环境信息
-      description: Paste `openplaytest --version` and `openplaytest doctor` output
+      description: Paste output after redacting file paths, tokens, internal hostnames/IPs, and other secrets. Include `openplaytest --version` and `openplaytest doctor`.
       render: text
     validations:
       required: true
@@ -36,6 +36,6 @@ body:
     id: repro
     attributes:
       label: Steps to Reproduce & Logs / 复现步骤与日志
-      description: Include CLI command, redacted TOML config, or traceback / 附上命令、脱敏后的配置或报错栈
+      description: Include CLI command and redacted TOML config or traceback. Remove file paths, tokens, internal hostnames/IPs, and secrets before posting / 附上命令、脱敏后的配置或报错栈，提交前请删除路径、令牌、内网主机和敏感信息
     validations:
       required: true

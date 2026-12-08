@@ -1,6 +1,6 @@
 ---
 name: Engine Adapter Request
-about: Request or propose a new L2 Semantic UI Tree adapter (Unreal, Love2D, Pygame, etc.)
+about: Legacy Markdown adapter proposal form. Use feature_request.yml for general feature requests.
 title: "[Adapter]: "
 labels: enhancement
 ---

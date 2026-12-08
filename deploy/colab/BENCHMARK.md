@@ -13,7 +13,8 @@ Verified live on **Google Colab** using [`OpenPlaytest_Colab_GPU.ipynb`](OpenPla
 | **Python** | `3.13.16` |
 | **Installed Headless Stack** | `xvfb-run` (`/usr/bin/xvfb-run`), `xdotool` (`/usr/bin/xdotool`), `ffmpeg` (`/usr/bin/ffmpeg`), `xauth` |
 | **Config** | `examples/configs/l2_demo_patrol.toml` (`--wrap-xvfb`, `1280x720x24`) |
-| **Run ID** | `20261208T020221458770Z` |
+| **Run ID** | `20261208T020221458770Z`
+| **git_commit** | Recorded in `colab_benchmark.json` for every run |
 | **Wall-Clock Duration** | `5.20 s` (Patrol runtime: `4.55 s`) |
 | **Steps Executed** | `9 / 9` (`100%`) |
 | **Unique Findings** | `6` (`P0: 0 · P1: 3 · P2: 3`, `10` raw events) |

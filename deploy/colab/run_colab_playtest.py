@@ -53,6 +53,13 @@ def _load_patrol_summary(out: Path) -> object:
         return None
 
 
+
+def _git_commit() -> str | None:
+    try:
+        return subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("config", type=Path, nargs="?")
@@ -75,6 +82,8 @@ def main(argv: list[str] | None = None) -> int:
             parser.error(f"Config file missing: {config}")
 
     timestamp = datetime.now(timezone.utc).isoformat()
+    run_dir = args.out / ("run_" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ"))
+    run_dir.mkdir(parents=True, exist_ok=False)
     started = time.perf_counter()
     gpu = _probe_gpu()
     tools = {
@@ -93,7 +102,7 @@ def main(argv: list[str] | None = None) -> int:
         returncode = 0
     else:
         os.environ.setdefault("PYTHONUNBUFFERED", "1")
-        env = dict(os.environ, OPENPLAYTEST_OUTPUT_DIR=str(args.out.resolve()))
+        env = dict(os.environ, OPENPLAYTEST_OUTPUT_DIR=str(run_dir.resolve()))
         if args.lumine2_url:
             env["OPENPLAYTEST_LUMINE2_URL"] = args.lumine2_url
 
@@ -111,6 +120,9 @@ def main(argv: list[str] | None = None) -> int:
             returncode = 1
 
     wall_elapsed_sec = time.perf_counter() - started
+    if not args.probe_only and returncode == 0 and _load_patrol_summary(run_dir) is None:
+        print(f"Playtest completed without patrol_result.json in {run_dir}", file=sys.stderr)
+        returncode = 1
     if args.benchmark_json is not None:
         report = {
             "timestamp": timestamp,
@@ -118,9 +130,11 @@ def main(argv: list[str] | None = None) -> int:
             "tools": tools,
             "python_version": python_version,
             "config": str(config) if config is not None else None,
+            "run_dir": str(run_dir),
+            "git_commit": _git_commit(),
             "returncode": returncode,
             "wall_elapsed_sec": wall_elapsed_sec,
-            "patrol_summary": None if args.probe_only else _load_patrol_summary(args.out),
+            "patrol_summary": None if args.probe_only else _load_patrol_summary(run_dir),
         }
         args.benchmark_json.parent.mkdir(parents=True, exist_ok=True)
         args.benchmark_json.write_text(

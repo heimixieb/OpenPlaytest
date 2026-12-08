@@ -17,3 +17,7 @@ runs/
 !docs/assets/*.gif
 .DS_Store
 Thumbs.db
+
+.env
+.env.*
+.openplaytest.token

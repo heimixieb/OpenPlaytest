@@ -36,7 +36,7 @@ inputs:
 outputs:
   passed:
     description: Whether the playtest summary gate passed.
-    value: ${{ steps.summary.outputs.passed }}
+    value: ${{ steps.final.outputs.passed }}
   result-json:
     description: Path to the patrol result JSON.
     value: ${{ steps.summary.outputs.result-json }}
@@ -47,7 +47,7 @@ outputs:
 runs:
   using: composite
   steps:
-    - uses: actions/setup-python@v5
+    - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
       with:
         python-version: ${{ inputs.python-version }}
 
@@ -112,7 +112,7 @@ runs:
 
     - name: Upload playtest reports
       if: ${{ inputs.upload-artifact == 'true' }}
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
       with:
         name: ${{ inputs.artifact-name }}
         path: |
@@ -124,7 +124,7 @@ runs:
 
     - name: Upsert pull request comment
       if: ${{ !cancelled() && steps.summary.outcome == 'success' && github.event_name == 'pull_request' && inputs.post-pr-comment == 'true' }}
-      uses: actions/github-script@v7
+      uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
       env:
         SUMMARY_FILE: ${{ steps.summary.outputs.summary-file }}
       with:
@@ -134,8 +134,9 @@ runs:
           const body = fs.readFileSync(process.env.SUMMARY_FILE, 'utf8');
           const marker = '<!-- openplaytest-pr-summary -->';
           const issue = { ...context.repo, issue_number: context.issue.number };
-          const comments = await github.paginate(github.rest.issues.listComments, issue);
-          const existing = comments.find(comment => comment.body?.startsWith(marker));
+          try {
+            const comments = await github.paginate(github.rest.issues.listComments, issue);
+          const existing = comments.find(comment => comment.user?.login === 'github-actions[bot]' && comment.body?.startsWith(marker));
           if (existing) {
             await github.rest.issues.updateComment({
               ...context.repo, comment_id: existing.id, body
@@ -143,19 +144,25 @@ runs:
           } else {
             await github.rest.issues.createComment({ ...issue, body });
           }
+          } catch (error) {
+            const status = error.status ?? error.response?.status;
+            if (status === 403 || status === 404) core.warning(`PR comment skipped because the token cannot access comments (${status}).`);
+            else core.warning(`PR comment skipped: ${error.message}`);
+          }
 
     - name: Enforce playtest gate
-      if: ${{ !cancelled() && steps.summary.outcome == 'success' }}
+      id: final
+      if: ${{ always() }}
       shell: bash
       env:
         PLAYTEST_PASSED: ${{ steps.summary.outputs.passed }}
         GUARDRAIL_OUTCOME: ${{ steps.guardrail.outcome }}
+        SUMMARY_OUTCOME: ${{ steps.summary.outcome }}
       run: |
-        if [[ "$GUARDRAIL_OUTCOME" == failure ]]; then
-          echo '::error::OpenPlaytest guardrail scan failed.'
-          exit 1
-        fi
-        if [[ "$PLAYTEST_PASSED" != true ]]; then
-          echo '::error::OpenPlaytest quality gate failed. See the step summary.'
+        passed=true
+        if [[ "$SUMMARY_OUTCOME" != success || "$GUARDRAIL_OUTCOME" == failure || "$PLAYTEST_PASSED" != true ]]; then passed=false; fi
+        echo "passed=$passed" >> "$GITHUB_OUTPUT"
+        if [[ "$passed" != true ]]; then
+          echo '::error::OpenPlaytest quality or guardrail gate failed. See the step summary.'
           exit 1
         fi
