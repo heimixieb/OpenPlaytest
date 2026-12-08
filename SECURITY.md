@@ -1,5 +1,7 @@
 # Security Policy
 
+**English** | [简体中文](docs/zh-CN/SECURITY.md)
+
 ## Supported Versions
 
 Security fixes are applied to the latest `main` branch and the newest release tag.

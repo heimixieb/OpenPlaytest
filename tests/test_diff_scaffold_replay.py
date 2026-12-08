@@ -252,6 +252,8 @@ class DiffTests(TempDirectoryTestCase):
         self.assertIn('class="status-pill pass">NO REGRESSIONS', html)
         self.assertIn('<div class="empty-state" id="empty-state">', html)
         self.assertIn("<h3>Zero Findings Across Both Runs</h3>", html)
+        self.assertIn('id="lang-toggle"', html)
+        self.assertIn("openplaytest-lang", html)
         self.assertNotIn('<details class="finding"', html)
 
 

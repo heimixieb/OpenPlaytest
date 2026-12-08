@@ -14,7 +14,7 @@ if TYPE_CHECKING:
 
 _DIFF_CSS = """
 :root {
-  --font-sans: "Inter", "Segoe UI", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  --font-sans: "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", "Segoe UI", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
   --font-mono: "JetBrains Mono", "Cascadia Code", "Fira Code", ui-monospace, SFMono-Regular, monospace;
 
   --bg: #0b0e14;
@@ -703,9 +703,20 @@ def _render_telemetry_table(deltas: list[TelemetryDelta]) -> str:
     if not deltas:
         return (
             '<div class="empty-state">'
-            "<p>No numeric telemetry metrics recorded in these runs.</p>"
+            '<p data-zh="这两次运行未记录数值型遥测指标。">'
+            "No numeric telemetry metrics recorded in these runs.</p>"
             "</div>"
         )
+    dir_zh_map = {"improved": "改善", "regressed": "退化", "neutral": "持平"}
+    metric_zh_map = {
+        "Elapsed": "总耗时",
+        "FPS avg": "平均帧率 (FPS)",
+        "FPS min": "最低帧率 (FPS)",
+        "Memory peak": "峰值内存",
+        "Memory baseline": "基线内存",
+        "Steps passed": "通过步骤",
+        "Clients passed": "通过客户端",
+    }
     rows: list[str] = []
     for d in deltas:
         pct_str = f"{d.pct_change:+.1f}%" if d.pct_change is not None else "—"
@@ -713,9 +724,12 @@ def _render_telemetry_table(deltas: list[TelemetryDelta]) -> str:
         if bar_pct == 0.0 and d.delta:
             bar_pct = 18.0
         bar_cls = d.direction if d.direction in {"improved", "regressed"} else ""
+        dir_zh = dir_zh_map.get(d.direction, d.direction)
+        label_zh = metric_zh_map.get(d.label, d.label)
+        label_zh_attr = f' data-zh="{escape(label_zh, quote=True)}"' if label_zh != d.label else ""
         rows.append(
             "<tr>"
-            f"<td><strong>{escape(d.label)}</strong></td>"
+            f"<td><strong{label_zh_attr}>{escape(d.label)}</strong></td>"
             f'<td class="num mono">{escape(_fmt_num(d.baseline, unit=d.unit))}</td>'
             f'<td class="num mono">{escape(_fmt_num(d.candidate, unit=d.unit))}</td>'
             f'<td class="num mono">{escape(_fmt_num(d.delta, signed=True, unit=d.unit))}</td>'
@@ -723,14 +737,19 @@ def _render_telemetry_table(deltas: list[TelemetryDelta]) -> str:
             f'<span class="bar-track" aria-hidden="true">'
             f'<span class="bar-fill {bar_cls}" style="width:{bar_pct:.1f}%"></span>'
             f"</span></span></td>"
-            f'<td><span class="dir-badge {escape(d.direction)}">{escape(d.direction)}</span></td>'
+            f'<td><span class="dir-badge {escape(d.direction)}" data-zh="{escape(dir_zh, quote=True)}">'
+            f"{escape(d.direction)}</span></td>"
             "</tr>"
         )
     return (
         '<div class="table-wrap"><table class="delta-table">'
         "<thead><tr>"
-        "<th>Metric</th><th class=\"num\">Baseline</th><th class=\"num\">Candidate</th>"
-        "<th class=\"num\">Delta</th><th class=\"num\">Change</th><th>Status</th>"
+        '<th data-zh="指标">Metric</th>'
+        '<th class="num" data-zh="基线">Baseline</th>'
+        '<th class="num" data-zh="候选">Candidate</th>'
+        '<th class="num" data-zh="差值">Delta</th>'
+        '<th class="num" data-zh="变化率">Change</th>'
+        '<th data-zh="状态">Status</th>'
         "</tr></thead>"
         f"<tbody>{''.join(rows)}</tbody></table></div>"
     )
@@ -739,6 +758,7 @@ def _render_telemetry_table(deltas: list[TelemetryDelta]) -> str:
 def _render_diff_finding_card(finding: DiffFinding, open_default: bool = False) -> str:
     status = finding.status
     badge_label = {"new": "+NEW", "fixed": "FIXED", "persisting": "PERSISTING"}.get(status, status.upper())
+    badge_label_zh = {"new": "+新增", "fixed": "已修复", "persisting": "持续存在"}.get(status, badge_label)
     sev = (finding.severity or "P2").upper()
     sev_cls = sev.lower() if sev in {"P0", "P1", "P2"} else "p2"
     delta_sign = f"{finding.count_delta:+d}" if finding.count_delta != 0 else "±0"
@@ -768,7 +788,7 @@ def _render_diff_finding_card(finding: DiffFinding, open_default: bool = False) 
         '<svg class="chevron" viewBox="0 0 16 16" fill="none" aria-hidden="true">'
         '<path d="M6 3.5L10.5 8L6 12.5" stroke="currentColor" stroke-width="1.8" '
         'stroke-linecap="round" stroke-linejoin="round"/></svg>'
-        f'<span class="diff-chip {escape(status)}">{badge_label}</span>'
+        f'<span class="diff-chip {escape(status)}" data-zh="{escape(badge_label_zh, quote=True)}">{badge_label}</span>'
         f'<span class="sev-chip {sev_cls}">{escape(sev)}</span>'
         f'<span class="finding-title">{escape(finding.title or "Untitled finding")}</span>'
         f'<span class="tag">{escape(finding.category or "unknown")}</span>'
@@ -784,31 +804,33 @@ def _render_diff_finding_card(finding: DiffFinding, open_default: bool = False) 
         '<div class="finding-body">'
         f'<div class="diag-callout mono">{escape(finding.sample_message or "No sample message recorded.")}</div>'
         '<div class="delta-meta-row mono">'
-        f"<span>Baseline count: <strong>{finding.baseline_count}</strong></span>"
-        f"<span>Candidate count: <strong>{finding.candidate_count}</strong></span>"
-        f"<span>Delta: <strong>{delta_sign}</strong></span>"
-        f"<span>Fingerprint: <strong>{escape(finding.fingerprint)}</strong></span>"
+        f'<span><span data-zh="基线次数">Baseline count</span>: <strong>{finding.baseline_count}</strong></span>'
+        f'<span><span data-zh="候选次数">Candidate count</span>: <strong>{finding.candidate_count}</strong></span>'
+        f'<span><span data-zh="变化">Delta</span>: <strong>{delta_sign}</strong></span>'
+        f'<span><span data-zh="指纹">Fingerprint</span>: <strong>{escape(finding.fingerprint)}</strong></span>'
         "</div>"
         "</div></details>"
     )
 
 
-def _telemetry_kpi_summary(deltas: list[TelemetryDelta]) -> tuple[str, str, str]:
+def _telemetry_kpi_summary(deltas: list[TelemetryDelta]) -> tuple[str, str, str, str, str]:
     regressed = [d for d in deltas if d.direction == "regressed"]
     improved = [d for d in deltas if d.direction == "improved"]
     if not deltas:
-        return "—", "No telemetry", ""
+        return "—", "—", "No telemetry", "无遥测数据", ""
     if regressed:
         first = regressed[0]
         val = f"{len(regressed)} regressed"
+        val_zh = f"{len(regressed)} 项退化"
         sub = f"{first.label}: {_fmt_num(first.delta, signed=True, unit=first.unit)}"
-        return val, sub, "warn"
+        return val, val_zh, sub, sub, "warn"
     if improved:
         first = improved[0]
         val = f"{len(improved)} improved"
+        val_zh = f"{len(improved)} 项改善"
         sub = f"{first.label}: {_fmt_num(first.delta, signed=True, unit=first.unit)}"
-        return val, sub, "ok"
-    return "Stable", f"{len(deltas)} metric(s) neutral", "accent"
+        return val, val_zh, sub, sub, "ok"
+    return "Stable", "平稳", f"{len(deltas)} metric(s) neutral", f"{len(deltas)} 项指标持平", "accent"
 
 
 def render_diff_html(diff: RunDiffResult, *, title: str = "OpenPlaytest Regression Diff") -> str:
@@ -824,16 +846,21 @@ def render_diff_html(diff: RunDiffResult, *, title: str = "OpenPlaytest Regressi
     persisting_count = len(diff.persisting_findings)
 
     unit_label = "clients" if diff.mode == "stress" else "steps"
+    unit_label_zh = "客户端" if diff.mode == "stress" else "步骤"
     base_prog = f"{diff.steps_baseline.get('passed', 0)}/{diff.steps_baseline.get('total', 0)} {unit_label}"
+    base_prog_zh = f"{diff.steps_baseline.get('passed', 0)}/{diff.steps_baseline.get('total', 0)} {unit_label_zh}"
     cand_prog = f"{diff.steps_candidate.get('passed', 0)}/{diff.steps_candidate.get('total', 0)} {unit_label}"
+    cand_prog_zh = f"{diff.steps_candidate.get('passed', 0)}/{diff.steps_candidate.get('total', 0)} {unit_label_zh}"
 
     verdict_cls = "pass" if diff.passed else "fail"
     verdict_badge = "NO REGRESSIONS" if diff.passed else "REGRESSION DETECTED"
+    verdict_badge_zh = "无回归" if diff.passed else "检出回归"
     new_kpi_cls = "danger" if new_count > 0 else "ok"
     fixed_kpi_cls = "ok" if fixed_count > 0 else "accent"
     persisting_kpi_cls = "warn" if persisting_count > 0 else ""
 
-    tel_val, tel_sub, tel_cls = _telemetry_kpi_summary(diff.telemetry_deltas)
+    tel_val, tel_val_zh, tel_sub, tel_sub_zh, tel_cls = _telemetry_kpi_summary(diff.telemetry_deltas)
+    title_zh = "OpenPlaytest 回归对比看板" if title == "OpenPlaytest Regression Diff" else title
 
     cards_html = "".join(
         _render_diff_finding_card(f, open_default=(idx < 2 and f.status == "new"))
@@ -844,7 +871,8 @@ def render_diff_html(diff: RunDiffResult, *, title: str = "OpenPlaytest Regressi
             '<div class="empty-state" id="empty-state">'
             f"{_SHIELD_OK_SVG}"
             "<h3>Zero Findings Across Both Runs</h3>"
-            "<p>Both Baseline and Candidate runs completed with zero recorded defects.</p>"
+            '<p data-zh="基线与候选两次运行均未记录任何缺陷。">'
+            "Both Baseline and Candidate runs completed with zero recorded defects.</p>"
             "</div>"
         )
     else:
@@ -852,7 +880,8 @@ def render_diff_html(diff: RunDiffResult, *, title: str = "OpenPlaytest Regressi
             '<div class="empty-state" id="empty-state" hidden>'
             f"{_SHIELD_OK_SVG}"
             "<h3>No Matching Findings</h3>"
-            "<p>No diff findings match the current status, severity, or search filter.</p>"
+            '<p data-zh="当前状态、严重级别或搜索条件下没有匹配的缺陷差异。">'
+            "No diff findings match the current status, severity, or search filter.</p>"
             "</div>"
         )
 
@@ -873,18 +902,19 @@ def render_diff_html(diff: RunDiffResult, *, title: str = "OpenPlaytest Regressi
       <div class="brand-mark">{_LOGO_SVG}</div>
       <div>
         <div class="brand-title">
-          <span>{escape(title)}</span>
-          <span class="status-pill {verdict_cls}">{verdict_badge}</span>
+          <span data-zh="{escape(title_zh, quote=True)}">{escape(title)}</span>
+          <span data-zh="{verdict_badge_zh}" class="status-pill {verdict_cls}">{verdict_badge}</span>
         </div>
         <div class="brand-sub mono">
-          <span>Mode: {escape(diff.mode)}</span>
+          <span data-zh="模式: {escape(diff.mode)}">Mode: {escape(diff.mode)}</span>
           <span>·</span>
-          <span>Gate: --fail-on-new {escape(diff.fail_on_new)}</span>
+          <span data-zh="门禁: --fail-on-new {escape(diff.fail_on_new)}">Gate: --fail-on-new {escape(diff.fail_on_new)}</span>
         </div>
       </div>
     </div>
     <div class="topbar-actions">
       <button type="button" class="btn" id="copy-md-btn">Copy Markdown</button>
+      <button type="button" class="btn" id="lang-toggle" aria-label="切换为简体中文">中文</button>
       <button type="button" class="btn" id="theme-toggle">Light Mode</button>
     </div>
   </div>
@@ -894,14 +924,14 @@ def render_diff_html(diff: RunDiffResult, *, title: str = "OpenPlaytest Regressi
   <section class="compare-strip" aria-label="Run comparison">
     <div class="run-card baseline">
       <div class="run-role">
-        <span>Baseline Run</span>
-        <span class="status-pill {'pass' if diff.baseline_ok else 'fail'}">{'PASS' if diff.baseline_ok else 'FAIL'}</span>
+        <span data-zh="基线运行 (Baseline)">Baseline Run</span>
+        <span class="status-pill {'pass' if diff.baseline_ok else 'fail'}" data-zh="{'通过' if diff.baseline_ok else '失败'}">{'PASS' if diff.baseline_ok else 'FAIL'}</span>
       </div>
       <div class="run-id mono" title="{escape(diff.baseline_run_id or '—', quote=True)}">{escape(diff.baseline_run_id or '—')}</div>
       <div class="run-meta">
-        <span>Project: <strong>{escape(diff.baseline_project or '—')}</strong></span>
+        <span><span data-zh="项目">Project</span>: <strong>{escape(diff.baseline_project or '—')}</strong></span>
         <span>·</span>
-        <span class="mono">{escape(base_prog)}</span>
+        <span class="mono" data-zh="{escape(base_prog_zh, quote=True)}">{escape(base_prog)}</span>
         <span>·</span>
         <span class="mono">P0:{diff.baseline_severity_counts.get('P0', 0)} P1:{diff.baseline_severity_counts.get('P1', 0)} P2:{diff.baseline_severity_counts.get('P2', 0)}</span>
       </div>
@@ -909,14 +939,14 @@ def render_diff_html(diff: RunDiffResult, *, title: str = "OpenPlaytest Regressi
     <div class="compare-arrow" aria-hidden="true">→</div>
     <div class="run-card candidate">
       <div class="run-role">
-        <span>Candidate Run</span>
-        <span class="status-pill {'pass' if diff.candidate_ok else 'fail'}">{'PASS' if diff.candidate_ok else 'FAIL'}</span>
+        <span data-zh="候选运行 (Candidate)">Candidate Run</span>
+        <span class="status-pill {'pass' if diff.candidate_ok else 'fail'}" data-zh="{'通过' if diff.candidate_ok else '失败'}">{'PASS' if diff.candidate_ok else 'FAIL'}</span>
       </div>
       <div class="run-id mono" title="{escape(diff.candidate_run_id or '—', quote=True)}">{escape(diff.candidate_run_id or '—')}</div>
       <div class="run-meta">
-        <span>Project: <strong>{escape(diff.candidate_project or '—')}</strong></span>
+        <span><span data-zh="项目">Project</span>: <strong>{escape(diff.candidate_project or '—')}</strong></span>
         <span>·</span>
-        <span class="mono">{escape(cand_prog)}</span>
+        <span class="mono" data-zh="{escape(cand_prog_zh, quote=True)}">{escape(cand_prog)}</span>
         <span>·</span>
         <span class="mono">P0:{diff.candidate_severity_counts.get('P0', 0)} P1:{diff.candidate_severity_counts.get('P1', 0)} P2:{diff.candidate_severity_counts.get('P2', 0)}</span>
       </div>
@@ -925,49 +955,49 @@ def render_diff_html(diff: RunDiffResult, *, title: str = "OpenPlaytest Regressi
 
   <section class="kpi-grid" aria-label="Diff KPIs">
     <div class="kpi {'ok' if diff.passed else 'danger'}">
-      <div class="kpi-label">Regression Gate</div>
-      <div class="kpi-value {'ok' if diff.passed else 'danger'}">{'PASSED' if diff.passed else 'FAILED'}</div>
-      <div class="kpi-sub">Threshold: {escape(diff.fail_on_new)}</div>
+      <div class="kpi-label" data-zh="回归门禁">Regression Gate</div>
+      <div class="kpi-value {'ok' if diff.passed else 'danger'}" data-zh="{'通过' if diff.passed else '未通过'}">{'PASSED' if diff.passed else 'FAILED'}</div>
+      <div class="kpi-sub" data-zh="阈值: {escape(diff.fail_on_new)}">Threshold: {escape(diff.fail_on_new)}</div>
     </div>
     <div class="kpi {new_kpi_cls}">
-      <div class="kpi-label">New Regressions</div>
+      <div class="kpi-label" data-zh="新增回归">New Regressions</div>
       <div class="kpi-value num {new_kpi_cls}">{new_count}</div>
       <div class="kpi-sub mono">P0:{diff.new_severity_counts.get('P0', 0)} · P1:{diff.new_severity_counts.get('P1', 0)} · P2:{diff.new_severity_counts.get('P2', 0)}</div>
     </div>
     <div class="kpi {fixed_kpi_cls}">
-      <div class="kpi-label">Fixed Findings</div>
+      <div class="kpi-label" data-zh="已修复缺陷">Fixed Findings</div>
       <div class="kpi-value num {fixed_kpi_cls}">{fixed_count}</div>
       <div class="kpi-sub mono">P0:{diff.fixed_severity_counts.get('P0', 0)} · P1:{diff.fixed_severity_counts.get('P1', 0)} · P2:{diff.fixed_severity_counts.get('P2', 0)}</div>
     </div>
     <div class="kpi {persisting_kpi_cls}">
-      <div class="kpi-label">Persisting</div>
+      <div class="kpi-label" data-zh="持续存在">Persisting</div>
       <div class="kpi-value num {persisting_kpi_cls}">{persisting_count}</div>
-      <div class="kpi-sub">Unchanged fingerprint</div>
+      <div class="kpi-sub" data-zh="指纹未变">Unchanged fingerprint</div>
     </div>
     <div class="kpi {tel_cls}">
-      <div class="kpi-label">Telemetry Trend</div>
-      <div class="kpi-value {tel_cls}" style="font-size:1.25rem; padding-top:0.2rem;">{escape(tel_val)}</div>
-      <div class="kpi-sub">{escape(tel_sub)}</div>
+      <div class="kpi-label" data-zh="遥测趋势">Telemetry Trend</div>
+      <div class="kpi-value {tel_cls}" style="font-size:1.25rem; padding-top:0.2rem;" data-zh="{escape(tel_val_zh, quote=True)}">{escape(tel_val)}</div>
+      <div class="kpi-sub" data-zh="{escape(tel_sub_zh, quote=True)}">{escape(tel_sub)}</div>
     </div>
   </section>
 
   <div class="verdict-bar {verdict_cls}">
-    <span><strong>Gate Verdict:</strong> {escape(diff.verdict)}</span>
-    <span class="mono" style="color:var(--ink-muted)">Total tracked: {len(all_findings)} unique finding(s)</span>
+    <span><strong data-zh="门禁结论:">Gate Verdict:</strong> {escape(diff.verdict)}</span>
+    <span class="mono" style="color:var(--ink-muted)" data-zh="累计追踪：{len(all_findings)} 项去重缺陷">Total tracked: {len(all_findings)} unique finding(s)</span>
   </div>
 
   <section class="grid-2">
     <div class="panel">
       <div class="panel-head">
         <div>
-          <h2 class="panel-title">Severity Breakdown</h2>
-          <p class="panel-sub">Unique findings by severity tier</p>
+          <h2 class="panel-title" data-zh="严重级别对比">Severity Breakdown</h2>
+          <p class="panel-sub" data-zh="按严重级别统计的去重缺陷数">Unique findings by severity tier</p>
         </div>
       </div>
       <div class="chart-legend">
-        <span class="legend-item"><span class="legend-swatch" style="background:#64748b"></span>Baseline</span>
-        <span class="legend-item"><span class="legend-swatch" style="background:#38bdf8"></span>Candidate</span>
-        <span class="legend-item"><span class="legend-swatch" style="background:#f43f5e"></span>New Regressions</span>
+        <span class="legend-item"><span class="legend-swatch" style="background:#64748b"></span><span data-zh="基线">Baseline</span></span>
+        <span class="legend-item"><span class="legend-swatch" style="background:#38bdf8"></span><span data-zh="候选">Candidate</span></span>
+        <span class="legend-item"><span class="legend-swatch" style="background:#f43f5e"></span><span data-zh="新增回归">New Regressions</span></span>
       </div>
       {_render_severity_svg(diff)}
     </div>
@@ -975,8 +1005,8 @@ def render_diff_html(diff: RunDiffResult, *, title: str = "OpenPlaytest Regressi
     <div class="panel">
       <div class="panel-head">
         <div>
-          <h2 class="panel-title">Telemetry &amp; Completion Deltas</h2>
-          <p class="panel-sub">Baseline vs Candidate runtime metrics</p>
+          <h2 class="panel-title" data-zh="遥测与完成度变化">Telemetry &amp; Completion Deltas</h2>
+          <p class="panel-sub" data-zh="基线与候选运行指标对比">Baseline vs Candidate runtime metrics</p>
         </div>
       </div>
       {_render_telemetry_table(diff.telemetry_deltas)}
@@ -986,27 +1016,27 @@ def render_diff_html(diff: RunDiffResult, *, title: str = "OpenPlaytest Regressi
   <section class="panel">
     <div class="panel-head">
       <div>
-        <h2 class="panel-title">Findings Diff Explorer</h2>
-        <p class="panel-sub">Filter regressions, fixes, and persisting issues by fingerprint</p>
+        <h2 class="panel-title" data-zh="缺陷差异浏览器">Findings Diff Explorer</h2>
+        <p class="panel-sub" data-zh="按指纹筛选新增回归、已修复与持续存在的缺陷">Filter regressions, fixes, and persisting issues by fingerprint</p>
       </div>
       <span class="shown-counter mono" id="shown-counter"{counter_hidden}>{len(all_findings)} / {len(all_findings)} shown</span>
     </div>
 
     <div class="toolbar">
       <div class="filter-group" id="status-filters" role="group" aria-label="Filter by diff status">
-        <button type="button" class="pill-btn active" data-status="all">All ({len(all_findings)})</button>
-        <button type="button" class="pill-btn" data-status="new">New ({new_count})</button>
-        <button type="button" class="pill-btn" data-status="fixed">Fixed ({fixed_count})</button>
-        <button type="button" class="pill-btn" data-status="persisting">Persisting ({persisting_count})</button>
+        <button type="button" class="pill-btn active" data-status="all" data-zh="全部 ({len(all_findings)})">All ({len(all_findings)})</button>
+        <button type="button" class="pill-btn" data-status="new" data-zh="新增 ({new_count})">New ({new_count})</button>
+        <button type="button" class="pill-btn" data-status="fixed" data-zh="已修复 ({fixed_count})">Fixed ({fixed_count})</button>
+        <button type="button" class="pill-btn" data-status="persisting" data-zh="持续 ({persisting_count})">Persisting ({persisting_count})</button>
       </div>
       <div class="search-box">
         <div class="filter-group" id="sev-filters" role="group" aria-label="Filter by severity">
-          <button type="button" class="pill-btn active" data-sev="all">Any Sev</button>
+          <button type="button" class="pill-btn active" data-sev="all" data-zh="全部级别">Any Sev</button>
           <button type="button" class="pill-btn" data-sev="P0">P0</button>
           <button type="button" class="pill-btn" data-sev="P1">P1</button>
           <button type="button" class="pill-btn" data-sev="P2">P2</button>
         </div>
-        <input type="search" class="search-input" id="search-input" placeholder="Search title, category, message...">
+        <input type="search" class="search-input" id="search-input" placeholder="Search title, category, message..." data-zh-placeholder="搜索标题、分类或报错信息...">
       </div>
     </div>
 
@@ -1016,7 +1046,7 @@ def render_diff_html(diff: RunDiffResult, *, title: str = "OpenPlaytest Regressi
     {empty_html}
   </section>
 
-  <footer class="foot">Generated by OpenPlaytest Regression Diff Dashboard · Zero-dependency self-contained HTML</footer>
+  <footer class="foot" data-zh="由 OpenPlaytest 回归对比看板生成 · 零依赖单文件 HTML">Generated by OpenPlaytest Regression Diff Dashboard · Zero-dependency self-contained HTML</footer>
 </main>
 
 <script id="diff-markdown-data" type="text/plain">{md_escaped}</script>
@@ -1024,35 +1054,71 @@ def render_diff_html(diff: RunDiffResult, *, title: str = "OpenPlaytest Regressi
 (function() {{
   const root = document.documentElement;
   const themeBtn = document.getElementById('theme-toggle');
+  const langBtn = document.getElementById('lang-toggle');
+  const copyBtn = document.getElementById('copy-md-btn');
+  let currentLang = 'en';
+  let copySuccessActive = false;
+
+  function detectInitialLang() {{
+    try {{
+      const q = new URLSearchParams(window.location.search).get('lang');
+      if (q === 'zh' || q === 'zh-CN') return 'zh';
+      if (q === 'en') return 'en';
+    }} catch (e) {{}}
+    try {{
+      const saved = localStorage.getItem('openplaytest-lang');
+      if (saved === 'zh' || saved === 'en') return saved;
+    }} catch (e) {{}}
+    return 'en';
+  }}
+
+  function syncDynamicLabels() {{
+    const t = root.getAttribute('data-theme') || 'dark';
+    themeBtn.textContent = currentLang === 'zh'
+      ? (t === 'light' ? '深色模式' : '浅色模式')
+      : (t === 'light' ? 'Dark Mode' : 'Light Mode');
+    if (langBtn) {{
+      langBtn.textContent = currentLang === 'zh' ? 'EN' : '中文';
+      langBtn.setAttribute(
+        'aria-label',
+        currentLang === 'zh' ? 'Switch to English' : '切换为简体中文'
+      );
+    }}
+    if (copyBtn && !copySuccessActive) {{
+      copyBtn.textContent = currentLang === 'zh' ? '复制 Markdown' : 'Copy Markdown';
+    }}
+  }}
+
   function applyTheme(t) {{
     root.setAttribute('data-theme', t);
-    themeBtn.textContent = t === 'light' ? 'Dark Mode' : 'Light Mode';
     try {{ localStorage.setItem('openplaytest-diff-theme', t); }} catch (e) {{}}
+    syncDynamicLabels();
   }}
   try {{
     const saved = localStorage.getItem('openplaytest-diff-theme');
     if (saved === 'light' || saved === 'dark') {{
       applyTheme(saved);
     }} else {{
-      themeBtn.textContent = root.getAttribute('data-theme') === 'light' ? 'Dark Mode' : 'Light Mode';
+      syncDynamicLabels();
     }}
   }} catch (e) {{
-    themeBtn.textContent = root.getAttribute('data-theme') === 'light' ? 'Dark Mode' : 'Light Mode';
+    syncDynamicLabels();
   }}
   themeBtn.addEventListener('click', function() {{
     applyTheme(root.getAttribute('data-theme') === 'light' ? 'dark' : 'light');
   }});
 
-  const copyBtn = document.getElementById('copy-md-btn');
   const mdText = document.getElementById('diff-markdown-data').textContent || '';
   copyBtn.addEventListener('click', function() {{
     if (navigator.clipboard && navigator.clipboard.writeText) {{
       navigator.clipboard.writeText(mdText).then(function() {{
-        copyBtn.textContent = 'Copied!';
+        copySuccessActive = true;
+        copyBtn.textContent = currentLang === 'zh' ? '已复制！' : 'Copied!';
         copyBtn.classList.add('copied');
         setTimeout(function() {{
-          copyBtn.textContent = 'Copy Markdown';
+          copySuccessActive = false;
           copyBtn.classList.remove('copied');
+          syncDynamicLabels();
         }}, 1600);
       }});
     }}
@@ -1077,11 +1143,48 @@ def render_diff_html(diff: RunDiffResult, *, title: str = "OpenPlaytest Regressi
       if (visible) shown++;
     }});
     if (counter && cards.length > 0) {{
-      counter.textContent = shown + ' / ' + cards.length + ' shown';
+      counter.textContent = currentLang === 'zh'
+        ? ('已显示 ' + shown + ' / ' + cards.length + ' 项')
+        : (shown + ' / ' + cards.length + ' shown');
     }}
     if (emptyState) {{
       emptyState.hidden = shown > 0;
     }}
+  }}
+
+  function applyLang(lang, persist) {{
+    currentLang = lang === 'zh' ? 'zh' : 'en';
+    root.lang = currentLang === 'zh' ? 'zh-CN' : 'en';
+    document.querySelectorAll('[data-zh]').forEach(function(el) {{
+      if (el.dataset.en === undefined) el.dataset.en = el.textContent;
+      el.textContent = currentLang === 'zh' ? el.dataset.zh : el.dataset.en;
+    }});
+    document.querySelectorAll('[data-zh-placeholder]').forEach(function(el) {{
+      if (el.dataset.enPlaceholder === undefined) el.dataset.enPlaceholder = el.placeholder || '';
+      el.placeholder = currentLang === 'zh' ? el.dataset.zhPlaceholder : el.dataset.enPlaceholder;
+    }});
+    if (emptyState) {{
+      const h3 = emptyState.querySelector('h3');
+      if (h3) {{
+        if (h3.dataset.en === undefined) h3.dataset.en = h3.textContent;
+        const zhMap = {{
+          'Zero Findings Across Both Runs': '两次运行均零缺陷',
+          'No Matching Findings': '无匹配缺陷'
+        }};
+        h3.textContent = currentLang === 'zh' ? (zhMap[h3.dataset.en] || h3.dataset.en) : h3.dataset.en;
+      }}
+    }}
+    if (persist) {{
+      try {{ localStorage.setItem('openplaytest-lang', currentLang); }} catch (e) {{}}
+    }}
+    syncDynamicLabels();
+    updateFilters();
+  }}
+
+  if (langBtn) {{
+    langBtn.addEventListener('click', function() {{
+      applyLang(currentLang === 'zh' ? 'en' : 'zh', true);
+    }});
   }}
 
   document.querySelectorAll('#status-filters .pill-btn').forEach(function(btn) {{
@@ -1103,6 +1206,7 @@ def render_diff_html(diff: RunDiffResult, *, title: str = "OpenPlaytest Regressi
   }});
 
   searchInput.addEventListener('input', updateFilters);
+  applyLang(detectInitialLang(), false);
 }})();
 </script>
 </body>

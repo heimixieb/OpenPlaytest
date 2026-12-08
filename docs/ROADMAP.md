@@ -1,5 +1,7 @@
 # OpenPlaytest Roadmap
 
+**English** | [简体中文](zh-CN/ROADMAP.md)
+
 ## Phase 1 — Core Harness & End-to-End Demo (Completed ✅)
 - [x] Repository foundation, frozen contracts (`types.py`, `config.py`), zero-dependency core
 - [x] Cross-platform Runners (`local`, `windows_vdd`, `linux_xvfb_wine`), 30s Ring-Buffer Dashcam, 30Hz Input Driver

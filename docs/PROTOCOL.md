@@ -1,5 +1,7 @@
 # OpenPlaytest Protocol Specifications
 
+**English** | [简体中文](zh-CN/PROTOCOL.md)
+
 ## 1. L2 Semantic UI Tree Protocol (`openplaytest-rpc/1.0`)
 
 Transport: **TCP loopback (`127.0.0.1:<port>`)**, newline-delimited UTF-8 JSON (`\n` per message).

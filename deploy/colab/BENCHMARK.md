@@ -1,5 +1,7 @@
 # Google Colab GPU Verification & Benchmark
 
+**English** | [简体中文](../../docs/zh-CN/BENCHMARK.md)
+
 Verified live on **Google Colab** using [`OpenPlaytest_Colab_GPU.ipynb`](OpenPlaytest_Colab_GPU.ipynb) (`1-click Run All`).
 
 ## Verified Run (2026-12-08)

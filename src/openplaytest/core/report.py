@@ -40,7 +40,7 @@ _SHIELD_OK_SVG = """<svg class="empty-icon" viewBox="0 0 48 48" fill="none" aria
 
 _CSS = """
 :root {
-  --font-sans: "Inter", "Segoe UI", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  --font-sans: "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", "Segoe UI", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
   --font-mono: "JetBrains Mono", "Cascadia Code", "Fira Code", ui-monospace, SFMono-Regular, monospace;
 
   /* Dark Observatory Theme (Default) */
@@ -881,11 +881,72 @@ _JS = """
   const root = document.documentElement;
   const themeBtn = document.getElementById("theme-toggle");
   const themeLabel = document.getElementById("theme-label");
+  const langBtn = document.getElementById("lang-toggle");
+  const copyBtn = document.getElementById("copy-summary");
+  const toggleAllBtn = document.getElementById("toggle-all");
+
+  let currentLang = "en";
+  let allExpanded = false;
+  let copySuccessActive = false;
+
+  function detectInitialLang() {
+    try {
+      const q = new URLSearchParams(window.location.search).get("lang");
+      if (q === "zh" || q === "zh-CN") return "zh";
+      if (q === "en") return "en";
+    } catch (_) {}
+    try {
+      const saved = localStorage.getItem("openplaytest-lang");
+      if (saved === "zh" || saved === "en") return saved;
+    } catch (_) {}
+    return "en";
+  }
+
+  function syncDynamicLabels() {
+    const theme = root.getAttribute("data-theme") || "dark";
+    if (themeLabel) {
+      themeLabel.textContent = currentLang === "zh"
+        ? (theme === "light" ? "深色" : "浅色")
+        : (theme === "light" ? "Dark" : "Light");
+    }
+    if (langBtn) {
+      langBtn.textContent = currentLang === "zh" ? "EN" : "中文";
+      langBtn.setAttribute(
+        "aria-label",
+        currentLang === "zh" ? "Switch to English" : "切换为简体中文"
+      );
+    }
+    if (copyBtn && !copySuccessActive) {
+      copyBtn.textContent = currentLang === "zh" ? "复制摘要" : "Copy Summary";
+    }
+    if (toggleAllBtn) {
+      toggleAllBtn.textContent = currentLang === "zh"
+        ? (allExpanded ? "全部收起" : "全部展开")
+        : (allExpanded ? "Collapse All" : "Expand All");
+    }
+  }
+
+  function applyLang(lang, persist) {
+    currentLang = lang === "zh" ? "zh" : "en";
+    root.lang = currentLang === "zh" ? "zh-CN" : "en";
+    document.querySelectorAll("[data-zh]").forEach((el) => {
+      if (el.dataset.en === undefined) el.dataset.en = el.textContent;
+      el.textContent = currentLang === "zh" ? el.dataset.zh : el.dataset.en;
+    });
+    document.querySelectorAll("[data-zh-placeholder]").forEach((el) => {
+      if (el.dataset.enPlaceholder === undefined) el.dataset.enPlaceholder = el.placeholder || "";
+      el.placeholder = currentLang === "zh" ? el.dataset.zhPlaceholder : el.dataset.enPlaceholder;
+    });
+    if (persist) {
+      try { localStorage.setItem("openplaytest-lang", currentLang); } catch (_) {}
+    }
+    syncDynamicLabels();
+  }
 
   function applyTheme(theme) {
     root.setAttribute("data-theme", theme);
-    if (themeLabel) themeLabel.textContent = theme === "light" ? "Dark" : "Light";
     try { localStorage.setItem("openplaytest-theme", theme); } catch (_) {}
+    syncDynamicLabels();
   }
   try {
     const saved = localStorage.getItem("openplaytest-theme");
@@ -897,8 +958,12 @@ _JS = """
       applyTheme(next);
     });
   }
+  if (langBtn) {
+    langBtn.addEventListener("click", () => {
+      applyLang(currentLang === "zh" ? "en" : "zh", true);
+    });
+  }
 
-  const copyBtn = document.getElementById("copy-summary");
   if (copyBtn) {
     copyBtn.addEventListener("click", async () => {
       const b64 = copyBtn.dataset.summaryB64 || "";
@@ -906,9 +971,12 @@ _JS = """
         const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
         const text = new TextDecoder("utf-8").decode(bytes);
         await navigator.clipboard.writeText(text);
-        const orig = copyBtn.textContent;
-        copyBtn.textContent = "Copied ✓";
-        setTimeout(() => { copyBtn.textContent = orig; }, 1600);
+        copySuccessActive = true;
+        copyBtn.textContent = currentLang === "zh" ? "已复制 ✓" : "Copied ✓";
+        setTimeout(() => {
+          copySuccessActive = false;
+          syncDynamicLabels();
+        }, 1600);
       } catch (_) {}
     });
   }
@@ -920,10 +988,8 @@ _JS = """
   const visibleCount = document.getElementById("visible-count");
   const filterEmpty = document.getElementById("filter-empty");
   const resetBtn = document.getElementById("reset-filters");
-  const toggleAllBtn = document.getElementById("toggle-all");
 
   let activeSev = "ALL";
-  let allExpanded = false;
 
   function applyFilters() {
     const q = (searchInput ? searchInput.value : "").trim().toLowerCase();
@@ -964,7 +1030,7 @@ _JS = """
     toggleAllBtn.addEventListener("click", () => {
       allExpanded = !allExpanded;
       cards.forEach((c) => { if (!c.hidden) c.open = allExpanded; });
-      toggleAllBtn.textContent = allExpanded ? "Collapse All" : "Expand All";
+      syncDynamicLabels();
     });
   }
 
@@ -981,7 +1047,9 @@ _JS = """
     const thumb = ev.target.closest("button[data-lightbox-src]");
     if (thumb && lightbox && lbImg) {
       lbImg.src = thumb.dataset.lightboxSrc || "";
-      if (lbTitle) lbTitle.textContent = thumb.dataset.lightboxTitle || "Captured Frame";
+      if (lbTitle) {
+        lbTitle.textContent = thumb.dataset.lightboxTitle || (currentLang === "zh" ? "捕获帧预览" : "Captured Frame");
+      }
       lightbox.hidden = false;
     } else if (ev.target === lightbox) {
       closeLightbox();
@@ -991,6 +1059,8 @@ _JS = """
   document.addEventListener("keydown", (ev) => {
     if (ev.key === "Escape") closeLightbox();
   });
+
+  applyLang(detectInitialLang(), false);
 })();
 """
 
@@ -1021,13 +1091,17 @@ def _render_svg_series_chart(
     threshold: float | None = None,
     threshold_mode: str = "below",
     threshold_label: str = "",
+    threshold_label_zh: str = "",
+    title_zh: str = "",
 ) -> str:
+    zh_attr = f' data-zh="{escape(title_zh, quote=True)}"' if title_zh else ""
     if not series:
         return (
             f'<div class="chart-box">'
-            f'<div class="chart-header"><span class="chart-title">{escape(title)}</span>'
-            f'<span class="chart-stats">No samples</span></div>'
-            f'<div class="chart-empty">No time-series samples recorded in this run.</div>'
+            f'<div class="chart-header"><span class="chart-title"{zh_attr}>{escape(title)}</span>'
+            f'<span class="chart-stats" data-zh="无采样">No samples</span></div>'
+            f'<div class="chart-empty" data-zh="本次运行未记录时序采样数据。">'
+            f"No time-series samples recorded in this run.</div>"
             f"</div>"
         )
 
@@ -1090,13 +1164,16 @@ def _render_svg_series_chart(
     if threshold is not None and y_lo <= threshold <= y_hi:
         ty = sy(threshold)
         label_y = ty - 5.5 if ty > top + 14 else ty + 11.5
+        t_zh_attr = (
+            f' data-zh="{escape(threshold_label_zh, quote=True)}"' if threshold_label_zh else ""
+        )
         thresh_svg = (
             f'<line x1="{left:.1f}" y1="{ty:.1f}" x2="{w - right:.1f}" y2="{ty:.1f}" '
             f'stroke="var(--p1)" stroke-width="1.2" stroke-dasharray="5 3"/>'
             f'<text x="{left + 4:.1f}" y="{label_y:.1f}" text-anchor="start" '
             f'fill="var(--p1)" font-size="9.2" font-weight="700" '
             f'style="paint-order:stroke;stroke:var(--bg-inset);stroke-width:3.5px;'
-            f'stroke-linejoin:round">{escape(threshold_label)}</text>'
+            f'stroke-linejoin:round"{t_zh_attr}>{escape(threshold_label)}</text>'
         )
 
     dots = []
@@ -1119,11 +1196,12 @@ def _render_svg_series_chart(
         )
 
     stats = f"min {v_min:.1f} · avg {v_avg:.1f} · max {v_max:.1f} {escape(unit)}"
+    stats_zh = f"最低 {v_min:.1f} · 均值 {v_avg:.1f} · 最高 {v_max:.1f} {escape(unit)}"
     return (
         f'<div class="chart-box">'
         f'<div class="chart-header">'
-        f'<span class="chart-title">{escape(title)}</span>'
-        f'<span class="chart-stats mono num">{stats}</span>'
+        f'<span class="chart-title"{zh_attr}>{escape(title)}</span>'
+        f'<span class="chart-stats mono num" data-zh="{escape(stats_zh, quote=True)}">{stats}</span>'
         f"</div>"
         f'<svg class="chart-svg" viewBox="0 0 {w:.0f} {h:.0f}" preserveAspectRatio="none" role="img" '
         f'aria-label="{escape(title)}">'
@@ -1191,27 +1269,30 @@ def _format_repro_timeline(actions: list[dict[str, Any]], started_ts: float) -> 
     raw = escape(_json(actions))
     return (
         f'<div class="repro-box">'
-        f'<div class="repro-title">Reproduction Action Timeline ({len(actions)} events)</div>'
+        f'<div class="repro-title" data-zh="复现操作时间线（共 {len(actions)} 步）">'
+        f"Reproduction Action Timeline ({len(actions)} events)</div>"
         f'<div class="repro-chips">{"".join(chips)}</div>'
-        f'<details class="raw-json-toggle"><summary>Inspect raw action JSON</summary>'
+        f'<details class="raw-json-toggle"><summary data-zh="查看原始操作 JSON">'
+        f"Inspect raw action JSON</summary>"
         f"<pre>{raw}</pre></details>"
         f"</div>"
     )
 
 
-def _render_log_panel(title: str, lines: list[str]) -> str:
+def _render_log_panel(title: str, lines: list[str], title_zh: str = "") -> str:
     if not lines:
-        body = '<div class="log-empty">No correlated lines in window.</div>'
+        body = '<div class="log-empty" data-zh="时间窗口内无关联日志。">No correlated lines in window.</div>'
     else:
         rendered = []
         for line in lines:
             cls = "log-line err" if _ERROR_LINE_RE.search(line) else "log-line"
             rendered.append(f'<div class="{cls}">{escape(line)}</div>')
         body = "".join(rendered)
+    zh_attr = f' data-zh="{escape(title_zh, quote=True)}"' if title_zh else ""
     return (
         f'<div class="log-box">'
-        f'<div class="log-box-head"><span>{escape(title)}</span>'
-        f'<span class="mono num">{len(lines)} lines</span></div>'
+        f'<div class="log-box-head"><span{zh_attr}>{escape(title)}</span>'
+        f'<span class="mono num" data-zh="{len(lines)} 行">{len(lines)} lines</span></div>'
         f'<div class="log-lines mono">{body}</div>'
         f"</div>"
     )
@@ -1238,17 +1319,20 @@ def _render_evidence(finding: Finding, output: Path) -> str:
                 f'data-lightbox-title="{escape(finding.title, quote=True)} · {shot_name}">'
                 f'<img src="{href}" alt="{escape(finding.title, quote=True)} screenshot" '
                 f'loading="lazy">'
-                f'<span class="thumb-cap">Click to zoom · {shot_name}</span></button>'
+                f'<span class="thumb-cap" data-zh="点击放大 · {shot_name}">Click to zoom · {shot_name}</span></button>'
             )
         links.append(
-            f'<a class="artifact-link" href="{href}" target="_blank" rel="noopener">'
+            f'<a class="artifact-link" href="{href}" target="_blank" rel="noopener" '
+            f'data-zh="打开截图 ({shot_name})">'
             f"Open Frame ({shot_name})</a>"
         )
     if replay:
         href = escape(_artifact_href(replay, output), quote=True)
+        replay_name = escape(Path(replay).name)
         links.append(
-            f'<a class="artifact-link" href="{href}" target="_blank" rel="noopener">'
-            f"Repro Trace ({escape(Path(replay).name)})</a>"
+            f'<a class="artifact-link" href="{href}" target="_blank" rel="noopener" '
+            f'data-zh="复现轨迹 ({replay_name})">'
+            f"Repro Trace ({replay_name})</a>"
         )
     if video:
         href = escape(_artifact_href(str(video), output), quote=True)
@@ -1258,18 +1342,20 @@ def _render_evidence(finding: Finding, output: Path) -> str:
             f'<video class="dashcam-video" controls preload="metadata" playsinline{poster_attr}>'
             f'<source src="{href}" type="video/mp4">'
             "</video>"
-            f'<span class="dashcam-video-cap">Inline Dashcam · {video_name}</span>'
+            f'<span class="dashcam-video-cap" data-zh="内嵌行车记录仪 · {video_name}">'
+            f"Inline Dashcam · {video_name}</span>"
             "</div>"
         )
         links.append(
-            f'<a class="artifact-link" href="{href}" target="_blank" rel="noopener">'
+            f'<a class="artifact-link" href="{href}" target="_blank" rel="noopener" '
+            f'data-zh="行车记录仪视频 ({video_name})">'
             f"Dashcam Video ({video_name})</a>"
         )
 
     return (
         f'<div class="evidence-row">{thumb_html}{video_html}'
         f'<div class="artifact-links">'
-        f'<span class="repro-title">Dashcam Evidence &amp; Artifacts</span>'
+        f'<span class="repro-title" data-zh="行车记录仪证据与产物">Dashcam Evidence &amp; Artifacts</span>'
         f'<div class="artifact-links-row">{"".join(links)}</div>'
         f"</div></div>"
     )
@@ -1295,8 +1381,8 @@ def _finding_card(
     evidence = _render_evidence(finding, output)
     logs_html = (
         '<div class="logs-grid">'
-        f"{_render_log_panel('Client Context', finding.client_context)}"
-        f"{_render_log_panel('Server Context', finding.server_context)}"
+        f"{_render_log_panel('Client Context', finding.client_context, '客户端日志上下文')}"
+        f"{_render_log_panel('Server Context', finding.server_context, '服务端日志上下文')}"
         "</div>"
     )
     repro_html = _format_repro_timeline(finding.repro_actions, started_ts)
@@ -1354,19 +1440,21 @@ def _html_report(result: PatrolResult, output: Path, markdown_summary: str) -> s
     if fps_min is not None:
         fps_main = f"{fps_avg:.1f} FPS" if fps_avg is not None else f"{fps_min:.1f} FPS"
         fps_sub = f"min {fps_min:.1f} · max {fps_max:.1f}" if fps_max is not None else ""
+        fps_sub_zh = f"最低 {fps_min:.1f} · 最高 {fps_max:.1f}" if fps_max is not None else ""
         fps_warn = min_fps_thresh is not None and fps_min < float(min_fps_thresh)
         fps_badge = (
-            '<span class="sev-chip p1">FPS Dip</span>'
+            '<span class="sev-chip p1" data-zh="帧率骤降">FPS Dip</span>'
             if fps_warn
-            else '<span class="sev-chip ok">Healthy</span>'
+            else '<span class="sev-chip ok" data-zh="健康">Healthy</span>'
         )
     else:
-        fps_main, fps_sub, fps_badge = "—", "No FPS samples", ""
+        fps_main, fps_sub, fps_sub_zh, fps_badge = "—", "No FPS samples", "无帧率采样", ""
 
     if mem_base is not None and mem_peak is not None:
         delta = float(mem_peak) - float(mem_base)
         mem_main = f"{mem_peak:.0f} MB"
         mem_sub = f"baseline {mem_base:.0f} MB · +{delta:.0f} MB peak delta"
+        mem_sub_zh = f"基线 {mem_base:.0f} MB · 峰值增量 +{delta:.0f} MB"
         mem_warn = mem_growth_thresh is not None and delta >= float(mem_growth_thresh)
         mem_badge = (
             f'<span class="sev-chip p1">+{delta:.0f} MB</span>'
@@ -1374,7 +1462,7 @@ def _html_report(result: PatrolResult, output: Path, markdown_summary: str) -> s
             else f'<span class="sev-chip ok">+{delta:.0f} MB</span>'
         )
     else:
-        mem_main, mem_sub, mem_badge = "—", "No memory samples", ""
+        mem_main, mem_sub, mem_sub_zh, mem_badge = "—", "No memory samples", "无内存采样", ""
 
     fps_chart = _render_svg_series_chart(
         tel.get("fps_series") or [],
@@ -1386,6 +1474,8 @@ def _html_report(result: PatrolResult, output: Path, markdown_summary: str) -> s
         threshold=float(min_fps_thresh) if min_fps_thresh is not None else None,
         threshold_mode="below",
         threshold_label=f"min {min_fps_thresh:.0f} FPS" if min_fps_thresh is not None else "",
+        threshold_label_zh=f"下限 {min_fps_thresh:.0f} FPS" if min_fps_thresh is not None else "",
+        title_zh="帧率曲线 (FPS)",
     )
     mem_thresh_abs = (
         float(mem_base) + float(mem_growth_thresh)
@@ -1402,6 +1492,8 @@ def _html_report(result: PatrolResult, output: Path, markdown_summary: str) -> s
         threshold=mem_thresh_abs,
         threshold_mode="above",
         threshold_label=f"limit {mem_thresh_abs:.0f} MB" if mem_thresh_abs is not None else "",
+        threshold_label_zh=f"上限 {mem_thresh_abs:.0f} MB" if mem_thresh_abs is not None else "",
+        title_zh="内存占用 (MB)",
     )
 
     max_step_sec = max((s.elapsed_sec for s in result.steps), default=0.001)
@@ -1421,17 +1513,21 @@ def _html_report(result: PatrolResult, output: Path, markdown_summary: str) -> s
             f'<span class="step-time mono num">{step.elapsed_sec:.2f}s</span>'
             f"</div>"
         )
-    steps_html = "".join(step_rows) or '<div class="chart-empty">No steps recorded.</div>'
+    steps_html = "".join(step_rows) or '<div class="chart-empty" data-zh="未记录执行步骤。">No steps recorded.</div>'
 
     categories = sorted({f.category.value for f in result.findings})
-    cat_options = '<option value="ALL">All categories</option>' + "".join(
+    cat_options = '<option value="ALL" data-zh="全部分类">All categories</option>' + "".join(
         f'<option value="{escape(c, quote=True)}">{escape(c)}</option>' for c in categories
     )
 
     sev_counts = {"ALL": len(result.findings), "P0": p0, "P1": p1, "P2": p2, "INFO": info_cnt}
     sev_buttons = "".join(
-        f'<button type="button" class="pill-btn" data-sev="{sev}" '
-        f'aria-pressed="{str(sev == "ALL").lower()}">{sev} ({sev_counts[sev]})</button>'
+        (
+            f'<button type="button" class="pill-btn" data-sev="{sev}" '
+            f'aria-pressed="{str(sev == "ALL").lower()}"'
+            + (f' data-zh="全部 ({sev_counts[sev]})"' if sev == "ALL" else "")
+            + f">{sev} ({sev_counts[sev]})</button>"
+        )
         for sev in ("ALL", "P0", "P1", "P2", "INFO")
         if sev in ("ALL", "P0", "P1", "P2") or info_cnt > 0
     )
@@ -1449,21 +1545,24 @@ def _html_report(result: PatrolResult, output: Path, markdown_summary: str) -> s
         findings_section_body = (
             f'<div class="finding-list">{findings_html}</div>'
             '<div id="filter-empty" class="empty-state" hidden>'
-            "<h3>No findings match the active filter</h3>"
-            "<p>Try clearing the search query or switching back to ALL severities.</p>"
-            '<button type="button" id="reset-filters" class="btn">Reset Filters</button>'
+            '<h3 data-zh="没有符合当前筛选条件的缺陷">No findings match the active filter</h3>'
+            '<p data-zh="请尝试清空搜索词或切换回「全部」严重级别。">'
+            "Try clearing the search query or switching back to ALL severities.</p>"
+            '<button type="button" id="reset-filters" class="btn" data-zh="重置筛选">Reset Filters</button>'
             "</div>"
         )
     else:
         findings_section_body = (
             f'<div class="empty-state">{_SHIELD_OK_SVG}'
-            "<h3>All Clear — Zero Findings Detected</h3>"
-            "<p>Client logs, server logs, visual glitch sentinels, stuck detector, and "
+            '<h3 data-zh="全部通过 — 零缺陷检出">All Clear — Zero Findings Detected</h3>'
+            '<p data-zh="本次巡检期间，客户端日志、服务端日志、视觉异常哨兵、卡死检测及性能基线均保持正常。">'
+            "Client logs, server logs, visual glitch sentinels, stuck detector, and "
             "performance baselines stayed clean throughout this patrol run.</p></div>"
         )
 
     verdict_cls = "pass" if result.ok else "fail"
     verdict_label = "Passed" if result.ok else "Failed"
+    verdict_label_zh = "通过" if result.ok else "失败"
     summary_b64 = base64.b64encode(markdown_summary.encode("utf-8")).decode("ascii")
     run_id = escape(result.run_id)
     adapter = escape(result.adapter_level.value)
@@ -1483,11 +1582,12 @@ def _html_report(result: PatrolResult, output: Path, markdown_summary: str) -> s
     <div class="brand">
       {_LOGO_SVG}
       <span class="brand-title">OpenPlaytest</span>
-      <span class="brand-sub">Playwright for Games</span>
+      <span class="brand-sub" data-zh="游戏自动化测试框架">Playwright for Games</span>
     </div>
     <div class="topbar-actions">
-      <span class="verdict-pill {verdict_cls}"><span class="verdict-dot"></span>{verdict_label}</span>
+      <span class="verdict-pill {verdict_cls}"><span class="verdict-dot"></span><span data-zh="{verdict_label_zh}">{verdict_label}</span></span>
       <button type="button" id="copy-summary" class="btn" data-summary-b64="{summary_b64}">Copy Summary</button>
+      <button type="button" id="lang-toggle" class="btn" aria-label="切换为简体中文">中文</button>
       <button type="button" id="theme-toggle" class="btn" aria-label="Toggle color theme">
         <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
           <path d="M10 3v1.5M10 15.5V17M3 10h1.5M15.5 10H17M5.05 5.05l1.06 1.06M13.89 13.89l1.06 1.06M14.95 5.05l-1.06 1.06M6.11 13.89l-1.06 1.06" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
@@ -1502,19 +1602,19 @@ def _html_report(result: PatrolResult, output: Path, markdown_summary: str) -> s
 <main class="container">
   <section class="hero">
     <div>
-      <h1>Playtest Run Dashboard</h1>
+      <h1 data-zh="自动化测试巡检看板">Playtest Run Dashboard</h1>
       <div class="meta-pills">
-        <span class="meta-pill">Run <strong class="mono">{run_id}</strong></span>
-        <span class="meta-pill">Adapter <strong>{adapter}</strong></span>
-        <span class="meta-pill">Brain <strong>{brain}</strong></span>
-        <span class="meta-pill">Duration <strong class="mono num">{result.elapsed_sec:.2f}s</strong></span>
+        <span class="meta-pill"><span data-zh="运行">Run</span> <strong class="mono">{run_id}</strong></span>
+        <span class="meta-pill"><span data-zh="适配器">Adapter</span> <strong>{adapter}</strong></span>
+        <span class="meta-pill"><span data-zh="决策引擎">Brain</span> <strong>{brain}</strong></span>
+        <span class="meta-pill"><span data-zh="耗时">Duration</span> <strong class="mono num">{result.elapsed_sec:.2f}s</strong></span>
       </div>
     </div>
   </section>
 
   <section class="kpi-grid" aria-label="Key Metrics">
     <div class="kpi-card">
-      <span class="kpi-label">Steps Executed</span>
+      <span class="kpi-label" data-zh="执行步骤">Steps Executed</span>
       <div class="kpi-value-row">
         <span class="kpi-value num">{passed}/{total_steps}</span>
         <span class="sev-chip {'ok' if passed == total_steps else 'p0'} num">{pass_pct:.0f}%</span>
@@ -1523,14 +1623,14 @@ def _html_report(result: PatrolResult, output: Path, markdown_summary: str) -> s
         <div class="progress-pass" style="width:{pass_pct:.1f}%"></div>
         <div class="progress-fail" style="width:{fail_pct:.1f}%"></div>
       </div>
-      <span class="kpi-sub">Total runtime {result.elapsed_sec:.2f}s</span>
+      <span class="kpi-sub" data-zh="总耗时 {result.elapsed_sec:.2f}s">Total runtime {result.elapsed_sec:.2f}s</span>
     </div>
 
     <div class="kpi-card">
-      <span class="kpi-label">Unique Findings</span>
+      <span class="kpi-label" data-zh="去重缺陷数">Unique Findings</span>
       <div class="kpi-value-row">
         <span class="kpi-value num">{len(result.findings)}</span>
-        <span class="kpi-sub num">{total_occurrences} raw events</span>
+        <span class="kpi-sub num" data-zh="{total_occurrences} 条原始事件">{total_occurrences} raw events</span>
       </div>
       <div class="sev-row">
         <span class="sev-chip p0 num">P0 · {p0}</span>
@@ -1540,29 +1640,29 @@ def _html_report(result: PatrolResult, output: Path, markdown_summary: str) -> s
     </div>
 
     <div class="kpi-card">
-      <span class="kpi-label">Frame Rate</span>
+      <span class="kpi-label" data-zh="帧率 (FPS)">Frame Rate</span>
       <div class="kpi-value-row">
         <span class="kpi-value mono num">{fps_main}</span>
         {fps_badge}
       </div>
-      <span class="kpi-sub mono num">{escape(fps_sub)}</span>
+      <span class="kpi-sub mono num" data-zh="{escape(fps_sub_zh, quote=True)}">{escape(fps_sub)}</span>
     </div>
 
     <div class="kpi-card">
-      <span class="kpi-label">Peak Memory</span>
+      <span class="kpi-label" data-zh="峰值内存">Peak Memory</span>
       <div class="kpi-value-row">
         <span class="kpi-value mono num">{mem_main}</span>
         {mem_badge}
       </div>
-      <span class="kpi-sub mono num">{escape(mem_sub)}</span>
+      <span class="kpi-sub mono num" data-zh="{escape(mem_sub_zh, quote=True)}">{escape(mem_sub)}</span>
     </div>
   </section>
 
   <section class="analytics-grid" aria-label="Telemetry and Execution Trace">
     <div class="panel">
       <div class="panel-head">
-        <h2 class="panel-title">Live Telemetry Timeline</h2>
-        <span class="panel-meta mono num">{tel.get('frame_count', 0)} frames sampled</span>
+        <h2 class="panel-title" data-zh="实时遥测时序">Live Telemetry Timeline</h2>
+        <span class="panel-meta mono num" data-zh="已采样 {tel.get('frame_count', 0)} 帧">{tel.get('frame_count', 0)} frames sampled</span>
       </div>
       <div class="charts-stack">
         {fps_chart}
@@ -1572,8 +1672,8 @@ def _html_report(result: PatrolResult, output: Path, markdown_summary: str) -> s
 
     <div class="panel">
       <div class="panel-head">
-        <h2 class="panel-title">Step Execution Trace</h2>
-        <span class="panel-meta mono num">{total_steps} steps · {result.elapsed_sec:.2f}s</span>
+        <h2 class="panel-title" data-zh="步骤执行链路">Step Execution Trace</h2>
+        <span class="panel-meta mono num" data-zh="{total_steps} 个步骤 · {result.elapsed_sec:.2f}s">{total_steps} steps · {result.elapsed_sec:.2f}s</span>
       </div>
       <div class="steps-list">{steps_html}</div>
     </div>
@@ -1582,7 +1682,7 @@ def _html_report(result: PatrolResult, output: Path, markdown_summary: str) -> s
   <section aria-label="Bug Triage Workbench">
     <div class="workbench-head">
       <div class="workbench-title-group">
-        <h2>Bug Triage Workbench</h2>
+        <h2 data-zh="缺陷排查工作台">Bug Triage Workbench</h2>
         <span id="visible-count" class="count-pill mono num">{len(result.findings)} / {len(result.findings)}</span>
       </div>
       {'<button type="button" id="toggle-all" class="btn">Expand All</button>' if result.findings else ''}
@@ -1595,7 +1695,8 @@ def _html_report(result: PatrolResult, output: Path, markdown_summary: str) -> s
           <path d="M13.5 13.5L17 17" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
         </svg>
         <input id="finding-search" class="search-input" type="search"
-               placeholder="Search findings, error messages, logs, or repro actions...">
+               placeholder="Search findings, error messages, logs, or repro actions..."
+               data-zh-placeholder="搜索缺陷标题、报错信息、日志或复现操作...">
       </div>
       <div class="filter-group" role="group" aria-label="Severity filter">{sev_buttons}</div>
       <select id="cat-filter" class="cat-select" aria-label="Category filter">{cat_options}</select>
@@ -1605,16 +1706,16 @@ def _html_report(result: PatrolResult, output: Path, markdown_summary: str) -> s
   </section>
 
   <footer class="footer">
-    <span>Generated by <strong>OpenPlaytest</strong> · Dual-Side Blackbox &amp; Dashcam Harness</span>
-    <span class="mono">Run {run_id}</span>
+    <span data-zh="由 OpenPlaytest 生成 · 双端黑匣子与行车记录仪测试框架">Generated by <strong>OpenPlaytest</strong> · Dual-Side Blackbox &amp; Dashcam Harness</span>
+    <span class="mono" data-zh="运行 {run_id}">Run {run_id}</span>
   </footer>
 </main>
 
 <div id="lightbox" class="lightbox" hidden role="dialog" aria-modal="true" aria-label="Screenshot preview">
   <div class="lightbox-inner">
     <div class="lightbox-head">
-      <span id="lightbox-title" class="mono">Captured Frame</span>
-      <button type="button" id="lightbox-close" class="btn">Close (Esc)</button>
+      <span id="lightbox-title" class="mono" data-zh="捕获帧预览">Captured Frame</span>
+      <button type="button" id="lightbox-close" class="btn" data-zh="关闭 (Esc)">Close (Esc)</button>
     </div>
     <img id="lightbox-img" alt="Zoomed captured game frame">
   </div>

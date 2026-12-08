@@ -7,6 +7,8 @@
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/heimixieb/OpenPlaytest/blob/main/deploy/colab/OpenPlaytest_Colab_GPU.ipynb)
 
+**English** | [简体中文](README.zh-CN.md)
+
 **Playwright for Games** — an open-source, virtual-display & headless AI playtesting harness that combines **isolated display runners**, **progressive L0/L1/L2 Semantic UI Tree adapters**, a **dual-side client/server blackbox with a 30-second ring-buffer dashcam**, **multi-dimensional QA sentinels**, **MCP**, and native **Lumine 2** support.
 
 > *"Lumine 2 gives AI the hands and eyes of a real player. OpenPlaytest gives it the isolated sandbox, blackbox recorder, and automated bug-triage brain of a veteran QA team."*
@@ -63,7 +65,7 @@ flowchart LR
 
 ## Interactive Dashboards (Zero-Dependency Single-File HTML)
 
-Every run emits self-contained Observatory Dark/Light HTML dashboards with inline SVG telemetry charts, Dashcam video/keyframe lightboxes, and one-click Markdown export:
+Every run emits self-contained HTML dashboards with inline SVG telemetry charts, Dashcam video/keyframe lightboxes, and one-click Markdown export. All three dashboards support Observatory Dark/Light themes and built-in `EN / 中文` live language switching:
 
 <details open>
 <summary><strong>1. Playtest Run Dashboard</strong> — FPS/Memory telemetry, Step Gantt trace, Dual-Side client/server logs &amp; inline Dashcam video</summary>
@@ -172,8 +174,10 @@ Drop the reusable Action into any workflow to run playtests, enforce release gua
 - [Architecture Blueprint](docs/ARCHITECTURE.md)
 - [Semantic UI Tree & Lumine 2 Protocol Spec](docs/PROTOCOL.md)
 - [Roadmap](docs/ROADMAP.md)
+- [Colab GPU Benchmark](deploy/colab/BENCHMARK.md)
 - [Contributing Guide](CONTRIBUTING.md)
 - [Security Policy](SECURITY.md)
+- [中文文档](README.zh-CN.md)
 
 ## Safety & Intended Use
 

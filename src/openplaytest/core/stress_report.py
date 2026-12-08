@@ -13,7 +13,7 @@ from openplaytest.types import Finding, Severity
 
 _STRESS_CSS = """
 :root {
-  --font-sans: "Inter", "Segoe UI", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  --font-sans: "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", "Segoe UI", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
   --font-mono: "JetBrains Mono", "Cascadia Code", "Fira Code", ui-monospace, SFMono-Regular, monospace;
 
   --bg: #0b0e14;
@@ -501,10 +501,49 @@ _STRESS_JS = """
 (() => {
   const root = document.documentElement;
   const themeBtn = document.getElementById('theme-toggle');
+  const langBtn = document.getElementById('lang-toggle');
+  const copyBtn = document.getElementById('copy-md-btn');
+  const mdSource = document.getElementById('md-source');
+
+  let currentLang = 'en';
+  let copySuccessActive = false;
+
+  const detectInitialLang = () => {
+    try {
+      const q = new URLSearchParams(window.location.search).get('lang');
+      if (q === 'zh' || q === 'zh-CN') return 'zh';
+      if (q === 'en') return 'en';
+    } catch (_) {}
+    try {
+      const saved = localStorage.getItem('openplaytest-lang');
+      if (saved === 'zh' || saved === 'en') return saved;
+    } catch (_) {}
+    return 'en';
+  };
+
+  const syncDynamicLabels = () => {
+    const theme = root.getAttribute('data-theme') || 'dark';
+    if (themeBtn) {
+      themeBtn.textContent = currentLang === 'zh'
+        ? (theme === 'light' ? '深色模式' : '浅色模式')
+        : (theme === 'light' ? 'Dark Mode' : 'Light Mode');
+    }
+    if (langBtn) {
+      langBtn.textContent = currentLang === 'zh' ? 'EN' : '中文';
+      langBtn.setAttribute(
+        'aria-label',
+        currentLang === 'zh' ? 'Switch to English' : '切换为简体中文'
+      );
+    }
+    if (copyBtn && !copySuccessActive) {
+      copyBtn.textContent = currentLang === 'zh' ? '复制 Markdown' : 'Copy Markdown';
+    }
+  };
+
   const setTheme = (theme) => {
     root.setAttribute('data-theme', theme);
     try { localStorage.setItem('openplaytest-theme', theme); } catch (_) {}
-    if (themeBtn) themeBtn.textContent = theme === 'light' ? 'Dark Mode' : 'Light Mode';
+    syncDynamicLabels();
   };
   let initial = 'dark';
   try {
@@ -518,15 +557,16 @@ _STRESS_JS = """
     });
   }
 
-  const copyBtn = document.getElementById('copy-md-btn');
-  const mdSource = document.getElementById('md-source');
   if (copyBtn && mdSource) {
     copyBtn.addEventListener('click', async () => {
       try {
         await navigator.clipboard.writeText(mdSource.textContent || '');
-        const prev = copyBtn.textContent;
-        copyBtn.textContent = 'Copied Markdown';
-        setTimeout(() => { copyBtn.textContent = prev; }, 1600);
+        copySuccessActive = true;
+        copyBtn.textContent = currentLang === 'zh' ? '已复制 Markdown' : 'Copied Markdown';
+        setTimeout(() => {
+          copySuccessActive = false;
+          syncDynamicLabels();
+        }, 1600);
       } catch (_) {}
     });
   }
@@ -553,8 +593,36 @@ _STRESS_JS = """
       card.hidden = !show;
       if (show) visible += 1;
     }
-    if (countLabel) countLabel.textContent = cards.length ? `${visible} / ${cards.length} shown` : '';
+    if (countLabel) {
+      countLabel.textContent = cards.length
+        ? (currentLang === 'zh' ? `已显示 ${visible} / ${cards.length} 项` : `${visible} / ${cards.length} shown`)
+        : '';
+    }
   };
+
+  const applyLang = (lang, persist) => {
+    currentLang = lang === 'zh' ? 'zh' : 'en';
+    root.lang = currentLang === 'zh' ? 'zh-CN' : 'en';
+    document.querySelectorAll('[data-zh]').forEach((el) => {
+      if (el.dataset.en === undefined) el.dataset.en = el.textContent;
+      el.textContent = currentLang === 'zh' ? el.dataset.zh : el.dataset.en;
+    });
+    document.querySelectorAll('[data-zh-placeholder]').forEach((el) => {
+      if (el.dataset.enPlaceholder === undefined) el.dataset.enPlaceholder = el.placeholder || '';
+      el.placeholder = currentLang === 'zh' ? el.dataset.zhPlaceholder : el.dataset.enPlaceholder;
+    });
+    if (persist) {
+      try { localStorage.setItem('openplaytest-lang', currentLang); } catch (_) {}
+    }
+    syncDynamicLabels();
+    applyFilters();
+  };
+
+  if (langBtn) {
+    langBtn.addEventListener('click', () => {
+      applyLang(currentLang === 'zh' ? 'en' : 'zh', true);
+    });
+  }
 
   for (const btn of sevButtons) {
     btn.addEventListener('click', () => {
@@ -571,7 +639,7 @@ _STRESS_JS = """
     });
   }
   if (searchInput) searchInput.addEventListener('input', applyFilters);
-  applyFilters();
+  applyLang(detectInitialLang(), false);
 })();
 """
 
@@ -722,9 +790,9 @@ def _render_finding_card(finding: Finding, open_default: bool = False) -> str:
         '<div class="finding-body">'
         f'<div class="diag-callout mono">{escape(finding.sample_message or "—")}</div>'
         '<div class="logs-grid">'
-        '<div class="log-box"><div class="log-box-title">Client Context</div>'
+        '<div class="log-box"><div class="log-box-title" data-zh="客户端上下文">Client Context</div>'
         f"<pre>{escape(client_ctx)}</pre></div>"
-        '<div class="log-box"><div class="log-box-title">Server Context</div>'
+        '<div class="log-box"><div class="log-box-title" data-zh="服务端上下文">Server Context</div>'
         f"<pre>{escape(server_ctx)}</pre></div>"
         "</div>"
         "</div></details>"
@@ -735,6 +803,7 @@ def render_stress_html(result: Any, output_dir: Path, markdown_summary: str) -> 
     """Render a self-contained interactive HTML dashboard for a StressResult."""
     status_cls = "pass" if result.ok else "fail"
     status_label = "Passed" if result.ok else "Attention Required"
+    status_label_zh = "全部通过" if result.ok else "存在异常"
     slots = list(result.slots)
     findings: list[Finding] = list(result.aggregated_findings)
     avg_elapsed = (
@@ -748,17 +817,18 @@ def render_stress_html(result: Any, output_dir: Path, markdown_summary: str) -> 
     for slot in slots:
         slot_cls = "pass" if slot.ok else "fail"
         slot_label = "PASS" if slot.ok else "FAIL"
+        slot_label_zh = "通过" if slot.ok else "失败"
         pct = min(100.0, max(4.0, (float(slot.elapsed_sec) / max_elapsed) * 100.0))
         report_link = "—"
         if slot.patrol_result and slot.patrol_result.report_paths.get("html"):
             href = escape(_rel_href(slot.patrol_result.report_paths["html"], output_dir), quote=True)
-            report_link = f'<a class="link-pill" href="{href}">Open Report</a>'
+            report_link = f'<a class="link-pill" href="{href}" data-zh="查看报告">Open Report</a>'
         err_text = escape(slot.error) if slot.error else '<span style="color:var(--ink-muted)">—</span>'
         slot_rows.append(
             "<tr>"
-            f'<td class="mono"><strong>Client #{slot.client_id}</strong></td>'
+            f'<td class="mono"><strong data-zh="客户端 #{slot.client_id}">Client #{slot.client_id}</strong></td>'
             f'<td class="mono num">127.0.0.1:{slot.port}</td>'
-            f'<td><span class="badge {slot_cls}">{slot_label}</span></td>'
+            f'<td><span class="badge {slot_cls}" data-zh="{slot_label_zh}">{slot_label}</span></td>'
             f'<td class="mono num">{slot.steps_passed}/{slot.steps_total}</td>'
             f'<td class="mono num">{slot.findings_count} '
             f'<span style="color:var(--ink-muted)">(P0:{slot.p0_count} P1:{slot.p1_count})</span></td>'
@@ -771,7 +841,7 @@ def render_stress_html(result: Any, output_dir: Path, markdown_summary: str) -> 
         )
 
     client_filter_btns = [
-        '<button type="button" class="chip-btn active" data-client-filter="ALL">All Clients</button>'
+        '<button type="button" class="chip-btn active" data-client-filter="ALL" data-zh="全部客户端">All Clients</button>'
     ]
     for slot in slots:
         client_filter_btns.append(
@@ -787,9 +857,10 @@ def render_stress_html(result: Any, output_dir: Path, markdown_summary: str) -> 
         findings_section = (
             '<div class="toolbar">'
             '<input id="finding-search" class="search-input" type="search" '
-            'placeholder="Filter by title, error, category, or log line...">'
+            'placeholder="Filter by title, error, category, or log line..." '
+            'data-zh-placeholder="按标题、报错、分类或日志内容筛选...">'
             '<div class="filter-group">'
-            '<button type="button" class="chip-btn active" data-sev-filter="ALL">All</button>'
+            '<button type="button" class="chip-btn active" data-sev-filter="ALL" data-zh="全部">All</button>'
             '<button type="button" class="chip-btn" data-sev-filter="P0">P0</button>'
             '<button type="button" class="chip-btn" data-sev-filter="P1">P1</button>'
             '<button type="button" class="chip-btn" data-sev-filter="P2">P2</button>'
@@ -802,8 +873,9 @@ def render_stress_html(result: Any, output_dir: Path, markdown_summary: str) -> 
         findings_section = (
             '<div class="empty-state">'
             f"{_SHIELD_OK_SVG}"
-            "<h3>Zero Aggregated Findings</h3>"
-            "<p>All concurrent playtest clients completed cleanly without triggering any blackbox or sentinel faults.</p>"
+            '<h3 data-zh="零聚合缺陷">Zero Aggregated Findings</h3>'
+            '<p data-zh="所有并发客户端均顺利完成测试，未触发任何黑匣子或哨兵异常。">'
+            "All concurrent playtest clients completed cleanly without triggering any blackbox or sentinel faults.</p>"
             "</div>"
         )
 
@@ -826,11 +898,12 @@ def render_stress_html(result: Any, output_dir: Path, markdown_summary: str) -> 
     <div class="brand">
       {_LOGO_SVG}
       <span class="brand-title">OpenPlaytest</span>
-      <span class="brand-sub">Multi-Client Stress</span>
+      <span class="brand-sub" data-zh="多端并发压测">Multi-Client Stress</span>
     </div>
     <div class="top-actions">
-      <span class="status-pill {status_cls}"><span class="status-dot"></span>{status_label}</span>
+      <span class="status-pill {status_cls}"><span class="status-dot"></span><span data-zh="{status_label_zh}">{status_label}</span></span>
       <button type="button" class="btn" id="copy-md-btn">Copy Markdown</button>
+      <button type="button" class="btn" id="lang-toggle" aria-label="切换为简体中文">中文</button>
       <button type="button" class="btn" id="theme-toggle">Light Mode</button>
     </div>
   </div>
@@ -842,32 +915,32 @@ def render_stress_html(result: Any, output_dir: Path, markdown_summary: str) -> 
       <div>
         <h1 class="hero-title">{escape(result.project_name)}</h1>
         <div class="hero-meta mono">
-          <span>Run: {escape(result.run_id)}</span>
-          <span>Wall Time: {result.elapsed_sec:.2f}s</span>
-          <span>Avg Client: {avg_elapsed:.2f}s</span>
+          <span data-zh="运行: {escape(result.run_id)}">Run: {escape(result.run_id)}</span>
+          <span data-zh="总耗时: {result.elapsed_sec:.2f}s">Wall Time: {result.elapsed_sec:.2f}s</span>
+          <span data-zh="平均单端: {avg_elapsed:.2f}s">Avg Client: {avg_elapsed:.2f}s</span>
         </div>
       </div>
     </div>
     <div class="kpi-grid">
       <div class="kpi">
-        <span class="kpi-label">Clients Passed</span>
+        <span class="kpi-label" data-zh="通过客户端">Clients Passed</span>
         <span class="kpi-val num {kpi_pass_cls}">{result.clients_passed}/{result.clients_total}</span>
-        <span class="kpi-sub">Concurrent synchronized slots</span>
+        <span class="kpi-sub" data-zh="并发同步槽位">Concurrent synchronized slots</span>
       </div>
       <div class="kpi">
-        <span class="kpi-label">Aggregated Findings</span>
+        <span class="kpi-label" data-zh="聚合去重缺陷">Aggregated Findings</span>
         <span class="kpi-val num">{len(findings)}</span>
-        <span class="kpi-sub">{total_occ} total occurrences across clients</span>
+        <span class="kpi-sub" data-zh="跨客户端累计出现 {total_occ} 次">{total_occ} total occurrences across clients</span>
       </div>
       <div class="kpi">
-        <span class="kpi-label">Severity Breakdown</span>
+        <span class="kpi-label" data-zh="严重级别分布">Severity Breakdown</span>
         <span class="kpi-val num {kpi_p0_cls}">P0:{result.p0_count} · P1:{result.p1_count}</span>
-        <span class="kpi-sub">P2: {p2_count} · Deduplicated by fingerprint</span>
+        <span class="kpi-sub" data-zh="P2: {p2_count} · 按指纹跨端去重">P2: {p2_count} · Deduplicated by fingerprint</span>
       </div>
       <div class="kpi">
-        <span class="kpi-label">Wall-Clock Elapsed</span>
+        <span class="kpi-label" data-zh="总计耗时">Wall-Clock Elapsed</span>
         <span class="kpi-val num">{result.elapsed_sec:.2f}s</span>
-        <span class="kpi-sub">Mean slot runtime {avg_elapsed:.2f}s</span>
+        <span class="kpi-sub" data-zh="单端平均耗时 {avg_elapsed:.2f}s">Mean slot runtime {avg_elapsed:.2f}s</span>
       </div>
     </div>
   </section>
@@ -875,17 +948,17 @@ def render_stress_html(result: Any, output_dir: Path, markdown_summary: str) -> 
   <section class="section-card">
     <div class="section-head">
       <div>
-        <h2 class="section-title">Concurrency Telemetry</h2>
-        <p class="section-sub">Per-client execution latency and finding distribution</p>
+        <h2 class="section-title" data-zh="并发遥测分析">Concurrency Telemetry</h2>
+        <p class="section-sub" data-zh="各客户端执行耗时与缺陷分布">Per-client execution latency and finding distribution</p>
       </div>
     </div>
     <div class="chart-grid">
       <div class="chart-box">
-        <div class="chart-title"><span>Slot Execution Time</span><span class="mono">seconds</span></div>
+        <div class="chart-title"><span data-zh="槽位执行耗时">Slot Execution Time</span><span class="mono" data-zh="秒">seconds</span></div>
         {_render_latency_svg(slots)}
       </div>
       <div class="chart-box">
-        <div class="chart-title"><span>Findings per Client</span><span class="mono">unique count</span></div>
+        <div class="chart-title"><span data-zh="各端缺陷数量">Findings per Client</span><span class="mono" data-zh="去重数量">unique count</span></div>
         {_render_findings_dist_svg(slots)}
       </div>
     </div>
@@ -894,22 +967,22 @@ def render_stress_html(result: Any, output_dir: Path, markdown_summary: str) -> 
   <section class="section-card">
     <div class="section-head">
       <div>
-        <h2 class="section-title">Client Slots Matrix</h2>
-        <p class="section-sub">Isolated ports, tokens, logs, and individual dashboard reports</p>
+        <h2 class="section-title" data-zh="并发客户端槽位矩阵">Client Slots Matrix</h2>
+        <p class="section-sub" data-zh="独立端口、令牌、日志及单端巡检看板">Isolated ports, tokens, logs, and individual dashboard reports</p>
       </div>
     </div>
     <div class="slots-table-wrap">
       <table class="slots-table">
         <thead>
           <tr>
-            <th>Client</th>
-            <th>Endpoint</th>
-            <th>Status</th>
-            <th>Steps</th>
-            <th>Findings</th>
-            <th>Latency</th>
-            <th>Error</th>
-            <th>Report</th>
+            <th data-zh="客户端">Client</th>
+            <th data-zh="通信端口">Endpoint</th>
+            <th data-zh="状态">Status</th>
+            <th data-zh="步骤">Steps</th>
+            <th data-zh="缺陷">Findings</th>
+            <th data-zh="耗时">Latency</th>
+            <th data-zh="异常">Error</th>
+            <th data-zh="报告">Report</th>
           </tr>
         </thead>
         <tbody>{"".join(slot_rows)}</tbody>
@@ -920,8 +993,8 @@ def render_stress_html(result: Any, output_dir: Path, markdown_summary: str) -> 
   <section class="section-card">
     <div class="section-head">
       <div>
-        <h2 class="section-title">Aggregated Cross-Client Findings</h2>
-        <p class="section-sub">Deduplicated across all slots with affected client attribution</p>
+        <h2 class="section-title" data-zh="跨端聚合缺陷列表">Aggregated Cross-Client Findings</h2>
+        <p class="section-sub" data-zh="跨所有槽位去重并标注受影响客户端">Deduplicated across all slots with affected client attribution</p>
       </div>
       <span id="visible-findings-count" class="section-sub mono"></span>
     </div>

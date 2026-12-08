@@ -1,5 +1,7 @@
 # OpenPlaytest Architecture Blueprint
 
+**English** | [简体中文](zh-CN/ARCHITECTURE.md)
+
 ## 1. Design Goals
 
 OpenPlaytest solves four chronic bottlenecks in game QA automation:

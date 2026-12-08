@@ -1,5 +1,7 @@
 # Contributing to OpenPlaytest
 
+**English** | [简体中文](docs/zh-CN/CONTRIBUTING.md)
+
 Thank you for your interest in contributing to **OpenPlaytest**! We welcome bug reports, engine adapters, sentinel improvements, documentation fixes, and pull requests.
 
 ## Development Setup
