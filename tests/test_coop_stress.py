@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 import json
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event, Thread
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -20,15 +20,33 @@ from openplaytest.core.sync import SyncCoordinator
 from openplaytest.types import StepResult
 
 
-def test_sync_coordinator_wait_and_templates() -> None:
+def test_sync_coordinator_emit_wakes_waiting_thread() -> None:
     coordinator = SyncCoordinator()
-    with ThreadPoolExecutor(max_workers=1) as executor:
-        waiting = executor.submit(coordinator.wait, "party", 2.0)
-        event = coordinator.emit(
-            "party", {"id": 17, "room": {"ready": True}}, sender="client-0", role="host"
-        )
-        assert waiting.result(timeout=3.0) == event
+    entered_wait = Event()
+    condition_wait = coordinator._condition.wait
 
+    def signal_and_wait(timeout: float | None = None) -> bool:
+        # emit() must acquire this same condition before it can publish the event.
+        entered_wait.set()
+        return condition_wait(timeout)
+
+    received = []
+    with patch.object(coordinator._condition, "wait", side_effect=signal_and_wait):
+        thread = Thread(target=lambda: received.append(coordinator.wait("party")), daemon=True)
+        thread.start()
+        assert entered_wait.wait(timeout=3.0)
+        event = coordinator.emit("party", {"id": 17})
+        thread.join(timeout=3.0)
+        assert not thread.is_alive()
+
+    assert received == [event]
+
+
+def test_sync_coordinator_reads_pre_emitted_event_and_resolves_templates() -> None:
+    coordinator = SyncCoordinator()
+    event = coordinator.emit(
+        "party", {"id": 17, "room": {"ready": True}}, sender="client-0", role="host"
+    )
     assert coordinator.get("party") == event
     assert coordinator.wait("party", timeout_sec=0.0) == event
     assert coordinator.wait("missing", timeout_sec=0.01) is None

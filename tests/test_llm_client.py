@@ -50,7 +50,7 @@ class LLMClientTest(unittest.TestCase):
     def test_text_completion(self) -> None:
         client = OpenAICompatibleClient(
             LLMClientConfig(
-                base_url="http://example.invalid/v1/",
+                base_url="https://example.invalid/v1/",
                 model="test-model",
                 timeout_sec=4.0,
                 temperature=0.5,
@@ -65,7 +65,7 @@ class LLMClientTest(unittest.TestCase):
             transport.return_value = io.BytesIO(json.dumps(raw).encode("utf-8"))
             response = client.chat_completion(messages, temperature=0.0)
         request = transport.call_args.args[0]
-        self.assertEqual(request.full_url, "http://example.invalid/v1/chat/completions")
+        self.assertEqual(request.full_url, "https://example.invalid/v1/chat/completions")
         self.assertEqual(request.get_method(), "POST")
         self.assertEqual(request.get_header("Content-type"), "application/json")
         self.assertEqual(request.get_header("X-trace"), "test")
@@ -80,6 +80,22 @@ class LLMClientTest(unittest.TestCase):
         self.assertEqual(response.usage, {"total_tokens": 9})
         self.assertGreaterEqual(response.elapsed_sec, 0.0)
         self.assertIsNone(client.calls_remaining)
+
+    def test_non_loopback_http_requires_opt_in(self) -> None:
+        base_url = "http://example.invalid/v1"
+        messages = [{"role": "user", "content": "Hello"}]
+        transport = Mock(return_value=completion("Hi"))
+        with patch.dict("os.environ", {}, clear=True):
+            client = OpenAICompatibleClient(LLMClientConfig(base_url=base_url), transport=transport)
+            with self.assertRaisesRegex(ValueError, "Refusing plaintext HTTP"):
+                client.chat_completion(messages)
+            transport.assert_not_called()
+
+            client = OpenAICompatibleClient(
+                LLMClientConfig(base_url=base_url, allow_insecure_http=True), transport=transport
+            )
+            self.assertEqual(client.chat_completion(messages).content, "Hi")
+        self.assertEqual(transport.call_args.args[0].full_url, f"{base_url}/chat/completions")
 
     def test_multimodal_chat_json(self) -> None:
         transport = Mock(
@@ -208,11 +224,40 @@ class LLMClientTest(unittest.TestCase):
         self.assertEqual(finding.source, "vlm_judge")
         self.assertEqual((finding.first_seen_ts, finding.last_seen_ts), (10.0, 10.0))
 
-    def test_vlm_judge_legacy_patch_handles_network_and_json_errors(self) -> None:
+    def test_vlm_judge_reports_network_error(self) -> None:
+        judge = VLMVisualJudge(VLMJudgeConfig(base_url="http://127.0.0.1:11434/network/v1"))
+        frame = FrameSample(ts=10.0, width=1, height=1, phash="00", image_bytes=b"image")
+        with patch("openplaytest.core.vlm_judge.urlopen", side_effect=OSError("offline")) as transport:
+            self.assertEqual(judge.judge_frame(frame), [])
+        transport.assert_called_once()
+        self.assertEqual(judge.last_status, "unavailable")
+        self.assertIn("offline", judge.last_error)
+
+    def test_vlm_judge_reports_invalid_json(self) -> None:
         judge = VLMVisualJudge(VLMJudgeConfig())
         frame = FrameSample(ts=10.0, width=1, height=1, phash="00", image_bytes=b"image")
-        with patch("openplaytest.core.vlm_judge.urlopen") as transport:
-            transport.side_effect = [OSError("offline"), completion("invalid JSON")]
+        with patch(
+            "openplaytest.core.vlm_judge.urlopen", return_value=completion("invalid JSON")
+        ) as transport:
             self.assertEqual(judge.judge_frame(frame), [])
+        transport.assert_called_once()
+        self.assertEqual(judge.last_status, "unavailable")
+        self.assertIn("No valid JSON object found", judge.last_error)
+
+    def test_vlm_judge_retries_same_frame_after_failed_request(self) -> None:
+        judge = VLMVisualJudge(VLMJudgeConfig(base_url="http://127.0.0.1:11434/recovery/v1"))
+        frame = FrameSample(ts=10.0, width=1, height=1, phash="00", image_bytes=b"image")
+        content = '{"glitches":[{"severity":"P2","title":"Broken UI","detail":"Detail"}]}'
+        with patch(
+            "openplaytest.core.vlm_judge.urlopen",
+            side_effect=[OSError("offline"), completion(content)],
+        ) as transport:
             self.assertEqual(judge.judge_frame(frame), [])
-        self.assertEqual(transport.call_count, 2)
+            transport.assert_called_once()
+            (finding,) = judge.judge_frame(frame)
+            self.assertEqual(transport.call_count, 2)
+            self.assertEqual(judge.judge_frame(frame), [])
+            self.assertEqual(transport.call_count, 2)
+        self.assertEqual(finding.title, "Broken UI")
+        self.assertEqual(judge.last_status, "available")
+        self.assertEqual(judge.last_error, "")

@@ -51,11 +51,13 @@ class _SnapshotAdapter:
         elements = _ui_elements()
         if self.scene == "Bag":
             elements.append(UIElement("bag_contents", "panel"))
+        elif self.scene == "Map":
+            elements.append(UIElement("map_contents", "panel"))
         return elements
 
     def invoke_action(self, action: str, params: dict) -> dict:
         self.events.append("invoke_action")
-        self.scene = "Bag"
+        self.scene = {"btn_bag": "Bag", "map": "Map"}[params["target_id"]]
         return {"ok": True, "action": action, "params": params}
 
 
@@ -188,6 +190,7 @@ class InspectorWebServerTests(TestCase):
         rpc.start()
         self.addCleanup(rpc.stop)
         self.client = L2AdapterClient(port=rpc.port, timeout_sec=2)
+        self.addCleanup(self.client.close)
         self.client.ping()
         self.web = self.enter_web_server()
 
@@ -197,10 +200,14 @@ class InspectorWebServerTests(TestCase):
         self.addCleanup(web.__exit__, None, None, None)
         return web
 
-    def request(self, method: str, path: str, body: dict | None = None) -> tuple[int, dict]:
+    def request(
+        self, method: str, path: str, body: dict | None = None, *, include_origin: bool = True
+    ) -> tuple[int, dict]:
         connection = HTTPConnection("127.0.0.1", self.web.port, timeout=2)
         try:
             headers = {"Content-Type": "application/json"} if body is not None else {}
+            if method == "POST" and include_origin:
+                headers["Origin"] = self.web.url
             connection.request(method, path, None if body is None else json.dumps(body), headers)
             response = connection.getresponse()
             return response.status, json.loads(response.read())
@@ -239,18 +246,33 @@ class InspectorWebServerTests(TestCase):
         self.assertFalse(data["ok"])
 
     def test_invoke_accepts_both_payload_forms_and_returns_refreshed_data(self) -> None:
-        for body in (
-            {"action": "click", "params": {"target_id": "btn_bag"}},
-            {"op": "click", "target_id": "btn_bag"},
+        for body, target, scene, contents in (
+            (
+                {"action": "click", "params": {"target_id": "btn_bag"}},
+                "btn_bag",
+                "Bag",
+                "bag_contents",
+            ),
+            ({"op": "click", "target_id": "map"}, "map", "Map", "map_contents"),
         ):
             with self.subTest(body=body):
                 status, data = self.request("POST", "/api/invoke", body)
                 self.assertEqual(status, 200)
                 self.assertTrue(data["ok"])
                 self.assertEqual(data["result"]["action"], "click")
-                self.assertEqual(data["result"]["params"], {"target_id": "btn_bag"})
-                self.assertEqual(data["state"]["scene"], "Bag")
-                self.assertEqual(data["elements"][-1]["id"], "bag_contents")
+                self.assertEqual(data["result"]["params"], {"target_id": target})
+                self.assertEqual(data["state"]["scene"], scene)
+                self.assertEqual(data["elements"][-1]["id"], contents)
+
+    def test_invoke_rejects_post_without_origin_or_token(self) -> None:
+        status, data = self.request(
+            "POST", "/api/invoke", {"op": "click", "target_id": "btn_bag"}, include_origin=False
+        )
+        self.assertEqual(status, 403)
+        self.assertFalse(data["ok"])
+        state_status, state = self.request("GET", "/api/state")
+        self.assertEqual(state_status, 200)
+        self.assertEqual(state["state"]["scene"], "Town")
 
     def test_rejects_non_loopback_host(self) -> None:
         with self.assertRaisesRegex(ValueError, "loopback"):

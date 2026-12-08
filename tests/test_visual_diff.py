@@ -7,6 +7,7 @@ import math
 import struct
 import zlib
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -55,7 +56,14 @@ def test_png_round_trip_with_pillow() -> None:
         pytest.skip("Pillow is optional")
     rgb = bytes(range(18))
     encoded = encode_png_rgb(3, 2, rgb)
-    assert decode_png_rgb(encoded) == _decode_png_rgb_pure(encoded) == (3, 2, rgb)
+    with (
+        patch.object(visual_diff._PIL_IMAGE, "open", wraps=visual_diff._PIL_IMAGE.open) as open_image,
+        patch.object(visual_diff, "_decode_png_rgb_pure", wraps=_decode_png_rgb_pure) as fallback,
+    ):
+        decoded = decode_png_rgb(encoded)
+    open_image.assert_called_once()
+    fallback.assert_not_called()
+    assert decoded == _decode_png_rgb_pure(encoded) == (3, 2, rgb)
 
 
 @pytest.mark.parametrize(

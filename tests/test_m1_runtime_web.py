@@ -2,13 +2,17 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 from http import HTTPStatus
 from http.client import HTTPConnection
 from io import BytesIO
 from pathlib import Path
+from queue import Empty, Queue
+from threading import Thread
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -65,6 +69,8 @@ def _request(
 ) -> tuple[int, bytes]:
     connection = HTTPConnection("127.0.0.1", port, timeout=2)
     try:
+        if body is not None:
+            headers.setdefault("Content-Type", "application/json")
         connection.request(method, path, None if body is None else json.dumps(body), headers)
         response = connection.getresponse()
         return response.status, response.read()
@@ -72,11 +78,35 @@ def _request(
         connection.close()
 
 
+def _file_tree(root: Path) -> dict:
+    entries = {
+        path.relative_to(root): (
+            ("symlink", path.readlink()) if path.is_symlink()
+            else ("directory", path.stat().st_mtime_ns) if path.is_dir()
+            else ("file", path.read_bytes(), path.stat().st_mtime_ns)
+        )
+        for path in root.rglob("*")
+    }
+    entries[Path(".")] = ("directory", root.stat().st_mtime_ns)
+    return entries
+
+
+def _assert_rejected(root, spy, expected_status, *args, **headers):
+    before = _file_tree(root)
+    calls = spy.call_count if spy is not None else None
+    assert _request(*args, **headers)[0] == expected_status
+    assert _file_tree(root) == before
+    if spy is not None:
+        assert spy.call_count == calls
+
+
 @pytest.mark.parametrize("console", ["inspector", "recorder"])
 def test_web_servers_guard_host_origin_and_body(console: str, tmp_path: Path) -> None:
+    invoke = None
     if console == "inspector":
+        invoke = Mock(return_value={"ok": True})
         adapter = SimpleNamespace(
-            invoke_action=lambda action, params: {"ok": True},
+            invoke_action=invoke,
             get_state=lambda: SimpleNamespace(to_dict=lambda: {}),
             dump_ui=lambda: [],
         )
@@ -84,30 +114,54 @@ def test_web_servers_guard_host_origin_and_body(console: str, tmp_path: Path) ->
         endpoint = "/api/invoke"
         payload = {"action": "click"}
     else:
-        server = RecorderWebServer(LiveRecorderSession(None, out_path=tmp_path / "demo.toml"))
+        output = tmp_path / "recordings" / "demo.toml"
+        session = LiveRecorderSession(None, out_path=output)
+        server = RecorderWebServer(session)
         endpoint = "/api/save"
-        payload = {}
+        payload = {"out_path": "rejected/side-effect.toml"}
+        output.parent.mkdir()
+        output.write_bytes(b"# existing recording\n")
 
     with server as web:
         port = web.port
         for name in ("localhost", "127.0.0.1"):
             host = f"{name}:{port}"
             origin = f"http://{host}"
-            assert _request(port, "GET", "/", Host=host, Origin=origin)[0] == 200
-            assert _request(port, "POST", endpoint, payload, Host=host, Origin=origin)[0] == 200
-            status, _ = _request(
-                port,
-                "POST",
-                endpoint,
+            status, page = _request(port, "GET", "/", Host=host, Origin=origin)
+            assert status == 200
+            token = re.search(rb'window\.__OPENPLAYTEST_CSRF_TOKEN__ = "([^"]+)"', page)
+            assert token is not None
+            valid_payload = payload if invoke is not None else {}
+            assert _request(port, "POST", endpoint, valid_payload, Host=host, Origin=origin)[0] == 200
+            assert _request(
+                port, "POST", endpoint, valid_payload, Host=host,
+                **{"X-OpenPlaytest-Token": token[1].decode("ascii")},
+            )[0] == 200
+            _assert_rejected(
+                tmp_path, invoke, 413, port, "POST", endpoint, payload,
                 Host=host,
                 Origin=origin,
                 **{"Content-Length": str(MAX_LOCAL_HTTP_BODY_BYTES + 1)},
             )
-            assert status == 413
-            assert _request(port, "POST", endpoint, {}, Host=host, Origin="null")[0] == 403
-        assert _request(port, "GET", "/", Host=f"foreign.invalid:{port}")[0] == 403
-        assert _request(port, "POST", endpoint, {}, Host=f"foreign.invalid:{port}")[0] == 403
-        assert _request(port, "POST", endpoint, {}, Origin="https://foreign.invalid")[0] == 403
+            _assert_rejected(
+                tmp_path, invoke, 403, port, "POST", endpoint, payload, Host=host, Origin="null"
+            )
+            _assert_rejected(
+                tmp_path, invoke, 403, port, "POST", endpoint, payload, Host=host,
+                **{"X-OpenPlaytest-Token": "wrong-token"},
+            )
+        foreign = f"foreign.invalid:{port}"
+        _assert_rejected(tmp_path, invoke, 403, port, "GET", "/", Host=foreign)
+        _assert_rejected(tmp_path, invoke, 403, port, "POST", endpoint, payload, Host=foreign)
+        _assert_rejected(
+            tmp_path, invoke, 403, port, "POST", endpoint, payload, Origin="https://foreign.invalid"
+        )
+        if invoke is not None:
+            assert invoke.call_count == 4
+            assert all(call.args == ("click", {}) for call in invoke.call_args_list)
+        else:
+            assert output.read_text(encoding="utf-8") == session.to_toml()
+            assert not (output.parent / "rejected").exists()
 
 
 def test_recorder_save_sandbox_and_nested_output(tmp_path: Path) -> None:
@@ -115,13 +169,16 @@ def test_recorder_save_sandbox_and_nested_output(tmp_path: Path) -> None:
     outside = tmp_path / "outside.toml"
     session = LiveRecorderSession(None, out_path=output)
     with RecorderWebServer(session) as web:
+        headers = {"Origin": web.url}
         for path in ("../outside.toml", "nested/../inside.toml", str(outside)):
-            assert _request(web.port, "POST", "/api/save", {"out_path": path})[0] == 403
-        assert _request(web.port, "POST", "/api/save", {"out_path": "inside.txt"})[0] == 400
-        assert _request(web.port, "POST", "/api/save", {})[0] == 200
+            _assert_rejected(
+                tmp_path, None, 403, web.port, "POST", "/api/save", {"out_path": path}, **headers
+            )
+        assert _request(web.port, "POST", "/api/save", {"out_path": "inside.txt"}, **headers)[0] == 400
+        assert _request(web.port, "POST", "/api/save", {}, **headers)[0] == 200
         nested = output.parent / "nested" / "deeper" / "inside.toml"
         for path in ("nested/deeper/inside.toml", str(nested)):
-            status, body = _request(web.port, "POST", "/api/save", {"out_path": path})
+            status, body = _request(web.port, "POST", "/api/save", {"out_path": path}, **headers)
             assert status == 200
             assert Path(json.loads(body)["path"]) == nested.resolve()
             assert nested.read_text(encoding="utf-8") == session.to_toml()
@@ -140,7 +197,10 @@ def test_recorder_save_rejects_symlink_escape(tmp_path: Path) -> None:
         pytest.skip("Directory symlinks are unavailable")
     session = LiveRecorderSession(None, out_path=directory / "default.toml")
     with RecorderWebServer(session) as web:
-        assert _request(web.port, "POST", "/api/save", {"out_path": "link/escape.toml"})[0] == 403
+        _assert_rejected(
+            tmp_path, None, 403, web.port, "POST", "/api/save",
+            {"out_path": "link/escape.toml"}, Origin=web.url,
+        )
     assert not (outside / "escape.toml").exists()
 
 
@@ -170,18 +230,46 @@ def test_process_tree_rss_current_process() -> None:
 )
 def test_process_tree_rss_includes_child() -> None:
     parent_rss = get_process_tree_rss_mb(os.getpid())
-    with subprocess.Popen(
-        [sys.executable, "-c", "print('ready', flush=True); input()"],
+    buffer_mib = 16
+    program = (
+        f"buffer = bytearray({buffer_mib} * 1024 * 1024)\n"
+        "for offset in range(0, len(buffer), 4096):\n"
+        "    buffer[offset] = 1\n"
+        "print('ready', flush=True)\n"
+        "input()\n"
+    )
+    child = subprocess.Popen(
+        [sys.executable, "-c", program],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
-    ) as child:
+    )
+    try:
+        assert child.stdout is not None
+        ready = Queue()
+        reader = Thread(target=lambda: ready.put(child.stdout.readline()), daemon=True)
+        reader.start()
         try:
-            assert child.stdout is not None
-            assert child.stdout.readline().strip() == b"ready"
-            child_rss = get_process_tree_rss_mb(child.pid)
-            tree_rss = get_process_tree_rss_mb(os.getpid())
-            assert parent_rss is not None and child_rss is not None and tree_rss is not None
-            assert tree_rss >= parent_rss + child_rss * 0.5
-        finally:
+            line = ready.get(timeout=5.0)
+        except Empty:
+            pytest.fail("Child did not report readiness within 5 seconds")
+        assert line.strip() == b"ready"
+        child_rss = get_process_tree_rss_mb(child.pid)
+        tree_rss = get_process_tree_rss_mb(os.getpid())
+        assert child_rss is not None and child_rss >= buffer_mib
+        assert parent_rss is not None and tree_rss is not None
+        # Allow a small sampling difference while requiring the known resident allocation.
+        assert tree_rss - parent_rss >= buffer_mib - 2
+    finally:
+        try:
             if child.poll() is None:
+                child.terminate()
+            try:
+                child.wait(timeout=2.0)
+            except subprocess.TimeoutExpired:
                 child.kill()
+                child.wait(timeout=2.0)
+        finally:
+            if child.stdin is not None:
+                child.stdin.close()
+            if child.stdout is not None:
+                child.stdout.close()

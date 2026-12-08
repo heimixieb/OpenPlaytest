@@ -164,36 +164,49 @@ class LiveRecorderTests(unittest.TestCase):
         with RecorderWebServer(self.session, port=0) as web:
             self.assertEqual(web.url, f"http://127.0.0.1:{web.port}")
             connection = HTTPConnection("127.0.0.1", web.port, timeout=2)
-            self.addCleanup(connection.close)
 
             def request(method: str, path: str, body: dict[str, Any] | None = None) -> Any:
-                if body is None:
-                    connection.request(method, path)
-                else:
-                    connection.request(
-                        method, path, json.dumps(body), {"Content-Type": "application/json"}
-                    )
+                headers = {"Origin": web.url} if method == "POST" else {}
+                if body is not None:
+                    headers["Content-Type"] = "application/json"
+                connection.request(method, path, None if body is None else json.dumps(body), headers)
                 response = connection.getresponse()
                 content = response.read()
                 self.assertEqual(response.status, 200, content)
                 return json.loads(content) if path.startswith("/api/") else content
 
-            self.assertTrue(request("GET", "/"))
-            status = request("GET", "/api/status")
-            self.assertTrue(status["ok"])
-            self.assertEqual(status["state"]["scene"], "town")
-            self.assertEqual(status["elements"][0]["id"], "btn_bag")
-            self.assertEqual(status["steps"], [])
-            self.assertEqual(status["output_path"], str(self.session.out_path))
+            try:
+                self.assertTrue(request("GET", "/"))
+                status = request("GET", "/api/status")
+                self.assertTrue(status["ok"])
+                self.assertEqual(status["state"]["scene"], "town")
+                self.assertEqual(status["elements"][0]["id"], "btn_bag")
+                self.assertEqual(status["steps"], [])
+                self.assertEqual(status["output_path"], str(self.session.out_path))
 
-            recorded = request("POST", "/api/action", {"op": "snapshot"})
-            self.assertTrue(recorded["ok"])
-            self.assertEqual(recorded["step"], {"op": "snapshot", "label": "snap_1"})
-            self.assertEqual(request("POST", "/api/undo")["steps"], [])
+                recorded = request("POST", "/api/action", {"op": "snapshot"})
+                self.assertTrue(recorded["ok"])
+                self.assertEqual(recorded["step"], {"op": "snapshot", "label": "snap_1"})
+                self.assertEqual(request("POST", "/api/undo")["steps"], [])
 
-            recorded = request("POST", "/api/action", {"op": "wait", "seconds": 1.5})
-            path = self.session.out_path.with_name("web-recording.toml")
-            saved = request("POST", "/api/save", {"out_path": str(path)})
-            self.assertEqual(saved, {"ok": True, "path": str(path), "steps_count": 1})
-            self.assertEqual(path.read_text(encoding="utf-8"), recorded["toml"])
-            self.assertEqual(request("POST", "/api/clear")["steps"], [])
+                recorded = request("POST", "/api/action", {"op": "wait", "seconds": 1.5})
+                path = self.session.out_path.with_name("web-recording.toml")
+                saved = request("POST", "/api/save", {"out_path": str(path)})
+                self.assertEqual(saved, {"ok": True, "path": str(path), "steps_count": 1})
+                self.assertEqual(path.read_text(encoding="utf-8"), recorded["toml"])
+                self.assertEqual(request("POST", "/api/clear")["steps"], [])
+
+                baseline = request("POST", "/api/poll_waits")
+                self.state["scene"] = "inventory"
+                status = request("GET", "/api/status")
+                self.assertEqual(status["state"]["scene"], "inventory")
+                self.assertEqual(status["steps"], [])
+                self.assertEqual(status["version"], baseline["version"])
+                self.assertEqual(self.session.steps, [])
+                waits = request("POST", "/api/poll_waits")
+                self.assertEqual(
+                    waits["steps"],
+                    [{"op": "wait_for_scene", "scene": "inventory", "timeout_sec": 5.0}],
+                )
+            finally:
+                connection.close()

@@ -1,6 +1,6 @@
 import json
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import openplaytest
 from openplaytest.brains.mcp_server import PlaytestMCPServer
@@ -146,19 +146,28 @@ class MCPDualStackTests(unittest.TestCase):
         self.server.input_driver.click.assert_called_once()
 
     def test_wait_for_polls_until_all_conditions_match(self):
+        panel = {"extra": {"open_panels": ["inventory"]}}
         self.adapter.get_state.return_value.to_dict.side_effect = [
-            {"scene": "lobby"}, {"scene": "game", "extra": {"open_panels": ["inventory"]}},
+            {"scene": "lobby", **panel},  # Scene alone fails.
+            {"scene": "game"},          # Panel alone fails.
+            {"scene": "game", **panel}, # Element alone fails.
+            {"scene": "game", **panel},
         ]
-        self.adapter.dump_ui.return_value = [{"id": "equip"}]
+        equip = [{"id": "equip"}]
+
+        def elements_for_round():
+            return [] if self.adapter.get_state.call_count == 3 else equip
+
+        self.adapter.dump_ui.side_effect = elements_for_round
         with (
-            patch("openplaytest.brains.mcp_server.time.monotonic", side_effect=[0.0, 0.0]),
+            patch("openplaytest.brains.mcp_server.time.monotonic", side_effect=[0.0, 0.0, 0.5, 1.0]),
             patch("openplaytest.brains.mcp_server.time.sleep") as sleep,
         ):
             self.assertEqual(self.call("wait_for", {
                 "scene": "game", "panel": "inventory", "element": "equip", "poll_interval_sec": 0.5,
             }), ({"ok": True}, False))
-        sleep.assert_called_once_with(0.5)
-        self.adapter.get_state.assert_called()
+        self.assertEqual(sleep.call_args_list, [call(0.5)] * 3)
+        self.assertEqual(self.adapter.get_state.call_count, 4)
 
     def test_wait_for_clamps_timeout_to_thirty_seconds(self):
         self.adapter.get_state.return_value.to_dict.return_value = {"scene": "lobby"}
@@ -178,9 +187,19 @@ class MCPDualStackTests(unittest.TestCase):
         self.server.input_driver = driver
         self.assertEqual(self.call("move_keys", {"keys": ["w", "d"], "seconds": 60}), ({"ok": True}, False))
         driver.hold_keys.assert_called_once_with(["w", "d"], 10.0)
-        self.assertEqual(self.call("move_keys", {"keys": ["w"], "seconds": -1}), ({"ok": True}, False))
-        driver.press_keys.assert_called_once_with(["w"])
-        self.assertTrue(self.call("move_keys", {"keys": ["w", 1], "seconds": 1})[1])
+        driver.press_keys.assert_not_called()
+        for seconds in (0, -1):
+            with self.subTest(seconds=seconds):
+                driver.reset_mock()
+                self.assertEqual(self.call("move_keys", {"keys": ["w"], "seconds": seconds}), ({"ok": True}, False))
+                driver.press_keys.assert_called_once_with(["w"])
+                driver.hold_keys.assert_not_called()
+        for keys in ([], ["w", 1], [""]):
+            with self.subTest(keys=keys):
+                driver.reset_mock()
+                self.assertTrue(self.call("move_keys", {"keys": keys, "seconds": 1})[1])
+                driver.hold_keys.assert_not_called()
+                driver.press_keys.assert_not_called()
 
     def test_move_keys_supports_press_only_driver(self):
         driver = Mock(spec=["press_keys"])

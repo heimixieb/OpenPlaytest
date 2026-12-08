@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from base64 import b64decode
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -85,30 +86,34 @@ class TestReproVerification(TestCase):
             select_target_finding(data, "inventory-")
 
     def test_candidate_verdicts(self) -> None:
-        finding = _finding()
+        finding = _finding(source="client", sample_message="Inventory did not refresh")
         _write_baseline(self.baseline, finding)
         same = SimpleNamespace(**finding)
         new_fingerprint = SimpleNamespace(**{**finding, "fingerprint": "new-format"})
         startup_failure = StepResult("connect_adapter", False, 0.1)
-        for candidates, steps, verdict in (
-            ([same], [], STATUS_STILL_REPRODUCING),
-            ([new_fingerprint], [], STATUS_STILL_REPRODUCING),
-            ([], [], STATUS_VERIFIED_FIXED),
-            ([], [startup_failure], STATUS_INCONCLUSIVE),
+        completed_steps = [StepResult("invoke", True, 0.1), StepResult("wait", True, 0.2)]
+        for candidates, steps, ok, verdict in (
+            ([same], completed_steps, True, STATUS_STILL_REPRODUCING),
+            ([new_fingerprint], completed_steps, True, STATUS_STILL_REPRODUCING),
+            ([], completed_steps, True, STATUS_VERIFIED_FIXED),
+            ([], [startup_failure], False, STATUS_INCONCLUSIVE),
         ):
             with self.subTest(verdict=verdict, findings=candidates):
                 patrol = SimpleNamespace(
-                    findings=candidates, steps=steps, run_id="candidate", output_dir="run-dir"
+                    findings=candidates, steps=steps, ok=ok, run_id="candidate", output_dir="run-dir"
                 )
-                factory = Mock(return_value=Mock(**{"run.return_value": patrol}))
+                orch = Mock(**{"run.return_value": patrol})
+                factory = Mock(return_value=orch)
                 result = verify_reproduction(
                     self.baseline, self.cfg, orchestrator_factory=factory
                 )
+                factory.assert_called_once()
+                orch.run.assert_called_once()
                 self.assertEqual(result.status, verdict)
                 self.assertEqual(result.matched_fingerprints, [f.fingerprint for f in candidates])
                 self.assertEqual(result.repro_source, "patrol_result.json:repro_actions")
-                self.assertEqual(result.steps_replayed, 0 if steps else 2)
-                if steps:
+                self.assertEqual(result.steps_replayed, 2 if ok else 0)
+                if not ok:
                     self.assertIn("connect_adapter", result.detail)
                 candidate_cfg = factory.call_args.args[0]
                 self.assertEqual(candidate_cfg.brain.kind, "scripted")
@@ -123,6 +128,19 @@ class TestReproVerification(TestCase):
         self.assertEqual(self.cfg.brain.kind, "mcp")
         self.assertTrue(self.cfg.blackbox.relogin_deadlock_check)
         self.assertEqual(self.cfg.brain.script_steps, [])
+
+    def test_aborted_candidate_without_steps_is_inconclusive(self) -> None:
+        _write_baseline(self.baseline, _finding())
+        patrol = SimpleNamespace(
+            findings=[], steps=[], ok=False, aborted=True, run_id="candidate", output_dir="run-dir"
+        )
+        orch = Mock(**{"run.return_value": patrol})
+        result = verify_reproduction(
+            self.baseline, self.cfg, orchestrator_factory=Mock(return_value=orch)
+        )
+        orch.run.assert_called_once()
+        self.assertEqual(result.status, STATUS_INCONCLUSIVE)
+        self.assertEqual(result.steps_replayed, 0)
 
     def test_empty_repro_is_inconclusive_without_running_patrol(self) -> None:
         _write_baseline(self.baseline, _finding(repro_actions=[]))
@@ -141,15 +159,26 @@ class TestReproVerification(TestCase):
         ]
         trace.write_text("".join(json.dumps(event) + "\n" for event in events), encoding="utf-8")
         _write_baseline(self.baseline, _finding(replay_path=trace.name))
-        patrol = SimpleNamespace(findings=[], steps=[], run_id="candidate", output_dir="run-dir")
-        factory = Mock(return_value=Mock(**{"run.return_value": patrol}))
+        patrol = SimpleNamespace(
+            findings=[],
+            steps=[StepResult("move_keys", True, 0.2), StepResult("wait", True, 0.2)],
+            ok=True,
+            run_id="candidate",
+            output_dir="run-dir",
+        )
+        orch = Mock(**{"run.return_value": patrol})
+        factory = Mock(return_value=orch)
         config_path = self.root / "config.json"
         config_path.write_text("{}", encoding="utf-8")
         out_dir = self.root / "reports"
         result = verify_reproduction(
             self.baseline, config_path, out_dir=out_dir, orchestrator_factory=factory
         )
+        factory.assert_called_once()
+        orch.run.assert_called_once()
         self.assertEqual(result.repro_source, str(trace))
+        self.assertEqual(result.status, STATUS_VERIFIED_FIXED)
+        self.assertEqual(result.steps_replayed, 2)
         cfg = factory.call_args.args[0]
         self.assertEqual(cfg.report.output_dir, str(out_dir))
         self.assertEqual(
@@ -197,13 +226,43 @@ class TestTriage(TestCase):
         self.assertEqual(evidence["repro_actions"], findings[2]["repro_actions"][:12])
 
     def test_invalid_responses_preserve_items_and_continue(self) -> None:
-        client, _ = _offline_client("invalid JSON", "{}", json.dumps(_TRIAGE_REPLY))
-        results = triage_findings([_finding(), _finding(), _finding()], client=client)
-        self.assertEqual(len(results), 3)
+        client, transport = _offline_client("invalid JSON", "{}", json.dumps(_TRIAGE_REPLY))
+        fingerprints = ["bad-json", "missing-fields", "valid-reply"]
+        findings = [_finding(fingerprint=fingerprint) for fingerprint in fingerprints]
+        results = triage_findings(findings, client=client)
+        self.assertEqual([item.fingerprint for item in results], fingerprints)
+        self.assertEqual(transport.call_count, 3)
         self.assertTrue(all(item.is_hypothesis for item in results))
-        self.assertIn("JSON", results[0].error)
-        self.assertIn("suspected_root_cause", results[1].error)
-        self.assertEqual(results[2].error, "")
+        by_fingerprint = {item.fingerprint: item for item in results}
+        self.assertIn("JSON", by_fingerprint["bad-json"].error)
+        self.assertIn("suspected_root_cause", by_fingerprint["missing-fields"].error)
+        self.assertEqual(by_fingerprint["valid-reply"].error, "")
+        self.assertEqual(
+            by_fingerprint["valid-reply"].suspected_root_cause, _TRIAGE_REPLY["suspected_root_cause"]
+        )
+
+    def test_screenshots_stay_private_and_baseline_is_unchanged(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            baseline = root / "patrol_result.json"
+            _write_baseline(baseline, _finding(meta={"existing": "value"}, screenshot_path="shot.png"))
+            (root / "shot.png").write_bytes(b"image bytes")
+            original = baseline.read_bytes()
+
+            for settings in ({}, {"cfg": {"send_screenshot": False}}):
+                for dest in (root / "triage", root):
+                    with self.subTest(settings=settings, dest=dest):
+                        self.assertEqual(baseline.read_bytes(), original)
+                        client, transport = _offline_client(json.dumps(_TRIAGE_REPLY))
+                        result = triage_run(
+                            baseline, client=client, out_dir=dest, update_report=False, **settings
+                        )
+                        self.assertTrue(result["ok"])
+                        transport.assert_called_once()
+                        sent = json.loads(transport.call_args.args[0].data)
+                        for message in sent["messages"]:
+                            self.assertIsInstance(message["content"], str)
+                        self.assertEqual(baseline.read_bytes(), original)
 
     def test_triage_run_writes_reports_and_enriches_patrol_copy(self) -> None:
         temp_dir = TemporaryDirectory()
@@ -211,7 +270,11 @@ class TestTriage(TestCase):
         root = Path(temp_dir.name)
         baseline = root / "patrol_result.json"
         _write_baseline(baseline, _finding(meta={"existing": "value"}, screenshot_path="shot.png"))
-        (root / "shot.png").write_bytes(b"image bytes")
+        png_base64 = (
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ"
+            "AAAADUlEQVR4nGNgYGBgAAAABQABpfZFQAAAAABJRU5ErkJggg=="
+        )
+        (root / "shot.png").write_bytes(b64decode(png_base64))
         client, transport = _offline_client(json.dumps(_TRIAGE_REPLY))
         dest = root / "triage"
         result = triage_run(baseline, cfg={"send_screenshot": True}, client=client, out_dir=dest)
@@ -226,4 +289,4 @@ class TestTriage(TestCase):
         )
         sent = json.loads(transport.call_args.args[0].data)
         image = sent["messages"][-1]["content"][1]["image_url"]["url"]
-        self.assertEqual(image, "data:image/png;base64,aW1hZ2UgYnl0ZXM=")
+        self.assertEqual(image, f"data:image/png;base64,{png_base64}")

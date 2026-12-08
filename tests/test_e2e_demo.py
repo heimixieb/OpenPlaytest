@@ -70,5 +70,14 @@ class DemoCLITests(unittest.TestCase):
             self.assertEqual(cli.main(["guardrail", str(release)]), 0)
         self.assertEqual(
             json.loads(stdout.getvalue()),
-            {"ok": True, "scanned_files": 1, "violations": []},
+            {
+                "ok": True,
+                "scanned_files": 1,
+                "files_scanned": 1,
+                "violations": [],
+                "skipped_files": 0,
+                "skipped_reasons": {},
+                "truncated": False,
+                "diagnostics": [],
+            },
         )

@@ -2,9 +2,53 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import pytest
+
 from openplaytest.config import InvariantRule, SentinelConfig, load_config, tomllib
 from openplaytest.core.sentinels import SentinelEngine
 from openplaytest.types import FindingCategory, GameStateSnapshot, Severity
+
+
+@pytest.mark.parametrize(
+    ("op", "expected_statuses"),
+    [
+        ("gt", ("violated", "violated", "passed")),
+        ("gte", ("violated", "passed", "passed")),
+        ("lt", ("passed", "violated", "violated")),
+        ("lte", ("passed", "passed", "violated")),
+        ("eq", ("violated", "passed", "violated")),
+        ("ne", ("passed", "violated", "passed")),
+        ("gte_field", ("violated", "passed", "passed")),
+        ("lte_field", ("passed", "passed", "violated")),
+        ("unchanged_across_relogin", ("violated", "passed", "violated")),
+    ],
+)
+@pytest.mark.parametrize("actual", [9, 10, 11], ids=["below", "equal", "above"])
+def test_invariant_operator_boundaries(op, expected_statuses, actual):
+    name = "Value invariant"
+    operand = {"other_field": "extra.limit"} if op.endswith("_field") else {"value": 10}
+    if op == "unchanged_across_relogin":
+        operand = {}
+    rule = InvariantRule(name, "extra.value", op, **operand)
+    engine = SentinelEngine(SentinelConfig(invariants=[rule]))
+    snapshot = GameStateSnapshot(ts=2, extra={"value": actual, "limit": 10})
+    if op == "unchanged_across_relogin":
+        engine.capture_relogin_baseline(GameStateSnapshot(ts=1, extra={"value": 10}))
+        findings = engine.verify_relogin_invariants(snapshot)
+    else:
+        findings = engine.observe(state=snapshot)
+
+    status = expected_statuses[actual - 9]
+    telemetry = engine.telemetry_summary()
+    assert telemetry["invariant_rule_status"] == {name: status}
+    assert telemetry["unevaluable_rules"] == {}
+    if status == "violated":
+        finding, = findings
+        assert finding.category == FindingCategory.INVARIANT_VIOLATION
+        assert finding.title == f"Invariant violated: {name}"
+        assert "extra.value" in finding.sample_message
+    else:
+        assert findings == []
 
 
 class TestInvariantSentinel(unittest.TestCase):
@@ -106,10 +150,25 @@ severity = "P2"
         self.assertEqual(engine.observe(state=partial), [])
         engine.capture_relogin_baseline(partial)
         self.assertEqual(engine.verify_relogin_invariants(partial), [])
+        telemetry = engine.telemetry_summary()
+        self.assertEqual(telemetry["invariant_rule_status"], {
+            rule.name: "unevaluable" for rule in rules
+        })
+        self.assertEqual(telemetry["unevaluable_rules"], {
+            "Unknown root": "Missing field: unknown",
+            "Nested index": "Missing field: extra.inventory.3.count",
+            "HP cap": "Missing comparison field: extra.max_hp",
+            "Gold persisted": "Missing baseline field: extra.gold",
+        })
 
-        engine.capture_relogin_baseline(GameStateSnapshot(ts=2.0, extra={"gold": 10}))
-        finding, = engine.verify_relogin_invariants(partial)
-        self.assertIn("<missing>", finding.sample_message)
+        relogin = SentinelEngine(SentinelConfig(invariants=[rules[-1]]))
+        relogin.capture_relogin_baseline(GameStateSnapshot(ts=2.0, extra={"gold": 10}))
+        self.assertEqual(relogin.verify_relogin_invariants(partial), [])
+        telemetry = relogin.telemetry_summary()
+        self.assertEqual(telemetry["invariant_rule_status"], {"Gold persisted": "unevaluable"})
+        self.assertEqual(telemetry["unevaluable_rules"], {
+            "Gold persisted": "Missing relogin field: extra.gold",
+        })
 
     def test_clean_snapshot_and_relogin_produce_no_findings(self):
         rules = [

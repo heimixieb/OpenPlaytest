@@ -1,4 +1,5 @@
 import json
+import re
 import shlex
 from datetime import datetime, timezone
 
@@ -95,7 +96,44 @@ def test_default_export_budgets_for_startup_burst(burst, tmp_path):
         assert markdown.count("<details>") == markdown.count("</details>")
 
 
-def test_export_run_overrides_and_fingerprint_selection(burst, tmp_path):
+@pytest.mark.parametrize(
+    ("render", "char_budget", "byte_budget"),
+    [(exporter.export_github_issue, 60_000, 65_536), (exporter.export_agent_brief, 80_000, 81_920)],
+)
+def test_multibyte_export_respects_budgets_and_closes_fences(
+    burst, tmp_path, render, char_budget, byte_budget,
+):
+    line = "汉字😀" * 125 + " " + chr(96) * 3
+    findings = [
+        {**finding, "sample_message": line, "client_context": [line] * 30,
+         "server_context": [line] * 30}
+        for finding in burst["findings"][:18]
+    ]
+    data = {**burst, "findings": findings}
+    markdown = render(data, tmp_path, max_findings=len(findings))
+    assert "汉字😀" in markdown
+    assert "Export truncated" in markdown
+
+    fence = None
+    closed = 0
+    for output_line in markdown.splitlines():
+        marker = re.fullmatch(r"(\x60{3,})(\w*)", output_line)
+        if marker is None:
+            continue
+        if fence is None:
+            fence = marker[1]
+        else:
+            assert marker[1] == fence and marker[2] == ""
+            fence = None
+            closed += 1
+    assert fence is None
+    assert closed > 0
+    assert markdown.count("<details>") == markdown.count("</details>")
+    assert len(markdown) <= char_budget
+    assert len(markdown.encode("utf-8", errors="strict")) <= byte_budget
+
+
+def test_export_run_overrides(burst, tmp_path):
     result = tmp_path / "patrol_result.json"
     result.write_text(json.dumps(burst), encoding="utf-8")
     out = tmp_path / "reports" / "brief.md"
@@ -106,13 +144,26 @@ def test_export_run_overrides_and_fingerprint_selection(burst, tmp_path):
     assert out.read_text(encoding="utf-8") == markdown
     assert markdown.count("48 context line(s) omitted") == 2
     assert "59 finding(s) omitted" in markdown
-    last = burst["findings"][-1]
-    issue, _ = exporter.export_run(
-        result, fmt="github-issue", finding_fingerprint=last["fingerprint"], max_chars=250
+
+
+def test_export_run_selects_only_the_requested_fingerprint(tmp_path):
+    common = {"severity": "P1", "category": "client_error"}
+    other = {**common, "fingerprint": "alpha", "title": "Inventory stall",
+             "sample_message": "The inventory grid froze"}
+    target = {**common, "fingerprint": "beta", "title": "Audio dropout",
+              "sample_message": "The sound mixer went silent"}
+    result = tmp_path / "patrol_result.json"
+    result.write_text(
+        json.dumps({"run_id": "fingerprint-selection", "findings": [other, target]}),
+        encoding="utf-8",
     )
-    assert len(issue) <= 250
-    assert last["title"] in issue
-    assert "Export truncated" in issue
+    issue, _ = exporter.export_run(
+        result, fmt="github-issue", finding_fingerprint=target["fingerprint"]
+    )
+    assert target["title"] in issue
+    assert target["sample_message"] in issue
+    assert other["title"] not in issue
+    assert other["sample_message"] not in issue
 
 
 def test_pr_summary_details(burst):

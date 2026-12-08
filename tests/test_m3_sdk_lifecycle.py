@@ -14,6 +14,7 @@ from openplaytest.config import PlaytestConfig
 from openplaytest.core.exporter import render_agent_brief, render_github_issue
 from openplaytest.core.repro_verify import verify_reproduction
 from openplaytest.core.triage import triage_findings, triage_run
+from openplaytest.core.visual_diff import decode_png_rgb, encode_png_rgb
 from openplaytest.scaffold import init_project, validate_config_file
 from openplaytest.sdk import PlaytestSession
 from openplaytest.types import (
@@ -55,6 +56,11 @@ def game(tmp_path):
 
 def test_fluent_sdk_writes_reports(game, playtest_session):
     config, collaborators = game
+    pixels = bytes((255, 0, 0, 0, 255, 0, 0, 0, 255, 8, 16, 32, 90, 45, 15, 1, 2, 3))
+    png = encode_png_rgb(3, 2, pixels)
+    collaborators["capturer"].capture.side_effect = lambda **_: FrameSample(
+        time(), 3, 2, "0", image_bytes=png
+    )
     session = playtest_session(config, **collaborators)
     with session as active:
         chain = (
@@ -82,7 +88,7 @@ def test_fluent_sdk_writes_reports(game, playtest_session):
     assert all(step.ok for step in session.steps)
     assert result.snapshots == {"home": "home.png"}
     output = Path(result.output_dir)
-    assert (output / result.snapshots["home"]).is_file()
+    assert decode_png_rgb((output / "home.png").read_bytes()) == (3, 2, pixels)
     assert (output / "report.html").is_file()
     assert (output / "PATROL_REPORT.md").is_file()
     report = json.loads((output / "patrol_result.json").read_text(encoding="utf-8"))
@@ -105,6 +111,7 @@ def test_expect_state_failure_is_reported(game, strict):
         with pytest.raises(AssertionError, match="last value: 10"):
             with session:
                 session.expect_state("extra.hp", gte=11)
+                session.expect_state("extra.hp", lte=10)
     else:
         with session:
             assert session.expect_state("extra.hp", gte=11) is session
@@ -112,8 +119,16 @@ def test_expect_state_failure_is_reported(game, strict):
 
     assert not session.result.ok
     assert session.result.status == "FAIL"
-    assert not session.steps[0].ok
-    assert session.steps[0].data["value"] == 10
+    expected = [False] if strict else [False, True]
+    assert [step.ok for step in session.steps] == expected
+    assert [step.data["value"] for step in session.steps] == [10] * len(expected)
+    output = Path(session.result.output_dir)
+    report = json.loads((output / "patrol_result.json").read_text(encoding="utf-8"))
+    assert [(step["name"], step["ok"], step["data"]["value"]) for step in report["steps"]] == [
+        (step.name, step.ok, 10) for step in session.steps
+    ]
+    assert report["steps_total"] == len(expected)
+    assert report["steps_passed"] == sum(expected)
     assert Path(session.result.report_paths["html"]).is_file()
     collaborators["adapter"].close.assert_called_once()
     collaborators["runner"].stop.assert_called_once()
@@ -170,10 +185,9 @@ def test_init_python_writes_valid_config_and_opt_in_adapter(tmp_path, monkeypatc
     config = PlaytestSession.from_config(config_path).config
     assert config.project_name == "Python Game"
     assert config.adapter.level is AdapterLevel.L2
-    assert config.adapter.token
-    init_project("python", tmp_path / "other")
-    other = PlaytestSession.from_config(tmp_path / "other" / config_path.name)
-    assert config.adapter.token != other.config.adapter.token
+    assert config.adapter.token == ""
+    assert "OPENPLAYTEST_ADAPTER_TOKEN" in config_path.read_text(encoding="utf-8")
+    assert "OPENPLAYTEST_ADAPTER_TOKEN" in template.read_text(encoding="utf-8")
 
     spec = importlib.util.spec_from_file_location("generated_playtest_adapter", template)
     module = importlib.util.module_from_spec(spec)
@@ -190,11 +204,12 @@ def test_init_python_writes_valid_config_and_opt_in_adapter(tmp_path, monkeypatc
     with pytest.raises(RuntimeError, match="TOKEN is required"):
         with module.playtest_adapter(*callbacks):
             pytest.fail("The adapter should require a token")
-    monkeypatch.setenv("OPENPLAYTEST_ADAPTER_TOKEN", config.adapter.token)
+    token = "fixture-token"
+    monkeypatch.setenv("OPENPLAYTEST_ADAPTER_TOKEN", token)
     with module.playtest_adapter(*callbacks):
         server_factory.return_value.start.assert_called_once()
         options = server_factory.call_args.kwargs
-        assert options["require_token"] and options["token"] == config.adapter.token
+        assert options["require_token"] and options["token"] == token
         handlers = options["handlers"]
         assert handlers["get_state"]({}) == {"scene": "Home"}
         assert handlers["dump_ui"]({}) == {"elements": []}
@@ -260,7 +275,12 @@ def test_finding_lifecycle_across_triage_export_and_repro(
     candidate = SimpleNamespace(
         run_id="candidate",
         output_dir=tmp_path / "candidate",
-        steps=[] if startup_ok else [StepResult("connect_adapter", False, 0.0)],
+        ok=startup_ok,
+        steps=(
+            [StepResult("invoke", True, 0.1), StepResult("wait", True, 0.2)]
+            if startup_ok
+            else [StepResult("connect_adapter", False, 0.0)]
+        ),
         findings=[finding] if candidate_findings else [],
     )
     orchestrator = Mock()

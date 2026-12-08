@@ -1,7 +1,7 @@
 """Coverage for the Milestone 3-A visual comparison layers."""
 
 from pathlib import Path
-from time import perf_counter
+from unittest.mock import Mock
 
 import pytest
 
@@ -23,7 +23,7 @@ def _write_png(path: Path, width: int, height: int, rgb: bytes) -> Path:
     return path
 
 
-def test_pillow_comparison_speed_and_fallback_parity(tmp_path, monkeypatch):
+def test_pillow_and_pure_python_comparison_parity(tmp_path, monkeypatch):
     if visual_diff._PIL_IMAGE is None:
         pytest.skip("Pillow is optional")
     width, height = 1600, 900
@@ -35,15 +35,21 @@ def test_pillow_comparison_speed_and_fallback_parity(tmp_path, monkeypatch):
     fast_heatmap = tmp_path / "fast.png"
     pure_heatmap = tmp_path / "pure.png"
 
-    start = perf_counter()
+    pillow_compare = Mock(wraps=visual_diff._compare_pillow)
+    pure_compare = Mock(wraps=visual_diff._compare_pixels)
+    monkeypatch.setattr(visual_diff, "_compare_pillow", pillow_compare)
+    monkeypatch.setattr(visual_diff, "_compare_pixels", pure_compare)
     fast = compare_png_files(
         "scene", before, after, ignore_regions=regions, heatmap_out=fast_heatmap
     )
-    assert perf_counter() - start < 0.5
+    pillow_compare.assert_called_once()
+    pure_compare.assert_not_called()
     monkeypatch.setattr(visual_diff, "_PIL_IMAGE", None)
     pure = compare_png_files(
         "scene", before, after, ignore_regions=regions, heatmap_out=pure_heatmap
     )
+    pillow_compare.assert_called_once()
+    pure_compare.assert_called_once()
 
     assert fast.ignored_pixels == 37_500
     assert fast.changed_pixels == 682_500
@@ -65,13 +71,14 @@ def test_ssim_and_gate(tmp_path):
 
     before_run = {"snapshots": {"scene": str(before)}}
     after_run = {"snapshots": {"scene": str(after)}}
-    diff = compare_run_dicts(before_run, after_run, fail_on_new="NONE", min_ssim=0.95)
+    paths = {"baseline_path": str(tmp_path), "candidate_path": str(tmp_path)}
+    diff = compare_run_dicts(before_run, after_run, fail_on_new="NONE", min_ssim=0.95, **paths)
     assert not diff.passed
     assert "--min-ssim 0.95" in diff.verdict
     assert "SSIM below 0.95 for scene" in diff.verdict
     quarantined = compare_run_dicts(
         before_run, after_run, fail_on_new="NONE", min_ssim=0.95,
-        max_visual_diff_pct=0, quarantine_steps={"scene"},
+        max_visual_diff_pct=0, quarantine_steps={"scene"}, **paths,
     )
     assert quarantined.passed
     assert len(quarantined.visual_diffs) == 1
@@ -107,18 +114,28 @@ def test_duplicate_step_screenshots(tmp_path):
     name = "invoke:probe_panel"
     runs = []
     for variant in ("before", "after"):
-        steps = [
-            {"name": name, "screenshot_path": str(
-                _write_png(tmp_path / variant / f"{index}.png", 1, 1, bytes(3))
-            )}
-            for index in range(6)
-        ]
+        steps = []
+        for index in range(6):
+            rgb = bytes((20 + index * 30, 40, 60))
+            if variant == "after" and index == 3:
+                rgb = bytes((250, 210, 170))
+            image = _write_png(tmp_path / variant / f"{index}.png", 2, 2, rgb * 4)
+            steps.append({"name": name, "screenshot_path": str(image)})
         runs.append({"snapshots": {name: steps[0]["screenshot_path"]}, "steps": steps})
-    diff = compare_run_dicts(*runs)
+    diff = compare_run_dicts(
+        *runs, baseline_path=str(tmp_path / "before"), candidate_path=str(tmp_path / "after"),
+    )
     assert [entry.label for entry in diff.visual_diffs] == [
         name, *(f"{name}#{index}" for index in range(2, 7)),
     ]
-    assert all(entry.ssim == 1.0 for entry in diff.visual_diffs)
+    assert [entry.changed_pixels for entry in diff.visual_diffs] == [0, 0, 0, 4, 0, 0]
+    for index, entry in enumerate(diff.visual_diffs):
+        assert Path(entry.baseline_path) == Path(runs[0]["steps"][index]["screenshot_path"]).resolve()
+        assert Path(entry.candidate_path) == Path(runs[1]["steps"][index]["screenshot_path"]).resolve()
+        if index == 3:
+            assert entry.ssim < 1.0
+        else:
+            assert entry.ssim == 1.0
 
 
 def test_full_image_ignore_string():

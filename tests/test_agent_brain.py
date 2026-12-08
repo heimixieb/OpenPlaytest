@@ -127,7 +127,34 @@ class AgentBrainTest(unittest.TestCase):
         self.assertTrue(all(step.data["blocked"] for step in steps[:-1]))
         self.assertIn("Blocked forbidden keyword 'delete'", client.chat_json.call_args.args[0])
         context.adapter.invoke_action.assert_not_called()
-        context.input_driver.click.assert_not_called()
+        self.assertEqual(context.input_driver.mock_calls, [])
+        context.recorder.record_action.assert_not_called()
+
+    def test_allowed_actions_blocks_invoke_and_click_element(self) -> None:
+        context = make_context()
+        context.config.agent.allowed_actions = ["click"]
+        context.adapter.dump_ui.return_value = [
+            UIElement(id="open_gallery", role="button", bounds=(0, 0, 20, 20))
+        ]
+        client = Mock(spec=OpenAICompatibleClient)
+        client.chat_json.side_effect = [
+            ({"op": "invoke", "action": "open_gallery"}, None),
+            ({"op": "click_element", "target": "open_gallery"}, None),
+            ({"op": "done"}, None),
+        ]
+
+        invoke, click, done = AgentBrain(client=client, sleep_fn=Mock()).run(context)
+
+        for step, op in ((invoke, "invoke"), (click, "click_element")):
+            with self.subTest(op=op):
+                self.assertEqual(step.data["decision"]["op"], op)
+                self.assertFalse(step.ok)
+                self.assertTrue(step.soft_failed)
+                self.assertTrue(step.data["blocked"])
+                self.assertEqual(step.data["guardrail"], "allowed_actions")
+        self.assertEqual(done.name, "agent_step_3:done")
+        context.adapter.invoke_action.assert_not_called()
+        self.assertEqual(context.input_driver.mock_calls, [])
         context.recorder.record_action.assert_not_called()
 
     def test_llm_call_budget_stops_without_failing_patrol(self) -> None:

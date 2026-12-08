@@ -1,4 +1,5 @@
-from concurrent.futures import ThreadPoolExecutor
+from queue import Queue
+from threading import Thread
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock
@@ -110,8 +111,26 @@ def test_three_scripted_clients_pass_shared_barrier():
         )
         return ScriptedPatrolBrain().run(context)
 
-    with ThreadPoolExecutor(max_workers=3) as executor:
-        client_results = list(executor.map(run_client, roles))
+    results = Queue()
+
+    def worker(role):
+        try:
+            results.put((run_client(role), None))
+        except Exception as exc:
+            results.put((None, exc))
+
+    threads = [Thread(target=worker, args=(role,), daemon=True, name=role) for role in roles]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=5.0)
+        assert not thread.is_alive(), f"{thread.name} did not finish the barrier"
+    client_results = []
+    for _ in roles:
+        result, error = results.get_nowait()
+        if error is not None:
+            raise error
+        client_results.append(result)
 
     assert {sent.data["sender"] for sent, _ in client_results} == {
         f"client-{role}" for role in roles
@@ -151,19 +170,36 @@ def test_wait_signal_timeout_reports_filtered_count_and_client_role():
 
 def test_auto_wait_tracks_sequence_per_signal_and_client():
     coordinator = SyncCoordinator()
-    first = coordinator.emit("ready", round_id="r1")
-    second = coordinator.emit("ready", round_id="r2")
-    wait = {"op": "wait_signal", "name": "ready", "after_seq": "auto", "timeout_sec": 0}
+    beta_first = coordinator.emit("beta", round_id="r1")
+    alpha_first = coordinator.emit("alpha", round_id="r1")
+    beta_second = coordinator.emit("beta", round_id="r2")
+    alpha_second = coordinator.emit("alpha", round_id="r2")
+
+    def wait(name, round_id):
+        return {"op": "wait_signal", "name": name, "round_id": round_id,
+                "after_seq": "auto", "timeout_sec": 0}
+
     brain = ScriptedPatrolBrain()
     leader = brain.run(
-        make_context([dict(wait, round_id="r1"), wait, wait], coordinator=coordinator)
+        make_context([
+            wait("alpha", "r1"), wait("beta", "r1"),
+            wait("alpha", "r2"), wait("beta", "r2"),
+            wait("alpha", "r2"), wait("beta", "r2"),
+        ], coordinator=coordinator)
     )
-    scout = brain.run(make_context([wait], coordinator=coordinator, role="scout"))
+    scout = brain.run(
+        make_context([wait("alpha", "r2"), wait("beta", "r2")], coordinator=coordinator, role="scout")
+    )
 
-    assert [outcome.data["seq"] for outcome in leader[:2]] == [first.seq, second.seq]
-    assert not leader[2].ok
-    assert "received/expected=0/1" in leader[2].detail
-    assert scout[0].ok and scout[0].data["seq"] == second.seq
+    assert all(outcome.ok for outcome in leader[:4])
+    assert [outcome.data["seq"] for outcome in leader[:4]] == [
+        alpha_first.seq, beta_first.seq, alpha_second.seq, beta_second.seq,
+    ]
+    for outcome in leader[4:]:
+        assert not outcome.ok
+        assert "received/expected=0/1" in outcome.detail
+    assert all(outcome.ok for outcome in scout)
+    assert [outcome.data["seq"] for outcome in scout] == [alpha_second.seq, beta_second.seq]
 
 
 def test_signal_and_last_result_templates_support_list_indices():
@@ -245,9 +281,8 @@ def test_continue_on_error_marks_soft_failure_and_runs_following_step():
     assert soft.ok and clean.ok
     assert soft.data["continued_on_error"] is True
     assert soft.data["soft_failed"] is True
-    assert getattr(soft, "meta", soft.data)["soft_failed"] is True
-    if hasattr(soft, "soft_failed"):
-        assert soft.soft_failed is True
+    assert soft.soft_failed is True
+    assert clean.soft_failed is False
     assert soft.detail.startswith("Soft failure:")
     assert "soft_failed" not in clean.data
     context.adapter.invoke_action.assert_called_once_with("continue", {})

@@ -5,9 +5,11 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
+from collections.abc import Iterator
 from contextlib import redirect_stdout
 from dataclasses import replace
 from pathlib import Path
@@ -42,6 +44,77 @@ from openplaytest.types import (
 )
 
 _UNREAL5_DIR = Path(__file__).resolve().parents[1] / "src/openplaytest/adapters/unreal5"
+
+
+def _preprocessor_lines(source: str) -> Iterator[tuple[str, bool]]:
+    tokens = r'''("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|//[^\n]*|/\*[\s\S]*?\*/'''
+    source = re.sub(tokens, lambda m: m[1] or "\n" * m[0].count("\n") or " ", source)
+    source = re.sub(r"\\\n", " ", source)
+    branches: list[tuple[bool, bool]] = []
+    for line in source.splitlines():
+        directive = re.match(r"\s*#\s*(if|ifdef|ifndef|elif|else|endif)\b(.*)", line)
+        if directive is None:
+            yield line, any(guard for guard, _ in branches)
+            continue
+
+        kind, condition = directive.groups()
+        condition = re.sub(r"\s", "", condition)
+        if kind in {"if", "ifdef", "ifndef"}:
+            branches.append((kind == "if" and condition == "!UE_BUILD_SHIPPING", False))
+        elif kind in {"elif", "else"}:
+            assert branches and not branches[-1][1], line
+            branches[-1] = (False, kind == "else")
+        else:
+            assert branches, line
+            branches.pop()
+    assert not branches, "Unclosed preprocessor conditional"
+
+
+def _workflow_jobs(source: str) -> Iterator[tuple[list[str], list[list[str]]]]:
+    """Read job permissions and step mappings from the workflow's block YAML."""
+    stack: list[tuple[int, str]] = []
+    permissions: list[str] = []
+    steps: list[list[str]] = []
+    for raw_line in source.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+
+        indent = len(raw_line) - len(raw_line.lstrip(" "))
+        item = line.startswith("- ")
+        while stack and (
+            indent < stack[-1][0]
+            or (indent == stack[-1][0] and not (item and stack[-1][1] == "steps"))
+        ):
+            stack.pop()
+        if item:
+            if len(stack) == 3 and stack[0][1] == "jobs" and stack[2][1] == "steps":
+                steps.append([])
+            stack.append((indent, "-"))
+            indent += 2
+            line = line[2:].lstrip()
+
+        field = re.fullmatch(r"([\w-]+):(?:\s+(.*))?", line)
+        if field is None:
+            continue
+        key, value = field.groups()
+        parents = [name for _, name in stack]
+        if parents == ["jobs"]:
+            permissions, steps = [], []
+            yield permissions, steps
+        if value is None:
+            stack.append((indent, key))
+        elif re.fullmatch(r"[|>](?:[1-9][+-]?|[+-][1-9]?|)", value.split()[0]):
+            stack.append((indent, key))
+        elif parents[:1] == ["jobs"]:
+            scalar = re.fullmatch(r"""(?:"([^"]*)"|'([^']*)'|([^\s#]+))(?:\s+#.*)?""", value)
+            if scalar is None:
+                continue
+            value = next(part for part in scalar.groups() if part is not None)
+            if len(parents) == 3 and parents[2] == "permissions" and key == "id-token":
+                permissions.append(value)
+            if len(parents) == 4 and parents[2:] == ["steps", "-"] and key == "uses":
+                steps[-1].append(value)
 
 
 class CoreWiringTest(unittest.TestCase):
@@ -199,7 +272,7 @@ class PRSummaryTest(unittest.TestCase):
                 {
                     "severity": "P0",
                     "category": "client_error",
-                    "title": "Bad | <tag>\n[menu] `name`",
+                    "title": "Bad | <script>prProbe()</script>\n[menu] `name`",
                     "source": "demo*client",
                     "count": 3,
                 },
@@ -221,9 +294,12 @@ class PRSummaryTest(unittest.TestCase):
         self.assertIn("(3 unique / 5 total)", markdown)
         self.assertIn("| Severity | Category | Title | Source | Count |", markdown)
         self.assertIn(
-            r"| P0 | client\_error | Bad \| &lt;tag&gt; \[menu\] \`name\` | demo\*client | 3 |",
+            r"| P0 | client\_error | Bad \| &lt;script&gt;prProbe()&lt;/script&gt; \[menu\] \`name\` | demo\*client | 3 |",
             markdown,
         )
+        self.assertNotRegex(markdown, r"(?i)</?script\b")
+        self.assertNotIn("| Bad |", markdown)
+        self.assertNotIn("[menu]", markdown)
         for metric in (
             "**FPS min:** 12.50",
             "**FPS avg:** 30.00",
@@ -265,7 +341,7 @@ class PRSummaryTest(unittest.TestCase):
 
 
 class UnrealAdapterTest(unittest.TestCase):
-    def test_adapter_files_and_guarded_protocol_dispatch(self) -> None:
+    def test_adapter_files_and_shipping_guards(self) -> None:
         for filename in (
             "README.md", "OpenPlaytestAdapter.Build.cs", "OpenPlaytestAdapter.h",
             "OpenPlaytestAdapter.cpp",
@@ -273,24 +349,21 @@ class UnrealAdapterTest(unittest.TestCase):
             with self.subTest(filename=filename):
                 self.assertTrue((_UNREAL5_DIR / filename).is_file())
 
-        header = (_UNREAL5_DIR / "OpenPlaytestAdapter.h").read_text(encoding="utf-8")
-        self.assertRegex(
-            header,
-            r"#if !UE_BUILD_SHIPPING\s+TSharedPtr<FOpenPlaytestAdapterRuntime> Runtime;\s+#endif",
+        marker_groups = (
+            r'#\s*include\s+"(?:Sockets|SocketSubsystem|SocketTypes|IPAddress)\.h"',
+            r"\b(?:FOpenPlaytestAdapterRuntime|Runtime|FPeer|Peers|FSocket|ISocketSubsystem)\b",
+            r"\b(?:Sockets|Listener|CreateSocket|DestroySocket|Bind|Listen|Accept|Recv|Send)\b",
+            r'\b(?:PollPeer|ReadRequest|HandleRequest|EncodeReply|EAfterReply)\b|Method\.Equals',
         )
-        source = (_UNREAL5_DIR / "OpenPlaytestAdapter.cpp").read_text(encoding="utf-8")
-        _, guard, remainder = source.partition("#if !UE_BUILD_SHIPPING")
-        self.assertTrue(guard)
-        networking, end_guard, _ = remainder.partition("#endif")
-        self.assertTrue(end_guard)
-        self.assertIn('#include "Sockets.h"', networking)
-        self.assertIn("->CreateSocket(", networking)
-        for method in (
-            "ping", "get_state", "dump_ui", "invoke_action", "drain_errors",
-            "get_frame_stats", "reload_or_relogin", "shutdown",
-        ):
-            with self.subTest(method=method):
-                self.assertIn(f'Method.Equals(TEXT("{method}")', networking)
+        for filename in ("OpenPlaytestAdapter.h", "OpenPlaytestAdapter.cpp"):
+            source = (_UNREAL5_DIR / filename).read_text(encoding="utf-8")
+            lines = list(_preprocessor_lines(source))
+            patterns = marker_groups if filename.endswith(".cpp") else marker_groups[1:2]
+            for pattern in patterns:
+                matches = [(line, guarded) for line, guarded in lines if re.search(pattern, line)]
+                with self.subTest(filename=filename, pattern=pattern):
+                    self.assertTrue(matches)
+                    self.assertEqual([line for line, guarded in matches if not guarded], [])
 
     def test_guardrail_flags_adapter_and_accepts_clean_release(self) -> None:
         report = scan_release_tree(_UNREAL5_DIR)
@@ -362,7 +435,7 @@ class StressAndCLITest(unittest.TestCase):
             out = Path(tmp_dir)
             empty_result = StressResult(
                 run_id="empty-stress-1",
-                project_name="Clean<Game>",
+                project_name='Clean<img src=x onerror="stressProbe()">',
                 ok=True,
                 clients_total=2,
                 clients_passed=2,
@@ -378,7 +451,8 @@ class StressAndCLITest(unittest.TestCase):
             )
             html = render_stress_html(empty_result, out, "# Clean")
             self.assertIn("Zero Aggregated Findings", html)
-            self.assertIn("Clean&lt;Game&gt;", html)
+            self.assertIn("Clean&lt;img src=x onerror=&quot;stressProbe()&quot;&gt;", html)
+            self.assertNotRegex(html, r"(?i)<img\b[^>]*\bstressProbe\(")
 
             failed_payload = {
                 "run_id": "stress-fail",
@@ -399,35 +473,30 @@ class StressAndCLITest(unittest.TestCase):
             self.assertFalse(passed)
             self.assertIn("1 failed client(s)", verdict)
 
-    def test_godot4_unity_parity_and_release_workflow(self) -> None:
+    def test_engine_sample_files(self) -> None:
         repo_root = Path(__file__).resolve().parents[1]
-        godot_src = (
-            repo_root / "src" / "openplaytest" / "adapters" / "godot4" / "openplaytest_adapter.gd"
-        ).read_text(encoding="utf-8")
-        unity_src = (
-            repo_root / "src" / "openplaytest" / "adapters" / "unity" / "OpenPlaytestAdapter.cs"
-        ).read_text(encoding="utf-8")
-        for src in (godot_src, unity_src):
-            self.assertIn("OPENPLAYTEST_ADAPTER_PORT", src)
-            for method in (
-                "ping",
-                "get_state",
-                "dump_ui",
-                "invoke_action",
-                "drain_errors",
-                "get_frame_stats",
-                "reload_or_relogin",
-                "shutdown",
-            ):
-                self.assertIn(f'"{method}"', src)
+        for sample in (
+            "godot4_sample/project.godot",
+            "godot4_sample/scenes/main.tscn",
+            "godot4_sample/scripts/main.gd",
+            "unity_sample/OpenPlaytestSampleScene.cs",
+        ):
+            with self.subTest(sample=sample):
+                self.assertTrue((repo_root / "examples" / sample).is_file())
 
-        self.assertTrue((repo_root / "examples" / "godot4_sample" / "project.godot").is_file())
-        self.assertTrue((repo_root / "examples" / "godot4_sample" / "scenes" / "main.tscn").is_file())
-        self.assertTrue((repo_root / "examples" / "godot4_sample" / "scripts" / "main.gd").is_file())
-        self.assertTrue((repo_root / "examples" / "unity_sample" / "OpenPlaytestSampleScene.cs").is_file())
-        release_yml = (repo_root / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
-        self.assertIn("gh-action-pypi-publish", release_yml)
-        self.assertIn("id-token: write", release_yml)
+    def test_release_publish_step_has_job_level_oidc_permission(self) -> None:
+        repo_root = Path(__file__).resolve().parents[1]
+        workflow = (repo_root / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+        publish_action = re.compile(r"pypa/gh-action-pypi-publish@[^\s@]+")
+        publishers = [
+            permissions
+            for permissions, steps in list(_workflow_jobs(workflow))
+            for uses in steps
+            if any(publish_action.fullmatch(action) for action in uses)
+        ]
+        self.assertTrue(publishers, "Expected a PyPI publish action step")
+        for permissions in publishers:
+            self.assertEqual(permissions, ["write"])
 
     def test_version_exits_cleanly(self) -> None:
         stdout = io.StringIO()

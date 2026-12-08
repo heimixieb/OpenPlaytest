@@ -104,7 +104,7 @@ class AdapterTests(unittest.TestCase):
 
 
 class MCPServerTests(unittest.TestCase):
-    def test_initialize_lists_eight_tools_and_handles_read_calls(self) -> None:
+    def test_mcp_server_lists_and_calls_tools(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             server_log = Path(directory) / "server.log"
             server_log.write_text("[ERROR] rpc ignored\n", encoding="utf-8")
@@ -133,10 +133,9 @@ class MCPServerTests(unittest.TestCase):
             self.assertEqual(initialized["serverInfo"]["name"], "openplaytest")
             self.assertIn("tools", initialized["capabilities"])
             tools = request("tools/list")["tools"]
-            self.assertEqual(len(tools), 11)
-            self.assertEqual(
-                {tool["name"] for tool in tools},
-                {
+            self.assertCountEqual(
+                [tool["name"] for tool in tools],
+                [
                     "playtest_get_state",
                     "playtest_dump_ui",
                     "playtest_invoke_action",
@@ -148,7 +147,7 @@ class MCPServerTests(unittest.TestCase):
                     "playtest_drain_findings",
                     "playtest_restart_client",
                     "playtest_export_agent_brief",
-                },
+                ],
             )
             self.assertEqual(call("playtest_get_state")["scene"], "l0_blackbox")
             self.assertEqual(call("playtest_dump_ui")["elements"], [])
@@ -231,7 +230,8 @@ class Lumine2Tests(unittest.TestCase):
                 steps = Lumine2Brain(client).run(context)
             finally:
                 server.shutdown()
-                thread.join()
+                thread.join(timeout=3.0)
+                self.assertFalse(thread.is_alive())
 
         self.assertEqual([step.name for step in steps], ["lumine2_health", "lumine2_explore_loop"])
         self.assertTrue(all(step.ok for step in steps), [step.detail for step in steps])

@@ -14,8 +14,9 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+from openplaytest.ci_summary import load_patrol_result_json
 from openplaytest.cli import main as cli_main
-from openplaytest.config import ReportConfig
+from openplaytest.config import ReportConfig, load_config
 from openplaytest.core.diff import (
     DIFF_SUMMARY_MARKER,
     compare_run_dicts,
@@ -203,10 +204,12 @@ class DiffTests(TempDirectoryTestCase):
             r"| P0 | client\_error | Launch crash | client | 1 |  |",
             "## Fixed Findings",
             "1 fixed (P0: 0 · P1: 0 · P2: 1).",
-            "## Gate verdict",
-            diff.verdict,
         ):
             self.assertIn(fragment, markdown)
+        _, heading, section = markdown.partition("\n## Gate verdict\n")
+        self.assertTrue(heading)
+        verdict = section.split("\n## ", 1)[0].strip()
+        self.assertEqual(verdict, "Diff gate failed (--fail-on-new P0): 1 new P0 finding(s)")
 
     def test_bundle_contains_json_markdown_and_observatory_dashboard(self) -> None:
         diff = compare_run_dicts(*_changed_runs())
@@ -251,7 +254,7 @@ class DiffTests(TempDirectoryTestCase):
         self.assertTrue(diff.passed)
         self.assertIn('class="status-pill pass">NO REGRESSIONS', html)
         self.assertIn('<div class="empty-state" id="empty-state">', html)
-        self.assertIn("<h3>Zero Findings Across Both Runs</h3>", html)
+        self.assertRegex(html, r'<h3 data-zh="[^"]+">Zero Findings Across Both Runs</h3>')
         self.assertIn('id="lang-toggle"', html)
         self.assertIn("openplaytest-lang", html)
         self.assertNotIn('<details class="finding"', html)
@@ -286,6 +289,8 @@ class ScaffoldTests(TempDirectoryTestCase):
                 self.assertEqual(result["overwritten"], [])
                 for relative in expected:
                     self.assertTrue((directory / relative).read_bytes(), relative)
+                workflow = (directory / CI_WORKFLOW).read_text(encoding="utf-8")
+                self.assertIn("run: openplaytest guardrail ./dist-release", workflow)
 
     @unittest.skipIf(sys.version_info < (3, 11), "TOML validation requires Python 3.11+")
     def test_generated_toml_configs_are_valid(self) -> None:
@@ -293,10 +298,19 @@ class ScaffoldTests(TempDirectoryTestCase):
             with self.subTest(engine=engine), patch.dict(os.environ, {}, clear=True):
                 directory = self.root / engine
                 init_project(engine, directory, project_name="Starter fixture")
-                result = validate_config_file(directory / "openplaytest.toml")
+                config_path = directory / "openplaytest.toml"
+                result = validate_config_file(config_path)
                 self.assertTrue(result["ok"], result["errors"])
                 self.assertEqual(result["errors"], [])
-                self.assertEqual(result["warnings"], ["runner.client_cmd is empty"])
+                expected_warnings = ["runner.client_cmd is empty"]
+                if engine != "l0":
+                    expected_warnings.append(
+                        "Set OPENPLAYTEST_ADAPTER_TOKEN before launching the L2 game and CLI"
+                    )
+                    self.assertEqual(load_config(config_path).adapter.token, "")
+                    with patch.dict(os.environ, {"OPENPLAYTEST_ADAPTER_TOKEN": "fixture-token"}):
+                        self.assertEqual(load_config(config_path).adapter.token, "fixture-token")
+                self.assertEqual(result["warnings"], expected_warnings)
                 self.assertEqual(
                     result["summary"],
                     {
@@ -327,17 +341,7 @@ class ScaffoldTests(TempDirectoryTestCase):
         self.assertEqual(forced["created"], [])
         self.assertEqual(forced["skipped"], [])
         for path, original in originals.items():
-            if path.name == "openplaytest.toml":
-                import re
-
-                pattern = re.compile(r'token = "[^"]*"')
-                self.assertEqual(
-                    pattern.sub('token = "<TOKEN>"', path.read_text(encoding="utf-8")),
-                    pattern.sub('token = "<TOKEN>"', original.decode("utf-8")),
-                )
-                self.assertNotEqual(path.read_bytes(), original)
-            else:
-                self.assertEqual(path.read_bytes(), original)
+            self.assertEqual(path.read_bytes(), original)
 
     def test_init_rejects_unsupported_engine(self) -> None:
         directory = self.root / "invalid-engine"
@@ -377,7 +381,7 @@ class ScaffoldTests(TempDirectoryTestCase):
     def test_validator_warnings_do_not_fail_validation(self) -> None:
         for command, token, warning in (
             ([], "fixture-token", "runner.client_cmd is empty"),
-            (["example-game"], "", "adapter.token is empty for L2"),
+            (["example-game"], "", "Set OPENPLAYTEST_ADAPTER_TOKEN before launching the L2 game and CLI"),
         ):
             with self.subTest(warning=warning), patch.dict(os.environ, {}, clear=True):
                 config = {
@@ -626,6 +630,11 @@ class CliAndColabTests(TempDirectoryTestCase):
         self.assertRegex(stdout, r"(?m)^Errors\s+0$")
         adapter.assert_not_called()
 
+    def test_ci_summary_rejects_empty_result_json(self) -> None:
+        path = self.write_json(self.root / "patrol_result.json", {})
+        with self.assertRaisesRegex(ValueError, "Result must include"):
+            load_patrol_result_json(path)
+
     def test_colab_probe_only_writes_benchmark_json(self) -> None:
         harness = runpy.run_path(str(COLAB_DIR / "run_colab_playtest.py"))
         benchmark = self.root / "benchmark" / "probe.json"
@@ -641,9 +650,15 @@ class CliAndColabTests(TempDirectoryTestCase):
             code = harness["main"](["--probe-only", "--benchmark-json", str(benchmark)])
 
         self.assertEqual(code, 0)
-        run.assert_called_once()
-        self.assertEqual(run.call_args.args[0][0], "nvidia-smi")
+        self.assertEqual(
+            {path.relative_to(self.root).as_posix() for path in self.root.rglob("*") if path.is_file()},
+            {"benchmark/probe.json"},
+        )
+        self.assertEqual(run.call_count, 2)
+        self.assertEqual(run.call_args_list[0].args[0][0], "nvidia-smi")
+        self.assertEqual(run.call_args_list[1].args[0][:2], ["git", "rev-parse"])
         report = json.loads(benchmark.read_text(encoding="utf-8"))
+        self.assertIn("git_commit", report)
         self.assertEqual(report["gpu"], [{"name": "Fixture GPU", "memory_total": "4096 MiB", "driver_version": "555.1"}])
         self.assertEqual(
             report["tools"],

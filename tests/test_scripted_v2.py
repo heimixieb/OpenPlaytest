@@ -23,10 +23,13 @@ class FakeState:
 
 
 class FakeElement:
-    def __init__(self, role="button", *, visible=True, enabled=True, children=()):
-        self.id = "btn_bag"
-        self.name = "BagButton"
-        self.text = "Bag"
+    def __init__(
+        self, role="button", *, element_id="btn_bag", name="BagButton", text="Bag",
+        visible=True, enabled=True, children=(),
+    ):
+        self.id = element_id
+        self.name = name
+        self.text = text
         self.role = role
         self.visible = visible
         self.enabled = enabled
@@ -46,7 +49,7 @@ class FakeContext:
         self.states = deque(states or [FakeState()])
         self.ui = deque(ui or [[]])
         self.action_results = deque(action_results or [{"ok": True}])
-        self.invocations = []
+        self.ui_calls = []
         self.drains = 0
         self.pending_findings = list(findings)
         self.saved_findings = []
@@ -55,10 +58,12 @@ class FakeContext:
         return self.states.popleft() if len(self.states) > 1 else self.states[0]
 
     def dump_ui(self):
-        return self.ui.popleft() if len(self.ui) > 1 else self.ui[0]
+        elements = self.ui.popleft() if len(self.ui) > 1 else self.ui[0]
+        self.ui_calls.append(("dump_ui", [element.to_dict() for element in elements]))
+        return elements
 
     def invoke_action(self, action, params):
-        self.invocations.append((action, params))
+        self.ui_calls.append((action, params))
         result = self.action_results.popleft()
         if isinstance(result, Exception):
             raise result
@@ -109,11 +114,23 @@ def test_wait_for_scene_timeout_and_missing_selector():
     assert "scene or pattern" in run_step("wait_for_scene", {}).detail
 
 
-@pytest.mark.parametrize("selector", [{"id": "btn_bag"}, {"name": "BagButton"}, {"text": "Bag"}])
-def test_wait_for_element_matches_visible_element(selector):
-    result = run_step("wait_for_element", selector, ui=[[FakeElement(enabled=False)]])
+@pytest.mark.parametrize(
+    ("selector", "distractor"),
+    [
+        ({"id": "btn_bag"}, FakeElement(element_id="btn_bag_upgrade")),
+        ({"name": "BagButton"}, FakeElement(element_id="btn_other", name="BagButtonUpgrade")),
+        ({"text": "Bag"}, FakeElement(element_id="btn_other", text="Bag upgrade")),
+    ],
+)
+def test_wait_for_element_matches_visible_element_among_distractors(selector, distractor):
+    target = FakeElement(enabled=False)
+    result = run_step("wait_for_element", selector, ui=[[distractor, target]])
     assert result.ok
-    assert result.data["element"]["id"] == "btn_bag"
+    assert result.data["element"] == target.to_dict()
+
+    result = run_step("wait_for_element", {**selector, "timeout_sec": 0}, ui=[[distractor]])
+    assert not result.ok
+    assert "element" not in result.data
 
 
 def test_wait_for_element_role_and_enabled():
@@ -258,25 +275,33 @@ def test_assert_no_errors_drains_logs_and_applies_threshold(threshold, offenders
         assert (finding.title in result.detail) is (finding.title in offenders)
 
 
-def test_assert_no_errors_defaults_to_p0():
+@pytest.mark.parametrize(
+    ("severity", "ok"), [(Severity.P1, True), (Severity.P0, False)]
+)
+def test_assert_no_errors_defaults_to_p0(severity, ok):
     result = run_step(
-        "assert_no_errors", {}, findings=[SimpleNamespace(severity=Severity.P0, title="Crash")]
+        "assert_no_errors", {}, findings=[SimpleNamespace(severity=severity, title="Inventory error")]
     )
-    assert not result.ok
-    assert "Crash" in result.detail
+    assert result.ok is ok
+    assert ("Inventory error" in result.detail) is (not ok)
 
 
 def test_record_finding_is_opt_in():
     context = FakeContext(
         [
-            {"op": "assert_scene", "scene": "Wrong"},
-            {"op": "assert_scene", "scene": "Wrong", "record_finding": True},
+            {"op": "assert_scene", "scene": "UnrecordedScene", "label": "unrecorded"},
+            {"op": "assert_scene", "scene": "RecordedScene", "label": "recorded",
+             "record_finding": True},
         ]
     )
-    results = ScriptedPatrolBrain().run(context)
-    assert all(not result.ok for result in results)
-    assert len(context.saved_findings) == 1
-    assert context.saved_findings[0].category == FindingCategory.ASSERTION_FAILED
+    unrecorded, recorded = ScriptedPatrolBrain().run(context)
+    assert not unrecorded.ok and not recorded.ok
+    assert "UnrecordedScene" in unrecorded.detail
+    assert "RecordedScene" in recorded.detail
+    finding, = context.saved_findings
+    assert finding.category == FindingCategory.ASSERTION_FAILED
+    assert finding.title == recorded.name == "recorded"
+    assert finding.message == recorded.detail
 
 
 def test_retry_recovers_from_exception():
@@ -322,7 +347,14 @@ def test_click_element_waits_until_element_is_actionable():
         "timeout_sec": 0.1,
         "poll_interval_sec": 0.01,
     }
-    context = FakeContext([step], ui=[[], [FakeElement(enabled=False)], [FakeElement()]])
+    disabled = FakeElement(enabled=False)
+    enabled = FakeElement()
+    context = FakeContext([step], ui=[[], [disabled], [enabled]])
     result = ScriptedPatrolBrain().run(context)[0]
     assert result.ok
-    assert context.invocations == [("click", {"target_id": "btn_bag"})]
+    assert context.ui_calls == [
+        ("dump_ui", []),
+        ("dump_ui", [disabled.to_dict()]),
+        ("dump_ui", [enabled.to_dict()]),
+        ("click", {"target_id": "btn_bag"}),
+    ]

@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import threading
-import time
+from concurrent.futures import Future
 from pathlib import Path
+from unittest.mock import patch
 
 from openplaytest.adapters import L2AdapterClient, L2AdapterServer
 from openplaytest.demos import visual_demo
@@ -37,41 +38,80 @@ def test_visual_town_square_records_events_and_rpc11(tmp_path: Path) -> None:
         assert client.supports("invoke_action")
         res = client.invoke_action("open_bag")
         assert res["ok"] is True
-        assert "open_bag" in game.last_event
+        assert game.last_event == "#1 open_bag -> OK"
         assert game.event_count == 1
-        client.shutdown()
+        assert "Bag" in client.get_state().active_panels
+
+        assert client.invoke_action("open_buggy_panel")["ok"] is True
+        assert client_log.read_text(encoding="utf-8").splitlines()[-1] == (
+            "[ERROR] AttributeError: 'NoneType' object has no attribute 'journal_entries'"
+        )
     finally:
         server.stop()
 
 
+def test_open_bag_event_is_written_to_client_log(tmp_path: Path) -> None:
+    client_log = tmp_path / "client.log"
+    client_log.touch()
+    game = visual_demo.VisualTownSquare(client_log, tmp_path / "server.log")
+    assert game.invoke_action({"action": "open_bag"})["ok"] is True
+    assert "#1 open_bag -> OK" in client_log.read_text(encoding="utf-8")
+
+
 def test_visual_demo_headless_cli_starts_and_shuts_down(tmp_path: Path) -> None:
-    import socket
+    ready = threading.Event()
+    bound_server: ObservedServer | None = None
+    result: Future[int] = Future()
 
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
+    class ObservedServer(L2AdapterServer):
+        def __init__(self, **kwargs) -> None:
+            super().__init__(**kwargs)
+            self.shutdown_game = kwargs["handlers"]["shutdown"]
 
-    thread = threading.Thread(
-        target=visual_demo.main,
-        args=(
-            [
-                "--port",
-                str(port),
-                "--client-log",
-                str(tmp_path / "c.log"),
-                "--server-log",
-                str(tmp_path / "s.log"),
+        def start(self) -> None:
+            nonlocal bound_server
+            super().start()
+            bound_server = self
+            ready.set()
+
+    def run() -> None:
+        try:
+            result.set_result(visual_demo.main([
+                "--port", "0",
+                "--token", "",
+                "--client-log", str(tmp_path / "c.log"),
+                "--server-log", str(tmp_path / "s.log"),
                 "--headless",
-            ],
-        ),
-        daemon=True,
-    )
-    thread.start()
-    client = L2AdapterClient("127.0.0.1", port)
-    assert client.connect(timeout_sec=5.0)
-    state = client.get_state()
-    assert state.scene == "TownSquare"
-    client.shutdown()
-    thread.join(timeout=3.0)
+            ]))
+        except BaseException as exc:
+            result.set_exception(exc)
+            ready.set()
+
+    client = None
+    with patch.object(visual_demo, "L2AdapterServer", ObservedServer):
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        try:
+            assert ready.wait(timeout=5.0), "Visual demo did not bind its RPC server"
+            if result.done():
+                result.result()
+            assert bound_server is not None
+            client = L2AdapterClient("127.0.0.1", bound_server.port, timeout_sec=2.0)
+            assert client.connect(timeout_sec=2.0)
+            assert client.get_state().scene == "TownSquare"
+        finally:
+            try:
+                if bound_server is not None:
+                    try:
+                        shutdown_client = client or L2AdapterClient(
+                            "127.0.0.1", bound_server.port, timeout_sec=2.0
+                        )
+                        shutdown_client.shutdown()
+                    except (OSError, RuntimeError):
+                        # Wake the headless loop even if the RPC path failed.
+                        bound_server.shutdown_game({})
+            finally:
+                thread.join(timeout=5.0)
+
     assert not thread.is_alive()
-    time.sleep(0.01)
+    assert result.result(timeout=0) == 0

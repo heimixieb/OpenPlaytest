@@ -123,16 +123,24 @@ class AgentSafetyTest(unittest.TestCase):
                         self.assertAlmostEqual(clock.now, expected)
                     else:
                         chunks = context.input_driver.execute_chunk_30hz.call_args_list
-                        self.assertLessEqual(sum(call.args[0].step_ms for call in chunks), expected * 1000)
+                        if expected == 0:
+                            context.input_driver.execute_chunk_30hz.assert_not_called()
+                        else:
+                            self.assertTrue(chunks)
+                            total_ms = sum(call.args[0].step_ms for call in chunks)
+                            self.assertGreaterEqual(total_ms, expected * 1000 - 35)
+                            self.assertLessEqual(total_ms, expected * 1000)
 
     def test_nan_seconds_are_rejected(self):
         for op in ("wait", "move_keys"):
             context = make_context()
-            result = AgentBrain(sleep_fn=Mock())._apply_decision(
+            sleeper = Mock()
+            result = AgentBrain(sleep_fn=sleeper)._apply_decision(
                 context, context.adapter.get_state(), [],
                 {"op": op, "seconds": math.nan, "keys": ["w"]}, "step", 0,
             )
             self.assertFalse(result.ok)
+            sleeper.assert_not_called()
             context.input_driver.execute_chunk_30hz.assert_not_called()
             context.recorder.record_action.assert_not_called()
 
@@ -156,15 +164,28 @@ class AgentSafetyTest(unittest.TestCase):
             context.adapter.invoke_action.assert_called_once_with("jump", {})
 
     def test_step_and_call_budgets_are_inconclusive(self):
-        for settings in ({"max_steps": 1}, {"max_llm_calls": 1},
-                         {"max_steps": 0}, {"max_llm_calls": 0}):
-            with self.subTest(settings=settings):
-                context = make_context(**settings)
-                _, client = self.run_decisions(context, [{"op": "wait", "seconds": 0}])
-                self.assertEqual(context.run_status, RunStatus.INCONCLUSIVE.value)
-                self.assertLessEqual(client.chat_json.call_count, min(
-                    context.config.agent.max_steps, context.config.agent.max_llm_calls,
-                ))
+        decision = {"op": "invoke", "action": "jump"}
+        for limit in ("max_steps", "max_llm_calls"):
+            for budget in (0, 1):
+                with self.subTest(limit=limit, budget=budget):
+                    settings = {"max_steps": 10, "max_llm_calls": 10, limit: budget}
+                    context = make_context(**settings)
+                    steps, client = self.run_decisions(context, [decision] * budget)
+                    self.assertEqual(context.run_status, RunStatus.INCONCLUSIVE.value)
+                    self.assertEqual(client.chat_json.call_count, budget)
+                    self.assertEqual(context.adapter.invoke_action.call_count, budget)
+                    if budget:
+                        context.adapter.invoke_action.assert_called_once_with("jump", {})
+                        self.assertTrue(steps[0].ok)
+                        self.assertEqual(steps[0].data["decision"], decision)
+                    if limit == "max_llm_calls":
+                        self.assertEqual(len(steps), budget + 1)
+                        self.assertEqual(steps[-1].data["stopped"], "budget_exhausted")
+                        self.assertIs(steps[-1].soft_failed, True)
+                    else:
+                        # Step exhaustion ends at the last permitted action with no extra result.
+                        self.assertEqual(len(steps), budget)
+                        self.assertTrue(all("stopped" not in step.data for step in steps))
 
     def test_client_budget_exception_is_inconclusive(self):
         context = make_context()

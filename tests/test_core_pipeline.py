@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import os
+import struct
 import tempfile
 import unittest
+import zlib
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
@@ -108,17 +110,34 @@ class CaptureAndInputTests(unittest.TestCase):
             compute_phash_from_grid([[0.0]])
 
     def test_synthetic_capture_and_clip_bundle(self) -> None:
-        from openplaytest.core.capture import encode_rgb_to_png
-
         color = (40, 80, 120)
         frame = ScreenCapturer(width=8, height=8).capture(color, {"scene": "Town"})
-        expected_image = encode_rgb_to_png(8, 8, bytes(color) * 64)
         self.assertEqual((frame.width, frame.height, frame.image_format), (8, 8, "png"))
         self.assertEqual(frame.mean_rgb, color)
         self.assertEqual(frame.dominant_ratio, 1.0)
         self.assertEqual(frame.phash, "8000000000000000")
         self.assertEqual(frame.meta, {"scene": "Town", "capture_backend": "synthetic"})
-        self.assertEqual(frame.image_bytes, expected_image)
+        png = frame.image_bytes
+        self.assertEqual(png[:8], b"\x89PNG\r\n\x1a\n")
+        chunks = []
+        offset = 8
+        while offset < len(png):
+            length, kind = struct.unpack_from(">I4s", png, offset)
+            end = offset + 8 + length
+            self.assertLessEqual(end + 4, len(png))
+            data = png[offset + 8 : end]
+            (crc,) = struct.unpack_from(">I", png, end)
+            self.assertEqual(crc, zlib.crc32(kind + data))
+            chunks.append((kind, data))
+            offset = end + 4
+        self.assertEqual(chunks[0][0], b"IHDR")
+        self.assertEqual(struct.unpack(">IIBBBBB", chunks[0][1]), (8, 8, 8, 2, 0, 0, 0))
+        self.assertEqual(chunks[-1], (b"IEND", b""))
+        compressed = b"".join(data for kind, data in chunks[1:-1] if kind == b"IDAT")
+        stream = zlib.decompressobj()
+        self.assertEqual(stream.decompress(compressed), (b"\x00" + bytes(color) * 8) * 8)
+        self.assertTrue(stream.eof)
+        self.assertEqual(stream.unused_data, b"")
 
         recorder = RingBufferRecorder(max_seconds=30)
         recorder.push_frame(replace(frame, ts=8.0, image_bytes=b"earlier frame"))
@@ -135,7 +154,7 @@ class CaptureAndInputTests(unittest.TestCase):
             self.assertEqual(Path(paths["keyframe"]), keyframe)
             self.assertEqual(Path(paths["repro"]), replay)
             self.assertEqual(Path(paths["manifest"]), manifest)
-            self.assertEqual(keyframe.read_bytes(), expected_image)
+            self.assertEqual(keyframe.read_bytes(), png)
             actions = [json.loads(line) for line in replay.read_text(encoding="utf-8").splitlines()]
             self.assertEqual(
                 actions,
@@ -283,12 +302,12 @@ class SentinelTests(unittest.TestCase):
         engine = SentinelEngine(SentinelConfig(min_fps=15, max_memory_growth_mb=100))
         self.assertEqual(engine.observe(state=GameStateSnapshot(ts=1, fps=60, memory_mb=150)), [])
         findings = engine.observe(state=GameStateSnapshot(ts=2, fps=9, memory_mb=370))
-        self.assertEqual(
-            {(finding.category, finding.title) for finding in findings},
-            {
+        self.assertCountEqual(
+            [(finding.category, finding.title) for finding in findings],
+            [
                 (FindingCategory.PERF_REGRESSION, "Low FPS"),
                 (FindingCategory.PERF_REGRESSION, "Memory growth"),
-            },
+            ],
         )
         telemetry = engine.telemetry_summary()
         self.assertEqual(telemetry["fps_min"], 9)
@@ -329,6 +348,7 @@ class ReportAndGuardrailTests(unittest.TestCase):
             payload = json.loads((out / "patrol_result.json").read_text(encoding="utf-8"))
             self.assertEqual(payload["run_id"], "sample-run")
             self.assertFalse(payload["ok"])
+            self.assertEqual(payload["status"], "FAIL")
             self.assertEqual(payload["findings"][0]["sample_message"], message)
             markdown = (out / "PATROL_REPORT.md").read_text(encoding="utf-8")
             self.assertIn("# Patrol report", markdown)
@@ -352,10 +372,21 @@ class ReportAndGuardrailTests(unittest.TestCase):
             )
             leaked = scan_release_tree(root)
             self.assertFalse(leaked.ok)
-            self.assertEqual(
-                {(item.path, item.line, item.pattern) for item in leaked.violations},
-                {
+            self.assertCountEqual(
+                [(item.path, item.line, item.pattern) for item in leaked.violations],
+                [
                     ("hooks.txt", 1, "openplaytest_adapter"),
                     ("hooks.txt", 2, "OPENPLAYTEST_AGENT"),
-                },
+                ],
             )
+
+    def test_release_guardrail_requires_text_unless_empty_is_allowed(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "game.bin").write_bytes(b"\x00\x01")
+            for allow_empty in (False, True):
+                with self.subTest(allow_empty=allow_empty):
+                    report = scan_release_tree(root, allow_empty=allow_empty)
+                    self.assertEqual(report.ok, allow_empty)
+                    self.assertEqual(report.scanned_files, 0)
+                    self.assertEqual(report.skipped_files, 1)

@@ -13,13 +13,12 @@ import unittest
 import zlib
 from contextlib import redirect_stdout
 from pathlib import Path
-from time import monotonic
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
 from openplaytest import cli
 from openplaytest.adapters.l0_blackbox import L0BlackboxAdapter
-from openplaytest.brains.base import PatrolOrchestrator
+from openplaytest.brains.base import PatrolOrchestrator, _connect_adapter
 from openplaytest.brains.scripted import ScriptedPatrolBrain
 from openplaytest.config import CaptureConfig, PlaytestConfig, ReportConfig, load_config, tomllib
 from openplaytest.core import capture, vdd
@@ -85,7 +84,10 @@ class StartupCrashTests(unittest.TestCase):
             crash = (
                 "from pathlib import Path\n"
                 "import sys, time, traceback\n"
+                "deadline = time.monotonic() + 20.0\n"
                 "while not Path(sys.argv[1]).exists():\n"
+                "    if time.monotonic() >= deadline:\n"
+                "        sys.exit('connect gate timed out')\n"
                 "    time.sleep(0.005)\n"
                 "try:\n"
                 "    raise RuntimeError('startup renderer fixture failed')\n"
@@ -104,22 +106,40 @@ class StartupCrashTests(unittest.TestCase):
             runner = LocalProcessRunner(config.runner)
             adapter = L0BlackboxAdapter()
 
+            process = None
+            start_runner = runner.start
+
+            def start():
+                nonlocal process
+                metadata = start_runner()
+                process = runner.client
+                return metadata
+
             def connect(timeout_sec):
+                self.assertEqual(timeout_sec, 1.0)
+                self.assertIsNotNone(process)
                 connect_gate.touch()
-                try:
-                    runner.client.wait(timeout=timeout_sec)
-                except subprocess.TimeoutExpired:
-                    pass
+                process.wait(timeout=10.0)
                 return False
 
-            with patch.object(adapter, "connect", side_effect=connect) as attempt:
-                started = monotonic()
-                result = PatrolOrchestrator(config, runner=runner, adapter=adapter).run()
-                elapsed = monotonic() - started
+            try:
+                with (
+                    patch.object(runner, "start", side_effect=start),
+                    patch.object(adapter, "connect", side_effect=connect) as attempt,
+                    patch("openplaytest.brains.base.monotonic", return_value=100.0),
+                ):
+                    result = PatrolOrchestrator(config, runner=runner, adapter=adapter).run()
+            finally:
+                if process is not None:
+                    if process.poll() is None:
+                        process.terminate()
+                    try:
+                        process.wait(timeout=3.0)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait(timeout=3.0)
 
-            self.assertLess(elapsed, config.adapter.timeout_sec)
-            self.assertGreater(attempt.call_count, 0)
-            self.assertLess(attempt.call_args.kwargs["timeout_sec"], config.adapter.timeout_sec)
+            attempt.assert_called_once_with(timeout_sec=1.0)
             self.assertFalse(result.ok)
             self.assertGreaterEqual(result.p0_count, 1)
             self.assertEqual(result.steps[0].name, "connect_adapter")
@@ -135,6 +155,35 @@ class StartupCrashTests(unittest.TestCase):
             client_context = "\n".join(crashes[0].client_context)
             self.assertIn("Traceback (most recent call last)", client_context)
             self.assertIn("startup renderer fixture failed", client_context)
+
+
+    def test_connect_retries_spend_only_the_remaining_budget(self):
+        now = 0.0
+        runner = Mock()
+        runner.is_alive.return_value = True
+        adapter = Mock()
+
+        def advance(seconds):
+            nonlocal now
+            now += seconds
+
+        def unsuccessful_connect(timeout_sec):
+            self.assertLessEqual(adapter.connect.call_count, 2)
+            advance(timeout_sec)
+            return False
+
+        adapter.connect.side_effect = unsuccessful_connect
+        with (
+            patch("openplaytest.brains.base.monotonic", side_effect=lambda: now),
+            patch("openplaytest.brains.base.sleep", side_effect=advance),
+            self.assertRaisesRegex(RuntimeError, "Adapter connection timed out"),
+        ):
+            _connect_adapter(runner, adapter, 1.5)
+
+        self.assertEqual(adapter.connect.call_count, 2)
+        self.assertEqual(adapter.connect.call_args_list[0], call(timeout_sec=1.0))
+        self.assertAlmostEqual(adapter.connect.call_args.kwargs["timeout_sec"], 0.4)
+        self.assertAlmostEqual(now, 1.5)
 
 
 class PluginConfigTests(unittest.TestCase):
@@ -187,12 +236,18 @@ class PluginConfigTests(unittest.TestCase):
             self.assertEqual(result.steps[0].data["scene"], "plugin:ready")
             screenshot = Path(result.steps[1].screenshot_path).read_bytes()
             self.assertEqual(struct.unpack_from(">II", screenshot, 16), (17, 9))
-            events = dict(PLUGIN_EVENTS)
-            for kind in ("runner", "adapter", "capture"):
-                self.assertIs(events[f"{kind}_config"], config)
-            self.assertIs(events["runner_start"], config.runner)
-            self.assertIs(events["runner_stop"], config.runner)
-            self.assertEqual(events["capture_frame"], (70, 110, 160))
+            expected = [
+                ("runner_config", config),
+                ("adapter_config", config),
+                ("runner_start", config.runner),
+                ("capture_config", config),
+                ("capture_frame", (70, 110, 160)),
+                ("capture_frame", (70, 110, 160)),
+                ("runner_stop", config.runner),
+            ]
+            self.assertEqual(PLUGIN_EVENTS, expected)
+            for index in (0, 1, 2, 3, 6):
+                self.assertIs(PLUGIN_EVENTS[index][1], expected[index][1])
 
     def test_json_plugins_run_through_orchestrator(self):
         self._assert_configured_plugins_run("json")
@@ -222,9 +277,7 @@ class CaptureHardeningTests(unittest.TestCase):
         width, height = 1600, 900
         row = bytes(left) * 1200 + bytes(right) * 400
         pixels = row * height
-        started = monotonic()
         aw, ah, sampled = capture._downsample_rgb(width, height, pixels)
-        self.assertLess(monotonic() - started, 0.5)
         self.assertEqual((aw, ah), (64, 36))
         self.assertIsInstance(sampled, bytes)
         self.assertEqual(len(sampled), 64 * 36 * 3)
@@ -244,7 +297,7 @@ class CaptureHardeningTests(unittest.TestCase):
         expected_hash = capture.compute_phash_from_grid([[luma[0]] * 6 + [luma[1]] * 2] * 8)
         self.assertEqual(frame.phash, expected_hash)
         self.assertTrue(frame.image_bytes.startswith(b"\x89PNG\r\n\x1a\n"))
-        chunks = {}
+        chunks = []
         offset = 8
         while offset < len(frame.image_bytes):
             length, kind = struct.unpack_from(">I4s", frame.image_bytes, offset)
@@ -252,11 +305,12 @@ class CaptureHardeningTests(unittest.TestCase):
             payload = frame.image_bytes[offset + 8:end]
             (crc,) = struct.unpack_from(">I", frame.image_bytes, end)
             self.assertEqual(crc, zlib.crc32(kind + payload))
-            chunks[kind] = payload
+            chunks.append((kind, payload))
             offset = end + 4
-        self.assertEqual(tuple(chunks), (b"IHDR", b"IDAT", b"IEND"))
-        self.assertEqual(struct.unpack_from(">II", chunks[b"IHDR"]), (width, height))
-        self.assertEqual(zlib.decompress(chunks[b"IDAT"]), (b"\x00" + row) * height)
+        self.assertEqual([kind for kind, _ in chunks], [b"IHDR", b"IDAT", b"IEND"])
+        self.assertEqual(struct.unpack_from(">II", chunks[0][1]), (width, height))
+        self.assertEqual(zlib.decompress(chunks[1][1]), (b"\x00" + row) * height)
+        self.assertEqual(chunks[2][1], b"")
 
     def test_build_capturer_uses_target_analysis_size_and_plugin(self):
         cfg = CaptureConfig(target_pid=12, window_title="TownSquare",

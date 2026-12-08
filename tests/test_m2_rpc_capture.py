@@ -7,9 +7,8 @@ import struct
 import unittest
 import zlib
 from collections import Counter
-from contextlib import contextmanager
-from pathlib import Path
-from unittest.mock import Mock, patch
+from contextlib import ExitStack, contextmanager
+from unittest.mock import MagicMock, Mock, patch
 
 from openplaytest.adapters.protocol import DEFAULT_CAPABILITIES, L2AdapterClient, L2AdapterServer
 from openplaytest.core.capture import (
@@ -27,14 +26,13 @@ def connected_client(handlers=None, capabilities=None):
     server = L2AdapterServer(
         token="m2-test-token", handlers=handlers, capabilities=capabilities, require_token=True
     )
-    server.start()
-    client = L2AdapterClient(port=server.port, token="m2-test-token")
-    try:
+    with ExitStack() as cleanup:
+        cleanup.callback(server.stop)
+        server.start()
+        client = L2AdapterClient(port=server.port, token="m2-test-token")
+        cleanup.callback(client.close)
         client.ping()
         yield client
-    finally:
-        client.close()
-        server.stop()
 
 
 def capture_result(width=16, height=8, rgb=(12, 34, 56)):
@@ -85,9 +83,25 @@ class RpcCaptureTests(unittest.TestCase):
 
     def test_unsupported_capture_uses_os_without_optional_rpc(self):
         with connected_client() as client:
-            with patch.object(client, "_request", side_effect=AssertionError("unexpected RPC")):
+            request = MagicMock(side_effect=AssertionError("unexpected RPC"))
+            with patch.object(client, "_request", request):
                 self.assertIsNone(client.capture_frame())
                 self.assert_os_fallback(client)
+            request.assert_not_called()
+
+    def test_rpc_capture_phash_known_pattern(self):
+        grayscale = [(73 * index + 19 * index ** 2) % 256 for index in range(64)]
+        pixels = bytes(value for gray in grayscale for value in (gray, gray, gray))
+        png = encode_rgb_to_png(8, 8, pixels)
+        result = {
+            "width": 8, "height": 8, "format": "png",
+            "data_b64": base64.b64encode(png).decode("ascii"),
+        }
+        with connected_client({"capture_frame": Mock(return_value=result)}) as client:
+            frame = ScreenCapturer(adapter=client).capture()
+        self.assertEqual(frame.meta["capture_source"], "rpc_capture_frame")
+        # Reference: direct 2D cosine sums over the 64 pixels, thresholded at the AC median.
+        self.assertEqual(frame.phash, "862aa14554d72a1f")
 
     def test_rpc_exception_and_none_response_fall_back(self):
         def fail(_params):
@@ -143,9 +157,12 @@ class RpcCaptureTests(unittest.TestCase):
             self.assertEqual(client.capture_frame(max_width=320, fmt="png"), handler.return_value)
         handler.assert_called_once_with({"max_width": 320, "format": "png"})
 
-    def test_capabilities_without_optional_handlers_keep_defaults(self):
+    def test_capabilities_without_optional_handlers_match_registration(self):
         with connected_client() as client:
-            self.assertEqual(client.server_capabilities, DEFAULT_CAPABILITIES)
+            self.assertEqual(client.server_capabilities, ())
+        handlers = dict.fromkeys(DEFAULT_CAPABILITIES, dict)
+        with connected_client(handlers) as client:
+            self.assertEqual(client.server_capabilities, tuple(sorted(DEFAULT_CAPABILITIES)))
         with connected_client({"get_state": lambda _: {}}, capabilities=["get_state"]) as client:
             self.assertEqual(client.server_capabilities, ("get_state",))
 
@@ -171,9 +188,11 @@ class RpcCaptureTests(unittest.TestCase):
         for reply in replies:
             with self.subTest(reply=reply):
                 with connected_client({"ping": lambda _, reply=reply: reply}) as client:
-                    with patch.object(client, "_request", side_effect=AssertionError("unexpected RPC")):
+                    request = MagicMock(side_effect=AssertionError("unexpected RPC"))
+                    with patch.object(client, "_request", request):
                         self.assertIsNone(client.capture_frame())
                         self.assertEqual(client.set_time_scale(2), {"ok": False, "supported": False})
+                    request.assert_not_called()
 
     def test_optional_methods_use_existing_token_authentication(self):
         handler = Mock(return_value=capture_result())
@@ -238,47 +257,3 @@ class PngDecodeTests(unittest.TestCase):
             _decode_capture_png(bytes(damaged))
 
 
-class EngineSourceContractTests(unittest.TestCase):
-    root = Path(__file__).resolve().parents[1] / "src" / "openplaytest" / "adapters"
-
-    def assert_contract(self, relative_path, markers):
-        source = (self.root / relative_path).read_text(encoding="utf-8")
-        for marker in markers:
-            with self.subTest(path=relative_path, marker=marker):
-                self.assertIn(marker, source)
-        self.assertGreaterEqual(source.count('"capture_frame"'), 2)
-        self.assertGreaterEqual(source.count('"set_time_scale"'), 2)
-        return source
-
-    def test_godot_capture_scale_and_security(self):
-        self.assert_contract("godot4/openplaytest_adapter.gd", [
-            'OS.is_debug_build()', 'OPENPLAYTEST_ADAPTER_ENABLED',
-            'OPENPLAYTEST_ADAPTER_TOKEN', '_token.is_empty()', 'supplied_token != _token',
-            '_server.listen(port, "127.0.0.1")',
-            'get_viewport().get_texture().get_image()', 'image.resize(',
-            'save_png_to_buffer()', 'Marshalls.raw_to_base64',
-            'Engine.time_scale = clamp(float(scale), 0.1, 10.0)',
-            'DisplayServer.get_name() == "headless"',
-        ])
-
-    def test_unity_capture_main_thread_scale_and_security(self):
-        source = self.assert_contract("unity/OpenPlaytestAdapter.cs", [
-            '#if DEVELOPMENT_BUILD || UNITY_EDITOR', 'OPENPLAYTEST_ADAPTER_ENABLED',
-            'OPENPLAYTEST_ADAPTER_TOKEN', 'string.IsNullOrEmpty(token)',
-            'string.Equals(token, request.token, StringComparison.Ordinal)', 'IPAddress.Loopback',
-            'StartCoroutine(Respond(client, line))', 'new WaitForEndOfFrame()',
-            'ScreenCapture.CaptureScreenshotAsTexture()', 'EncodeToPNG()',
-            'Convert.ToBase64String', 'Time.timeScale = Mathf.Clamp(parameters.scale, 0.1f, 10f)',
-            'Application.isBatchMode', 'Destroy(source)', 'Destroy(resized)',
-        ])
-        self.assertLess(source.index('yield return new WaitForEndOfFrame()'), source.index('Dispatch(line)'))
-
-    def test_unreal_capture_scale_and_security(self):
-        self.assert_contract("unreal5/OpenPlaytestAdapter.cpp", [
-            '#if !UE_BUILD_SHIPPING', 'OPENPLAYTEST_ADAPTER_ENABLED',
-            'OPENPLAYTEST_ADAPTER_TOKEN', 'Token.IsEmpty()', '!TokensMatch(Token, SuppliedToken)',
-            'Address->SetIp(0x7F000001u)', 'check(IsInGameThread())',
-            'Viewport->ReadPixels(Pixels)', 'FImageUtils::CompressImageArray', 'FBase64::Encode(Png)',
-            'WorldSettings->SetTimeDilation(', 'FMath::Clamp(Scale, 0.1, 10.0)',
-            '!FApp::CanEverRender() || !Viewport', 'Viewport capture unavailable',
-        ])

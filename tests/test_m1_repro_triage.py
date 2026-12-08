@@ -1,6 +1,7 @@
 import errno
 import json
 from types import SimpleNamespace
+from unittest.mock import Mock
 from urllib.error import HTTPError, URLError
 
 import pytest
@@ -15,6 +16,7 @@ def _finding(fingerprint="baseline", **overrides):
         "category": "client_error",
         "title": "Client error",
         "severity": "P1",
+        "source": "client",
         "sample_message": "Unable to load inventory",
         **overrides,
     }
@@ -73,7 +75,7 @@ def test_repro_deadlock_probe_and_finding_matching(
     baseline = _patrol_result(
         tmp_path,
         [_finding(category=category, title=title)],
-        [{"op": "wait", "seconds": 1}],
+        [{"name": "wait", "ok": True, "op": "wait", "seconds": 1}],
     )
     config = SimpleNamespace(
         brain=SimpleNamespace(), blackbox=SimpleNamespace(relogin_deadlock_check=True)
@@ -85,18 +87,60 @@ def test_repro_deadlock_probe_and_finding_matching(
         )
     )
 
-    def orchestrator(cfg):
+    def make_candidate(cfg):
         assert cfg.blackbox.relogin_deadlock_check is expected_check
         return SimpleNamespace(
             run=lambda: SimpleNamespace(
-                run_id="candidate", output_dir=tmp_path, steps=[], findings=[candidate]
+                run_id="candidate", output_dir=tmp_path, steps=[], findings=[candidate],
+                ok=True, status="PASS", steps_replayed=len(cfg.brain.script_steps),
             )
         )
 
+    orchestrator = Mock(side_effect=make_candidate)
     result = repro_verify.verify_reproduction(
         baseline, "unused.toml", orchestrator_factory=orchestrator
     )
+    orchestrator.assert_called_once_with(config)
     assert result.status == expected_status
+
+
+@pytest.mark.parametrize(
+    ("probe_hit", "aborted", "expected"),
+    [
+        (True, False, "STILL_REPRODUCING"),
+        (False, False, "VERIFIED_FIXED"),
+        (False, True, "INCONCLUSIVE"),
+    ],
+)
+def test_deadlock_probe_outcomes(tmp_path, monkeypatch, probe_hit, aborted, expected):
+    finding = _finding(category="save_deadlock", title="Save stalled", source="sentinel")
+    baseline = _patrol_result(
+        tmp_path, [finding], [{"name": "wait", "ok": True, "op": "wait", "seconds": 1}]
+    )
+    config = SimpleNamespace(
+        brain=SimpleNamespace(), blackbox=SimpleNamespace(relogin_deadlock_check=True)
+    )
+    monkeypatch.setattr(repro_verify, "load_config", lambda _: config)
+    recorded = [SimpleNamespace(name="script_step_1", ok=True)]
+    if not aborted:
+        recorded.append(SimpleNamespace(name="script_step_2", ok=True))
+    run = Mock(return_value=SimpleNamespace(
+        run_id="candidate", output_dir=tmp_path, steps=recorded,
+        findings=[SimpleNamespace(**finding)] if probe_hit else [],
+        ok=not aborted, status="ABORTED" if aborted else "PASS", aborted=aborted,
+    ))
+    factory = Mock(return_value=SimpleNamespace(run=run))
+
+    result = repro_verify.verify_reproduction(
+        baseline, "unused.toml", orchestrator_factory=factory
+    )
+
+    factory.assert_called_once_with(config)
+    run.assert_called_once_with()
+    assert config.blackbox.relogin_deadlock_check is True
+    assert result.status == expected
+    assert result.steps_replayed == (1 if aborted else 2)
+    assert result.matched_fingerprints == (["baseline"] if probe_hit else [])
 
 
 @pytest.mark.parametrize(

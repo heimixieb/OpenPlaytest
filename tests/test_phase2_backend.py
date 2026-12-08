@@ -7,6 +7,7 @@ import json
 import struct
 import threading
 import unittest
+import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from openplaytest.config import SentinelConfig
@@ -31,8 +32,20 @@ class Phase2BackendTest(unittest.TestCase):
         rgb = (10, 20, 30)
         encoded = encode_rgb_to_png(width, height, bytes(rgb) * (width * height))
         self.assertEqual(encoded[:8], _PNG_MAGIC)
-        self.assertEqual(encoded[12:16], b"IHDR")
-        self.assertEqual(struct.unpack(">II", encoded[16:24]), (width, height))
+        chunks = []
+        offset = len(_PNG_MAGIC)
+        while offset < len(encoded):
+            length, kind = struct.unpack_from(">I4s", encoded, offset)
+            end = offset + 8 + length
+            payload = encoded[offset + 8:end]
+            (crc,) = struct.unpack_from(">I", encoded, end)
+            self.assertEqual(crc, zlib.crc32(kind + payload))
+            chunks.append((kind, payload))
+            offset = end + 4
+        self.assertEqual([kind for kind, _ in chunks], [b"IHDR", b"IDAT", b"IEND"])
+        self.assertEqual(struct.unpack(">IIBBBBB", chunks[0][1]), (width, height, 8, 2, 0, 0, 0))
+        self.assertEqual(zlib.decompress(chunks[1][1]), (b"\x00" + bytes(rgb) * width) * height)
+        self.assertEqual(chunks[2][1], b"")
 
         frame = ScreenCapturer(width=width, height=height).capture(synthetic_rgb=rgb)
         self.assertEqual(frame.image_format, "png")
@@ -52,6 +65,13 @@ class Phase2BackendTest(unittest.TestCase):
         self.assertEqual(
             normalize_fingerprint("client", category, "[ERROR] AttributeError: x"),
             normalize_fingerprint("client", category, "AttributeError: x"),
+        )
+
+    def test_fingerprint_distinguishes_error_messages(self) -> None:
+        category = FindingCategory.CLIENT_ERROR
+        self.assertNotEqual(
+            normalize_fingerprint("client", category, "AttributeError: missing inventory"),
+            normalize_fingerprint("client", category, "AttributeError: missing journal"),
         )
 
     def test_vlm_parses_glitches_and_skips_similar_frames(self) -> None:
@@ -86,7 +106,7 @@ class Phase2BackendTest(unittest.TestCase):
         worker = threading.Thread(target=server.serve_forever, daemon=True)
         self.addCleanup(server.server_close)
         worker.start()
-        self.addCleanup(worker.join)
+        self.addCleanup(worker.join, timeout=3.0)
         self.addCleanup(server.shutdown)
         judge = VLMVisualJudge(
             VLMJudgeConfig(

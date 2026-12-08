@@ -13,6 +13,7 @@ from importlib import import_module
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
+from uuid import uuid4
 
 from openplaytest import cli, plugins
 from openplaytest.brains.base import PatrolOrchestrator
@@ -33,7 +34,7 @@ class ProjectPluginTests(unittest.TestCase):
         self.root = Path(directory.name).resolve()
         self.project = self.root / "game"
         self.project.mkdir()
-        self.module_name = "_openplaytest_v021_project_plugin"
+        self.module_name = f"_openplaytest_v021_project_plugin_{uuid4().hex}"
         (self.project / f"{self.module_name}.py").write_text(
             "from openplaytest.adapters.l0_blackbox import L0BlackboxAdapter\n"
             "from openplaytest.core.capture import ScreenCapturer\n\n"
@@ -62,7 +63,7 @@ class ProjectPluginTests(unittest.TestCase):
         )
 
         self.assertIs(factory, sys.modules[self.module_name].make_adapter)
-        self.assertIn(str(self.project), sys.path)
+        self.assertNotIn(str(self.project), sys.path)
 
     def test_orchestrator_loads_project_plugins_with_the_same_runner(self):
         config = PlaytestConfig.from_dict({
