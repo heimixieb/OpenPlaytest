@@ -33,3 +33,16 @@
 - [x] Godot 4 headless sample project running live in CI (`godot4-e2e`) + Unity sample controller & configs
 - [x] PyPI Trusted Publishing & GitHub Release automation (`.github/workflows/release.yml` + CI wheel verification)
 - [x] First PyPI publish (`pip install openplaytest`) & `v0.1.0` public launch
+
+## Phase 4 — Real-World 3D MMO Hardening & Plugin Ecosystem (v0.2.0)
+
+- [x] Detect isolated or non-interactive Windows desktops in `openplaytest doctor` and advise using the interactive desktop for DirectX GUI clients.
+- [x] Capture a Win32 game window with PrintWindow and target the render process with `capture.target_pid`.
+- [x] Surface early client and server exits with process exit codes and recent log lines for crash triage.
+- [x] Report display startup failures in Xvfb + Wine runs and clean up the runner processes after failed startup.
+- [x] Verify restart/relogin against `blackbox.expected_scene_pattern` to catch clients that reconnect without reaching the expected scene.
+- [x] Name scripted steps in reports with `label` and include action names in default invoke labels.
+- [x] Load custom runner, adapter, and capture factories through TOML plugin settings and Python entry points.
+- [x] Include the full [Apache-2.0 license](../LICENSE) text.
+- [x] Provide a [runnable Lumine 2 integration walkthrough](guides/lumine2-integration.md) for the standalone mock-server and GPU demo delivered with the release.
+- [x] Publish [Godot 4](guides/godot4-automated-testing.md), [Unity](guides/unity-ai-playtesting-mcp.md), [UE5](guides/unreal5-automated-qa.md), and [headless Python](guides/headless-python-game-testing.md) guides.

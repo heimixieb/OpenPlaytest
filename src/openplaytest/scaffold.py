@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from openplaytest.config import PlaytestConfig, load_config
+from openplaytest.plugins import validate_plugin_spec
 
 try:
     import tomllib
@@ -227,6 +228,11 @@ def validate_config_file(config_path: str | Path) -> dict[str, Any]:
         constraint = "non-negative" if allow_zero else "positive"
         errors.append(f"{label} must be a {constraint} number")
 
+    for section in ("runner", "adapter", "capture"):
+        spec = setting(section, "plugin")
+        if spec != "" and (error := validate_plugin_spec(spec)) is not None:
+            errors.append(f"{section}.plugin: {error}")
+
     backend = setting("runner", "backend")
     if backend not in ("local", "windows_vdd", "linux_xvfb_wine"):
         errors.append("runner.backend must be local, windows_vdd, or linux_xvfb_wine")
@@ -234,7 +240,7 @@ def validate_config_file(config_path: str | Path) -> dict[str, Any]:
     dimensions = re.fullmatch(r"(\d+)x(\d+)", resolution) if isinstance(resolution, str) else None
     if dimensions is None or not all(any(int(digit) for digit in part) for part in dimensions.groups()):
         errors.append("runner.resolution must be WIDTHxHEIGHT with positive dimensions")
-    if not setting("runner", "client_cmd"):
+    if not setting("runner", "plugin") and not setting("runner", "client_cmd"):
         warnings.append("runner.client_cmd is empty")
 
     level = setting("adapter", "level")
@@ -251,6 +257,15 @@ def validate_config_file(config_path: str | Path) -> dict[str, Any]:
         errors.append("adapter.token must be a string")
     elif level == "L2" and not token.strip():
         warnings.append("adapter.token is empty for L2")
+
+    scene_pattern = setting("blackbox", "expected_scene_pattern")
+    if not isinstance(scene_pattern, str):
+        errors.append("blackbox.expected_scene_pattern must be a string")
+    elif scene_pattern:
+        try:
+            re.compile(scene_pattern)
+        except (re.error, OverflowError, RecursionError) as exc:
+            errors.append(f"blackbox.expected_scene_pattern has an invalid regular expression: {exc}")
 
     number("blackbox.capture_hz", setting("blackbox", "capture_hz"))
     number("blackbox.ring_buffer_sec", setting("blackbox", "ring_buffer_sec"))

@@ -171,11 +171,16 @@ class DualSideBlackbox:
         replay_path: str | None = None,
         repro_actions: list[dict[str, Any]] | None = None,
         meta: dict[str, Any] | None = None,
+        *,
+        client_context: list[str] | None = None,
+        server_context: list[str] | None = None,
     ) -> Finding:
         seen_ts = time.time() if ts is None else ts
         fingerprint = normalize_fingerprint(source, category, message)
-        client_context = self.recent_context("client", seen_ts)
-        server_context = self.recent_context("server", seen_ts)
+        if client_context is None:
+            client_context = self.recent_context("client", seen_ts)
+        if server_context is None:
+            server_context = self.recent_context("server", seen_ts)
         finding = self._findings.get(fingerprint)
         if finding is None:
             finding = Finding(fingerprint, severity, category, title, source, seen_ts, seen_ts)
@@ -234,18 +239,46 @@ class Watchdog:
 
     @staticmethod
     def verify_relogin(
-        runner: DisplayRunner, adapter: GameAdapter, timeout_sec: float = 15.0
+        runner: DisplayRunner,
+        adapter: GameAdapter,
+        timeout_sec: float = 15.0,
+        expected_scene_pattern: str = "",
     ) -> tuple[bool, str]:
+        deadline = time.monotonic() + timeout_sec
         stage = "restart"
         try:
             runner.restart_client()
             stage = "reconnect"
             if not adapter.connect(timeout_sec):
                 return False, "Adapter could not reconnect after client restart"
+            try:
+                pattern = re.compile(expected_scene_pattern) if expected_scene_pattern else None
+            except (re.error, OverflowError, RecursionError) as exc:
+                return False, f"Invalid expected relogin scene pattern {expected_scene_pattern!r}: {exc}"
+            stage = "reload or relogin"
+            reload_or_relogin = getattr(adapter, "reload_or_relogin", None)
+            if callable(reload_or_relogin):
+                try:
+                    reload_or_relogin()
+                except NotImplementedError:
+                    pass
             stage = "state check"
-            state = adapter.get_state()
-            if not state.scene.strip():
-                return False, "Adapter returned an empty scene after relogin"
+            last_nonempty_scene = ""
+            while True:
+                scene = adapter.get_state().scene
+                if scene.strip():
+                    if pattern is None or pattern.search(scene):
+                        return True, f"Relogin succeeded in scene {scene}"
+                    last_nonempty_scene = scene
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                time.sleep(min(0.2, remaining))
         except Exception as exc:
             return False, f"Relogin {stage} failed: {exc}"
-        return True, f"Relogin succeeded in scene {state.scene}"
+        if last_nonempty_scene:
+            return False, (
+                f"Relogin scene {last_nonempty_scene!r} did not match expected pattern "
+                f"{expected_scene_pattern!r}"
+            )
+        return False, "Adapter returned an empty scene after relogin"

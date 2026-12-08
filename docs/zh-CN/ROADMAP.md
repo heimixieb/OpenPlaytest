@@ -36,3 +36,16 @@
 - [x] 在 CI 中实际运行 Godot 4 无头示例项目（`godot4-e2e`），并提供 Unity 示例控制器和配置
 - [x] PyPI 可信发布与 GitHub Release 自动化（`.github/workflows/release.yml` 及 CI 中的 wheel 验证）
 - [x] 首次发布到 PyPI（`pip install openplaytest`），并公开发布 `v0.1.0`
+
+## 第四阶段：真实 3D MMO 测试加固与插件生态（v0.2.0）
+
+- [x] `openplaytest doctor` 检测 Windows 隔离桌面或非交互式桌面，提示在交互式桌面运行 DirectX 图形客户端。
+- [x] 使用 PrintWindow 捕获 Win32 游戏窗口，并用 `capture.target_pid` 指定实际渲染进程。
+- [x] 在客户端或服务端提前退出时提供进程退出码和最近的日志，便于定位崩溃。
+- [x] 在 Xvfb + Wine 运行中报告显示启动故障，并在启动失败后清理运行器进程。
+- [x] 用 `blackbox.expected_scene_pattern` 校验重启并重登后的场景，识别已重连却没有进入目标场景的问题。
+- [x] 用 `label` 为报告中的巡检步骤命名，并在 `invoke` 步骤的默认名称中显示动作名。
+- [x] 通过 TOML 插件设置和 Python 入口点加载自定义运行器、适配器和画面捕获组件。
+- [x] 收录完整的 [Apache-2.0 许可证](../../LICENSE)文本。
+- [x] 提供[可运行的 Lumine 2 集成教程](LUMINE2_GUIDE.md)，介绍随版本交付的独立模拟服务演示和 GPU 接入方式。
+- [x] 发布 [Godot 4](../guides/godot4-automated-testing.md)、[Unity](../guides/unity-ai-playtesting-mcp.md)、[UE5](../guides/unreal5-automated-qa.md) 和 [Python 无头测试](../guides/headless-python-game-testing.md)指南。

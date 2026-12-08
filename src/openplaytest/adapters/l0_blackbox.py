@@ -7,6 +7,7 @@ from typing import Any
 
 from openplaytest.adapters.protocol import L2AdapterClient
 from openplaytest.config import AdapterConfig
+from openplaytest.plugins import instantiate_plugin
 from openplaytest.types import AdapterLevel, GameAdapter, GameStateSnapshot, LogEvent, UIElement
 
 
@@ -33,7 +34,11 @@ class L0BlackboxAdapter:
         pass
 
 
-def build_adapter(cfg: AdapterConfig) -> GameAdapter:
+def build_adapter(cfg: AdapterConfig, full_config: Any = None) -> GameAdapter:
+    if cfg.plugin:
+        return instantiate_plugin(
+            cfg.plugin, group="openplaytest.adapters", cfg=cfg, full_config=full_config
+        )
     if cfg.level == AdapterLevel.L2:
         return L2AdapterClient(cfg.host, cfg.port, cfg.token, cfg.timeout_sec)
     return L0BlackboxAdapter(level=cfg.level)

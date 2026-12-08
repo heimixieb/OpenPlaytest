@@ -18,7 +18,7 @@ from dataclasses import asdict, is_dataclass
 from pathlib import Path
 
 from openplaytest import __version__
-from openplaytest.adapters import L2AdapterClient
+from openplaytest.adapters import L2AdapterClient, build_adapter
 from openplaytest.config import BlackboxConfig, PlaytestConfig, load_config
 from openplaytest.types import PatrolResult
 
@@ -162,6 +162,13 @@ def _doctor(_args: argparse.Namespace) -> int:
     from openplaytest.core.vdd import check_vdd_readiness
 
     vdd = check_vdd_readiness()
+    desktop = vdd.get("desktop") or {}
+    if platform.system() == "Windows" or desktop.get("name"):
+        if desktop.get("is_interactive_default"):
+            print(f"{'Desktop':<12} {desktop.get('name') or 'Default'} (interactive)")
+        else:
+            warning = desktop.get("warning") or "isolated desktop; DX9/DX11 GUI clients will crash"
+            print(f"{'Desktop':<12} {desktop.get('name') or '(unknown)'} (WARNING: {warning})")
     monitors = vdd.get("monitors") or []
     print(f"{'Monitors':<12} {len(monitors)} detected")
     for monitor in monitors:
@@ -183,7 +190,7 @@ def _doctor(_args: argparse.Namespace) -> int:
 def _mcp(args: argparse.Namespace) -> int:
     from openplaytest.brains.mcp_server import PlaytestMCPServer
     from openplaytest.core.blackbox import DualSideBlackbox
-    from openplaytest.core.capture import ScreenCapturer
+    from openplaytest.core.capture import build_capturer
     from openplaytest.core.input import build_input_driver
     from openplaytest.core.runner import build_runner
 
@@ -204,7 +211,11 @@ def _mcp(args: argparse.Namespace) -> int:
             else "dry_run"
         )
 
-    adapter = L2AdapterClient(host, port, token)
+    adapter = (
+        build_adapter(cfg.adapter, full_config=cfg)
+        if cfg is not None and getattr(cfg.adapter, "plugin", "")
+        else L2AdapterClient(host, port, token)
+    )
     if not adapter.connect():
         print(f"Could not connect to the adapter on {host}:{port}", file=sys.stderr)
         return 1
@@ -215,7 +226,9 @@ def _mcp(args: argparse.Namespace) -> int:
         server_log_path=server_log or None,
     )
     input_driver = build_input_driver(backend=input_backend, display=display)
-    capturer = ScreenCapturer(display=display, resolution=resolution)
+    capturer = build_capturer(
+        getattr(cfg, "capture", None), display=display, resolution=resolution, full_config=cfg
+    )
     runner = (
         build_runner(cfg.runner)
         if cfg is not None and (cfg.runner.client_cmd or cfg.runner.server_cmd)

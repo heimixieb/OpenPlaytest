@@ -124,13 +124,64 @@ def detect_windows_monitors() -> list[MonitorInfo]:
         return []
 
 
+def detect_windows_desktop() -> dict[str, Any]:
+    """Identify the Windows desktop assigned to the calling thread."""
+    if platform.system() != "Windows":
+        return {"name": "", "is_interactive_default": True, "warning": ""}
+
+    name = ""
+    try:
+        get_thread_id = ctypes.windll.kernel32.GetCurrentThreadId
+        get_thread_id.argtypes = ()
+        get_thread_id.restype = wintypes.DWORD
+        user32 = ctypes.windll.user32
+        get_desktop = user32.GetThreadDesktop
+        get_desktop.argtypes = (wintypes.DWORD,)
+        get_desktop.restype = wintypes.HANDLE
+        get_info = user32.GetUserObjectInformationW
+        get_info.argtypes = (
+            wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+            ctypes.POINTER(wintypes.DWORD),
+        )
+        get_info.restype = wintypes.BOOL
+
+        desktop = get_desktop(get_thread_id())
+        if desktop:
+            uoi_name = 2
+            needed = wintypes.DWORD()
+            get_info(desktop, uoi_name, None, 0, ctypes.byref(needed))
+            if needed.value:
+                char_size = ctypes.sizeof(wintypes.WCHAR)
+                buf = ctypes.create_unicode_buffer((needed.value + char_size - 1) // char_size)
+                if get_info(desktop, uoi_name, buf, ctypes.sizeof(buf), ctypes.byref(needed)):
+                    name = buf.value
+    except _QUERY_ERRORS:
+        pass
+
+    is_default = name.casefold() == "default"
+    warning = ""
+    if not is_default:
+        warning = (
+            "isolated desktop; DX9/DX11 GUI clients will crash (0xC000041D)"
+            if name
+            else "unreadable/non-interactive desktop; DX9/DX11 GUI clients may crash"
+        )
+    return {"name": name or "(unknown)", "is_interactive_default": is_default, "warning": warning}
+
+
 def check_vdd_readiness() -> dict[str, Any]:
     """Report display readiness. Virtual driver detection is heuristic."""
     system = platform.system()
+    desktop = detect_windows_desktop()
     monitors = detect_windows_monitors() if system == "Windows" else []
     installed = False
     hints: list[str] = []
     if system == "Windows":
+        if not desktop["is_interactive_default"]:
+            hints.append(
+                "Run GUI game tests from the interactive Windows Default desktop, "
+                "outside isolated or service desktops."
+            )
         active_virtual = any(monitor.is_virtual for monitor in monitors)
         installed = active_virtual or bool(_virtual_windows_devices())
         if not installed:
@@ -147,6 +198,7 @@ def check_vdd_readiness() -> dict[str, Any]:
         )
     return {
         "os": system,
+        "desktop": desktop,
         "monitors": [asdict(monitor) for monitor in monitors],
         "vdd_installed": installed,
         "hints": hints,

@@ -7,11 +7,31 @@ import socket
 import subprocess
 import sys
 import time
+from collections import deque
 from pathlib import Path
 from typing import Any
 
 from openplaytest.config import RunnerConfig
+from openplaytest.plugins import instantiate_plugin
 from openplaytest.types import DisplayRunner
+
+
+def _format_exit_code(code: int | None) -> str:
+    if code is None:
+        return ""
+    if code < 0 or code >= 0x80000000:
+        return f"{code} (0x{code & 0xFFFFFFFF:08X})"
+    return str(code)
+
+
+def _read_log_tail(path: str, tail_lines: int) -> list[str]:
+    if not path or tail_lines <= 0:
+        return []
+    try:
+        with Path(path).open(encoding="utf-8", errors="replace") as log:
+            return [line.rstrip("\r\n") for line in deque(log, maxlen=tail_lines)]
+    except OSError:
+        return []
 
 
 def to_wine_path(posix_path: str | Path) -> str:
@@ -30,6 +50,7 @@ class LocalProcessRunner:
         self.server: subprocess.Popen[bytes] | None = None
         self.client: subprocess.Popen[bytes] | None = None
         self._started = False
+        self._startup_exit_codes: dict[str, int] = {}
 
     def _environment(self) -> dict[str, str]:
         return {**os.environ, **self.cfg.env}
@@ -68,13 +89,14 @@ class LocalProcessRunner:
     def start(self) -> dict[str, Any]:
         if self.is_alive():
             return self._metadata()
+        self._startup_exit_codes.clear()
         if self._started:
             self.stop()
         try:
             self.server = self._launch(self.cfg.server_cmd, self.cfg.server_log_path)
             self.client = self._launch(self.cfg.client_cmd, self.cfg.client_log_path)
         except BaseException:
-            self.stop()
+            self._cleanup_failed_start()
             raise
         self._started = True
         return self._metadata()
@@ -85,6 +107,37 @@ class LocalProcessRunner:
         ) and (not self.cfg.client_cmd or self.client is not None) and (
             not self.cfg.server_cmd or self.server is not None
         )
+
+    def exit_codes(self) -> dict[str, int | None]:
+        return {
+            "client": self.client.poll() if self.client is not None else None,
+            "server": self.server.poll() if self.server is not None else None,
+        }
+
+    def _cleanup_failed_start(self) -> None:
+        self._startup_exit_codes.update(
+            (name, code) for name, code in self.exit_codes().items() if code is not None
+        )
+        self.stop()
+
+    def crash_diagnostics(self, *, tail_lines: int = 20) -> dict[str, Any]:
+        alive = self.is_alive()
+        exit_codes = {**self.exit_codes(), **self._startup_exit_codes}
+        formatted = {name: _format_exit_code(code) for name, code in exit_codes.items()}
+        exited = [
+            f"{name} exited with code {formatted[name]}"
+            for name, code in exit_codes.items() if code is not None
+        ]
+        return {
+            "alive": alive,
+            "exit_codes": exit_codes,
+            "formatted_exit_codes": formatted,
+            "client_log_tail": _read_log_tail(self.cfg.client_log_path, tail_lines),
+            "server_log_tail": _read_log_tail(self.cfg.server_log_path, tail_lines),
+            "summary": ", ".join(exited) or (
+                "Runner is alive" if alive else "Runner is not running"
+            ),
+        }
 
     def restart_client(self) -> dict[str, Any]:
         if not self._started:
@@ -170,6 +223,7 @@ class LinuxXvfbWineRunner(LocalProcessRunner):
     def start(self) -> dict[str, Any]:
         if self.is_alive():
             return self._metadata()
+        self._startup_exit_codes.clear()
         self.stop()
         try:
             if sys.platform.startswith("linux") and (self.cfg.client_cmd or self.cfg.server_cmd):
@@ -177,11 +231,14 @@ class LinuxXvfbWineRunner(LocalProcessRunner):
                 self._wait_for_display()
             return super().start()
         except BaseException:
-            self.stop()
+            self._cleanup_failed_start()
             raise
 
     def is_alive(self) -> bool:
         return super().is_alive() and (self.xvfb is None or self.xvfb.poll() is None)
+
+    def exit_codes(self) -> dict[str, int | None]:
+        return {**super().exit_codes(), "xvfb": self.xvfb.poll() if self.xvfb is not None else None}
 
     def _metadata(self) -> dict[str, Any]:
         return {
@@ -199,7 +256,11 @@ class LinuxXvfbWineRunner(LocalProcessRunner):
             self.xvfb = None
 
 
-def build_runner(cfg: RunnerConfig) -> DisplayRunner:
+def build_runner(cfg: RunnerConfig, full_config: Any = None) -> DisplayRunner:
+    if cfg.plugin:
+        return instantiate_plugin(
+            cfg.plugin, group="openplaytest.runners", cfg=cfg, full_config=full_config
+        )
     runners = {
         "local": LocalProcessRunner,
         "windows_vdd": WindowsVDDRunner,

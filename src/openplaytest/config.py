@@ -30,6 +30,19 @@ class RunnerConfig:
     ready_timeout_sec: float = 60.0
     client_log_path: str = ""
     server_log_path: str = ""
+    plugin: str = ""
+    plugin_options: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(slots=True)
+class CaptureConfig:
+    backend: str = "auto"
+    plugin: str = ""
+    plugin_options: dict[str, Any] = field(default_factory=dict)
+    target_pid: int | None = None
+    window_title: str = ""
+    analysis_width: int = 64
+    analysis_height: int = 36
 
 
 @dataclass(slots=True)
@@ -49,6 +62,7 @@ class BlackboxConfig:
     )
     correlation_window_sec: float = 5.0
     relogin_deadlock_check: bool = True
+    expected_scene_pattern: str = ""
 
 
 @dataclass(slots=True)
@@ -69,6 +83,8 @@ class AdapterConfig:
     port: int = 19731
     token: str = ""
     timeout_sec: float = 10.0
+    plugin: str = ""
+    plugin_options: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -111,10 +127,12 @@ class PlaytestConfig:
     brain: BrainConfig = field(default_factory=BrainConfig)
     report: ReportConfig = field(default_factory=ReportConfig)
     vlm_judge: VLMConfig = field(default_factory=VLMConfig)
+    capture: CaptureConfig = field(default_factory=CaptureConfig)
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> PlaytestConfig:
         runner_raw = dict(raw.get("runner", {}))
+        capture_raw = dict(raw.get("capture", {}))
         blackbox_raw = dict(raw.get("blackbox", {}))
         sentinels_raw = dict(raw.get("sentinels", {}))
         adapter_raw = dict(raw.get("adapter", {}))
@@ -128,6 +146,7 @@ class PlaytestConfig:
         return cls(
             project_name=str(raw.get("project_name", "UntitledGame")),
             runner=RunnerConfig(**runner_raw),
+            capture=CaptureConfig(**capture_raw),
             blackbox=BlackboxConfig(**blackbox_raw),
             sentinels=SentinelConfig(**sentinels_raw),
             adapter=AdapterConfig(**adapter_raw),

@@ -31,18 +31,24 @@ class ScriptedPatrolBrain:
             op = str(step.get("op") or step.get("kind") or "")
             if op == "invoke_action":
                 op = "invoke"
+            label = step.get("label") or step.get("step_name")
+            if not label and (op != "click_element" or any(k in step for k in ("target", "id", "text"))):
+                label = step.get("name")
+            if not label and op == "invoke" and step.get("action"):
+                label = f"invoke:{step['action']}"
+            step_name = str(label or op)
             started = monotonic()
             context.recorder.record_action(op, dict(step))
             try:
-                outcome = self._execute(context, step, op, index)
+                outcome = self._execute(context, step, op, index, step_name)
             except Exception as exc:
-                outcome = StepResult(op, False, 0.0, str(exc))
+                outcome = StepResult(step_name, False, 0.0, str(exc))
             outcome.elapsed_sec = monotonic() - started
             results.append(outcome)
         return results
 
     def _execute(
-        self, context: PatrolContext, step: dict[str, Any], op: str, index: int
+        self, context: PatrolContext, step: dict[str, Any], op: str, index: int, step_name: str
     ) -> StepResult:
         data: dict[str, Any] = {}
         ok = True
@@ -73,7 +79,7 @@ class ScriptedPatrolBrain:
             result = context.verify_relogin()
             ok, detail, data = result.ok, result.detail, result.data
         elif op != "assert_no_p0":
-            return StepResult(op, False, 0.0, f"Unknown scripted operation {op!r}")
+            return StepResult(step_name, False, 0.0, f"Unknown scripted operation {op!r}")
 
         if data.get("ok") is False:
             ok = False
@@ -84,10 +90,12 @@ class ScriptedPatrolBrain:
         if op == "assert_no_p0":
             ok = all(finding.severity != Severity.P0 for finding in context.blackbox.findings())
             detail = "" if ok else "P0 finding detected"
-        screenshot = frame.meta.get("screenshot_path") if frame is not None else None
+        screenshot = (frame.meta.get("screenshot_path") if frame is not None else None) or (
+            str(data["screenshot_path"]) if isinstance(data, dict) and data.get("screenshot_path") else None
+        )
         if op == "snapshot" and screenshot is None:
             ok, detail = False, "No frame captured"
-        return StepResult(op, ok, 0.0, detail, screenshot_path=screenshot, data=data)
+        return StepResult(step_name, ok, 0.0, detail, screenshot_path=screenshot, data=data)
 
     def _click_element(self, context: PatrolContext, step: dict[str, Any]) -> dict[str, Any]:
         target = step.get("target") or step.get("id") or step.get("name") or step.get("text")

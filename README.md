@@ -1,4 +1,4 @@
-# OpenPlaytest
+# OpenPlaytest — Open-Source AI Game Testing & Headless Playtesting Framework
 
 [![CI](https://github.com/heimixieb/OpenPlaytest/actions/workflows/ci.yml/badge.svg)](https://github.com/heimixieb/OpenPlaytest/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/heimixieb/OpenPlaytest?include_prereleases)](https://github.com/heimixieb/OpenPlaytest/releases)
@@ -11,6 +11,8 @@
 
 **Playwright for Games** — an open-source, virtual-display & headless AI playtesting harness that combines **isolated display runners**, **progressive L0/L1/L2 Semantic UI Tree adapters**, a **dual-side client/server blackbox with a 30-second ring-buffer dashcam**, **multi-dimensional QA sentinels**, **MCP**, and native **Lumine 2** support.
 
+> **The QA infrastructure behind AI game agents.** AI plays the game; OpenPlaytest makes sure the game doesn't silently break while being played.
+>
 > *"Lumine 2 gives AI the hands and eyes of a real player. OpenPlaytest gives it the isolated sandbox, blackbox recorder, and automated bug-triage brain of a veteran QA team."*
 
 ---
@@ -90,54 +92,65 @@ Every run emits self-contained HTML dashboards with inline SVG telemetry charts,
 
 ---
 
-## 5-Minute Quickstart (Zero External Dependencies)
+## Quickstart
+
+### A. Installed via PyPI (`pip install openplaytest`)
 
 ```bash
-# 1. Install from PyPI (or from source in editable mode; Python 3.10+)
 pip install openplaytest
-# git clone https://github.com/heimixieb/OpenPlaytest.git && cd OpenPlaytest && pip install -e .
-
-# 2. Run the built-in buggy demo game end-to-end
-openplaytest demo
-
-# 3. Check your environment (display, xdotool, wine, ffmpeg, etc.)
 openplaytest doctor
-
-# 4. Run a custom config (L0 zero-code, L2 patrol, or Lumine 2 explore)
-openplaytest run examples/configs/l2_demo_patrol.toml
-
-# 5. Start the MCP server for Claude Code / Codex / Cursor (supports --config for logs, capture & input)
-openplaytest mcp --host 127.0.0.1 --port 19731
-
-# 6. Run a multi-client concurrency stress test (N synchronized clients)
-openplaytest stress --demo --clients 3
-
-# 7. Generate a GitHub PR summary & enforce a severity gate (P0/P1/P2/none)
-openplaytest summarize runs --fail-on P0 --out runs/PR_SUMMARY.md
-```
-
-### Scaffold and validate a project
-
-```bash
 openplaytest init --engine godot4 --dir my-game --with-ci
 openplaytest validate my-game/openplaytest.toml
 ```
 
-Use Python 3.11+ for TOML configs or JSON on Python 3.10. Add `--json` to `validate` for machine-readable diagnostics.
-
-### Compare runs and replay a clip
+Use Python 3.11+ for TOML configs or JSON on Python 3.10. Add `--json` to `validate` for machine-readable diagnostics. Run the demo to generate two reports for comparison, then replay the recorded actions in dry-run mode.
 
 ```bash
+openplaytest demo
 openplaytest demo --out runs-candidate
 openplaytest diff runs runs-candidate --fail-on-new P0 --out runs/diff
 openplaytest replay runs --dry-run
+openplaytest stress --demo --clients 3
 ```
 
-Open `runs/diff/diff_report.html` to inspect new and fixed findings. Pass a specific `repro.jsonl` to replay a particular clip.
+Open `runs/diff/diff_report.html` to inspect new and fixed findings. Pass a specific `repro.jsonl` to replay that clip. The demo intentionally produces findings. If your installed wheel reports `No module named 'examples'` during `demo` or `stress --demo`, follow section B and rerun the same commands from the repository root.
+
+### B. From a cloned repository (`git clone`)
+
+```bash
+git clone https://github.com/heimixieb/OpenPlaytest.git
+cd OpenPlaytest
+python -m pip install -e .
+openplaytest run examples/configs/l2_demo_patrol.toml
+```
+
+Once the v0.2.0 integration example is present in your checkout, run the standalone Lumine 2 mock-server demo from the same directory.
+
+```bash
+python examples/lumine2_integration/run_lumine2_demo.py
+```
+
+Use a v0.2.0 checkout with plugin support for custom game launch, game state, or frame capture. Set `runner.plugin`, `adapter.plugin`, or `capture.plugin` in your own TOML and make the corresponding Python modules importable in the OpenPlaytest environment. Follow the [headless Python guide](docs/guides/headless-python-game-testing.md) for the wiring.
+
+### Connect an AI client with `openplaytest mcp`
+
+`openplaytest mcp` connects to a running game's L2 adapter at `127.0.0.1:19731` by default and serves MCP over stdio. Use a Godot, Unity, or UE5 test build with its L2 adapter, or try the repository demo in two steps.
+
+1. From the repository root after section B, start the game in a terminal and wait for `TownSquare listening on 127.0.0.1:19731`. Keep that terminal open.
+
+   ```bash
+   python -m examples.demo_game.buggy_demo --port 19731 --token local-demo-token
+   ```
+
+2. After the listener is ready, configure your MCP client to start the command below over stdio. Match the game adapter's port and token. For an engine project, `--config openplaytest.toml` can also load connection settings, log paths, and capture settings.
+
+   ```bash
+   openplaytest mcp --host 127.0.0.1 --port 19731 --token local-demo-token
+   ```
 
 ### Colab GPU benchmark
 
-Open the [Colab GPU notebook](deploy/colab/OpenPlaytest_Colab_GPU.ipynb) in Google Colab, select a GPU runtime, and follow the notebook cells. To probe the runtime and write a benchmark JSON file, run:
+Open the [Colab GPU notebook](deploy/colab/OpenPlaytest_Colab_GPU.ipynb) in Google Colab, select a GPU runtime, and follow the notebook cells. From a clone, use this command to write a runtime probe as JSON.
 
 ```bash
 python deploy/colab/run_colab_playtest.py --probe-only --benchmark-json runs/colab_probe.json
@@ -168,6 +181,15 @@ Drop the reusable Action into any workflow to run playtests, enforce release gua
 3. **L2 — Semantic UI Tree**: Drop in our lightweight engine adapter (`adapters/godot4/`, `adapters/unity/`, `adapters/unreal5/`, or any TCP JSON-RPC client) for deterministic element clicking, entity/position inspection, and precision MCP control.
 
 ---
+
+## Guides & Integration Walkthroughs
+
+- [Lumine 2 integration and automated QA for autonomous game agents](docs/guides/lumine2-integration.md)
+- [Headless AI game testing with Python, Windows VDD, PrintWindow, and Xvfb + Wine](docs/guides/headless-python-game-testing.md)
+- [Godot 4 automated game testing with headless CI and a semantic UI tree](docs/guides/godot4-automated-testing.md)
+- [Unity AI playtesting with MCP for Claude Code, Codex, and Cursor](docs/guides/unity-ai-playtesting-mcp.md)
+- [Unreal Engine 5 automated QA and release guardrail](docs/guides/unreal5-automated-qa.md)
+- [Standalone Lumine 2 integration demo README](examples/lumine2_integration/README.md) (v0.2.0 integration example)
 
 ## Documentation
 

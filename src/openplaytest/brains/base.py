@@ -3,29 +3,32 @@
 from __future__ import annotations
 
 import re
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from time import monotonic, time
+from time import monotonic, sleep, time
 
 from openplaytest.adapters.l0_blackbox import build_adapter
 from openplaytest.config import PlaytestConfig
 from openplaytest.core.blackbox import DualSideBlackbox, Watchdog
-from openplaytest.core.capture import RingBufferRecorder, ScreenCapturer
+from openplaytest.core.capture import RingBufferRecorder, ScreenCapturer, build_capturer
 from openplaytest.core.input import build_input_driver
 from openplaytest.core.report import ReportGenerator
-from openplaytest.core.runner import build_runner
+from openplaytest.core.runner import _format_exit_code, _read_log_tail, build_runner
 from openplaytest.core.sentinels import SentinelEngine
 from openplaytest.core.vlm_judge import VLMJudgeConfig, VLMVisualJudge
 from openplaytest.types import (
     BrainDriver,
     DisplayRunner,
     Finding,
+    FindingCategory,
     FrameSample,
     GameAdapter,
     GameStateSnapshot,
     InputDriver,
     PatrolResult,
+    Severity,
     StepResult,
 )
 
@@ -101,9 +104,84 @@ class PatrolContext:
         started = monotonic()
         self.relogin_verified = True
         ok, detail = self.watchdog.verify_relogin(
-            self.runner, self.adapter, timeout_sec=self.config.adapter.timeout_sec
+            self.runner,
+            self.adapter,
+            timeout_sec=self.config.adapter.timeout_sec,
+            expected_scene_pattern=self.config.blackbox.expected_scene_pattern,
         )
         return StepResult("restart_client_and_verify", ok, monotonic() - started, detail=detail)
+
+
+def _connect_adapter(runner: DisplayRunner, adapter: GameAdapter, timeout_sec: float) -> None:
+    deadline = monotonic() + max(0.0, timeout_sec)
+    while runner.is_alive():
+        if adapter.connect(timeout_sec=min(1.0, max(0.0, deadline - monotonic()))):
+            return
+        if not runner.is_alive():
+            break
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            raise RuntimeError("Adapter connection timed out")
+        sleep(min(0.1, remaining))
+    raise RuntimeError("Runner stopped before the adapter connected")
+
+
+def _startup_failure_detail(context: PatrolContext, stage: str, detail: str) -> str:
+    runner = context.runner
+    with suppress(Exception):
+        context.drain_logs()
+    alive = None
+    with suppress(Exception):
+        alive = runner.is_alive()
+    diagnostics = {}
+    diagnose = getattr(runner, "crash_diagnostics", None)
+    if callable(diagnose):
+        with suppress(Exception):
+            diagnostics = diagnose() or {}
+    exit_codes = diagnostics.get("exit_codes") or {}
+    if not exit_codes:
+        get_exit_codes = getattr(runner, "exit_codes", None)
+        if callable(get_exit_codes):
+            with suppress(Exception):
+                exit_codes = get_exit_codes() or {}
+    if alive is not False and diagnostics.get("alive") is not False and not any(
+        code not in (0, None) for code in exit_codes.values()
+    ):
+        return detail
+
+    formatted = diagnostics.get("formatted_exit_codes") or {}
+    exits = ", ".join(
+        f"{process} exited with code {formatted.get(process) or _format_exit_code(code)}"
+        for process, code in exit_codes.items() if code is not None
+    )
+    summary = diagnostics.get("summary") or exits or "Runner is not running"
+    message = f"{stage} failed: {summary}"
+    if exits and exits not in summary:
+        message += f". {exits}"
+    if detail and detail not in summary and detail != "Adapter connection timed out":
+        message += f". {detail}"
+
+    log_tails = {}
+    for source in ("client", "server"):
+        tail = diagnostics.get(f"{source}_log_tail")
+        if tail is None:
+            path = getattr(context.config.runner, f"{source}_log_path")
+            tail = _read_log_tail(path, 20)
+        log_tails[source] = tail.splitlines() if isinstance(tail, str) else list(tail)
+        if log_tails[source]:
+            label = "Client log tail (stdout/stderr)" if source == "client" else "Server log tail"
+            message += f"\n{label}:\n" + "\n".join(log_tails[source])
+    context.blackbox.record_finding(
+        severity=Severity.P0,
+        category=FindingCategory.CRASH_OR_HANG,
+        title="Runner process exited during startup",
+        source="runner",
+        message=message,
+        client_context=log_tails["client"],
+        server_context=log_tails["server"],
+        meta={"stage": stage, "exit_codes": exit_codes},
+    )
+    return message
 
 
 class PatrolOrchestrator:
@@ -137,29 +215,44 @@ class PatrolOrchestrator:
         brain = self.brain
         if brain is None:
             brain = Lumine2Brain() if config.brain.kind == "lumine2" else ScriptedPatrolBrain()
-        runner = self.runner if self.runner is not None else build_runner(config.runner)
-        adapter = self.adapter if self.adapter is not None else build_adapter(config.adapter)
+        runner = self.runner if self.runner is not None else build_runner(config.runner, full_config=config)
+        adapter = self.adapter if self.adapter is not None else build_adapter(config.adapter, full_config=config)
 
         try:
-            context = self._build_context(runner, adapter, output_dir)
             steps: list[StepResult] = []
             stage = "start_runner"
             stage_started = monotonic()
+            startup = {}
+            startup_error = None
             try:
                 startup = runner.start()
                 if startup.get("ok") is False:
                     raise RuntimeError(startup.get("detail") or "Runner failed to start")
+            except Exception as exc:
+                startup_error = exc
+
+            context = self._build_context(
+                runner, adapter, output_dir,
+                client_pid=startup.get("client_pid") if startup_error is None else None,
+                capture_enabled=startup_error is None,
+            )
+            try:
+                if startup_error is not None:
+                    raise startup_error
                 stage = "connect_adapter"
                 stage_started = monotonic()
-                if not adapter.connect(timeout_sec=config.adapter.timeout_sec):
-                    raise RuntimeError("Adapter connection timed out")
+                _connect_adapter(runner, adapter, config.adapter.timeout_sec)
                 stage = brain.name
                 stage_started = monotonic()
                 steps.extend(brain.run(context))
             except Exception as exc:
-                steps.append(StepResult(stage, False, monotonic() - stage_started, str(exc)))
+                detail = str(exc)
+                if stage in ("start_runner", "connect_adapter"):
+                    detail = _startup_failure_detail(context, stage, detail)
+                steps.append(StepResult(stage, False, monotonic() - stage_started, detail))
 
-            context.drain_logs()
+            if stage not in ("start_runner", "connect_adapter"):
+                context.drain_logs()
             if (
                 stage == brain.name
                 and config.blackbox.relogin_deadlock_check
@@ -198,7 +291,8 @@ class PatrolOrchestrator:
                 runner.stop()
 
     def _build_context(
-        self, runner: DisplayRunner, adapter: GameAdapter, output_dir: Path
+        self, runner: DisplayRunner, adapter: GameAdapter, output_dir: Path,
+        *, client_pid: int | None = None, capture_enabled: bool = True,
     ) -> PatrolContext:
         config = self.config
         input_driver = self.input_driver
@@ -209,10 +303,16 @@ class PatrolOrchestrator:
             }.get(config.runner.backend, "dry_run")
             input_driver = build_input_driver(backend=backend, display=config.runner.display)
         capturer = self.capturer
-        if capturer is None:
-            capturer = ScreenCapturer(
-                display=config.runner.display, resolution=config.runner.resolution
+        if capturer is None and capture_enabled:
+            capturer = build_capturer(
+                config.capture,
+                display=config.runner.display,
+                resolution=config.runner.resolution,
+                target_pid=client_pid,
+                full_config=config,
             )
+        if capturer is None:
+            capturer = ScreenCapturer()
         recorder = RingBufferRecorder(max_seconds=config.blackbox.ring_buffer_sec)
         blackbox = DualSideBlackbox(
             config.blackbox,

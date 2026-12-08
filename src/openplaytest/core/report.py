@@ -1728,7 +1728,7 @@ def _html_report(result: PatrolResult, output: Path, markdown_summary: str) -> s
 
 
 def _markdown_text(value: str) -> str:
-    return escape(" ".join(value.split())).replace("\\", "\\\\").replace("|", r"\|")
+    return " ".join(value.split()).replace("|", r"\|")
 
 
 def _markdown_report(result: PatrolResult) -> str:

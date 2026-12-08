@@ -2,6 +2,26 @@
 
 All notable changes to **OpenPlaytest** will be documented in this file.
 
+## [Unreleased]
+
+## [0.2.0] - 2026-12-08
+
+### Added
+
+- Custom runner, adapter, and capture plugins via TOML/JSON (`runner.plugin`, `adapter.plugin`, `capture.plugin`) supporting importable `pkg.mod:Class` factories and Python `entry_points`.
+- Windows `PrintWindow` (`PW_RENDERFULLCONTENT`) capture targeting a specific game window by PID/HWND/title, plus a `64×36` downsampling fast path for pure-Python frame statistics and pHash.
+- Windows isolated-desktop diagnostics (`GetThreadDesktop`) in `openplaytest doctor` warning when running GUI game tests outside the interactive `Default` desktop.
+- Startup crash diagnostics (`exit_codes()` / `crash_diagnostics()`) automatically recording a `Severity.P0` / `CRASH_OR_HANG` finding with exit codes (including Windows NTSTATUS hex codes like `0xC000041D`) and recent log tails instead of swallowing crashes as adapter timeouts.
+- Scripted step labels (`label` / `name`, defaulting `invoke` to `invoke:<action>`) and automatic `screenshot_path` passthrough to `StepResult`.
+- Standalone Lumine 2 integration demo (`examples/lumine2_integration/run_lumine2_demo.py`) with a local zero-dep mock server, optional live GPU `--lumine2-url` mode, and recorded 30 Hz action chunks.
+- Full official Apache-2.0 license text, live `EN / 中文` language switching across all three interactive HTML dashboards, bilingual README/docs onboarding, and integration guides for Lumine 2, headless Python testing, Godot 4, Unity MCP, and Unreal Engine 5 QA.
+
+### Fixed
+
+- `PATROL_REPORT.md` no longer escapes quotes into HTML entities (`&quot;`) while HTML reports retain full XSS escaping.
+- `Watchdog.verify_relogin` calls `adapter.reload_or_relogin()` when available and supports `blackbox.expected_scene_pattern` regex assertions after reconnection.
+- Quickstart docs clearly separate PyPI commands from cloned-repo examples and explain starting the L2 adapter before `openplaytest mcp`.
+
 ## [0.1.0] - 2026-12-08
 
 ### Added

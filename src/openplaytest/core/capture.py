@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import ctypes
+import io
 import json
 import math
 import os
+import platform
 import shutil
 import struct
 import subprocess
@@ -14,6 +17,7 @@ import time
 import zlib
 from collections import Counter, deque
 from collections.abc import Iterable
+from ctypes import wintypes
 from pathlib import Path, PureWindowsPath
 from statistics import median
 from typing import Any
@@ -49,6 +53,27 @@ def compute_phash_from_grid(grid: list[list[float]]) -> str:
 
 def hamming_distance(h1: str, h2: str) -> int:
     return (int(h1, 16) ^ int(h2, 16)).bit_count()
+
+
+def _downsample_rgb(
+    width: int, height: int, data: bytes, max_width: int = 64, max_height: int = 36
+) -> tuple[int, int, bytes]:
+    if width <= max_width and height <= max_height:
+        return width, height, data
+
+    target_w = min(width, max(1, max_width))
+    target_h = min(height, max(1, max_height))
+    source = memoryview(data)
+    columns = [x * width // target_w * 3 for x in range(target_w)]
+    out = bytearray(target_w * target_h * 3)
+    dest = 0
+    for y in range(target_h):
+        row = y * height // target_h * width * 3
+        for column in columns:
+            offset = row + column
+            out[dest : dest + 3] = source[offset : offset + 3]
+            dest += 3
+    return target_w, target_h, bytes(out)
 
 
 def _rgb_statistics(pixels: Iterable[RGB]) -> tuple[tuple[float, float, float], float]:
@@ -97,6 +122,17 @@ def encode_rgb_to_png(width: int, height: int, rgb_bytes: bytes) -> bytes:
     ) + chunk(b"IEND", b"")
 
 
+def _encode_capture_png(width: int, height: int, data: bytes) -> bytes:
+    try:
+        from PIL import Image
+
+        with io.BytesIO() as buf, Image.frombytes("RGB", (width, height), data) as image:
+            image.save(buf, format="PNG", compress_level=1)
+            return buf.getvalue()
+    except (ImportError, OSError):
+        return encode_rgb_to_png(width, height, data)
+
+
 def make_synthetic_png_bytes(
     width: int, height: int, rgb: RGB, accent_pattern: bool = False
 ) -> bytes:
@@ -139,6 +175,166 @@ def _luminance_grid(width: int, height: int, data: bytes) -> list[list[float]]:
     return grid
 
 
+def _find_window_for_target(
+    target_pid: int | None, hwnd: int | None, window_title: str
+) -> int | None:
+    if hwnd is not None:
+        return hwnd
+    if platform.system() != "Windows" or (not target_pid and not window_title):
+        return None
+
+    best_hwnd = None
+    best_area = 0
+    title_query = window_title.casefold()
+    try:
+        user32 = ctypes.windll.user32
+        callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        user32.EnumWindows.argtypes = (callback_type, wintypes.LPARAM)
+        user32.EnumWindows.restype = wintypes.BOOL
+        user32.IsWindowVisible.argtypes = (wintypes.HWND,)
+        user32.IsWindowVisible.restype = wintypes.BOOL
+        user32.GetWindowThreadProcessId.argtypes = (
+            wintypes.HWND, ctypes.POINTER(wintypes.DWORD),
+        )
+        user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+        user32.GetWindowTextLengthW.argtypes = (wintypes.HWND,)
+        user32.GetWindowTextLengthW.restype = ctypes.c_int
+        user32.GetWindowTextW.argtypes = (wintypes.HWND, wintypes.LPWSTR, ctypes.c_int)
+        user32.GetWindowTextW.restype = ctypes.c_int
+        user32.GetWindowRect.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.RECT))
+        user32.GetWindowRect.restype = wintypes.BOOL
+
+        @callback_type
+        def collect(window: int, _data: int) -> bool:
+            nonlocal best_hwnd, best_area
+            if not user32.IsWindowVisible(window):
+                return True
+
+            matches = False
+            if target_pid:
+                pid = wintypes.DWORD()
+                if user32.GetWindowThreadProcessId(window, ctypes.byref(pid)):
+                    matches = pid.value == target_pid
+            if not matches and title_query:
+                length = user32.GetWindowTextLengthW(window)
+                if length > 0:
+                    title = ctypes.create_unicode_buffer(length + 1)
+                    user32.GetWindowTextW(window, title, len(title))
+                    matches = title_query in title.value.casefold()
+            if not matches:
+                return True
+
+            rect = wintypes.RECT()
+            if user32.GetWindowRect(window, ctypes.byref(rect)):
+                width, height = rect.right - rect.left, rect.bottom - rect.top
+                if width > 0 and height > 0 and width * height > best_area:
+                    best_hwnd, best_area = window, width * height
+            return True
+
+        return best_hwnd if user32.EnumWindows(collect, 0) else None
+    except (AttributeError, OSError, ValueError, ctypes.ArgumentError):
+        return None
+
+
+class _BitmapInfoHeader(ctypes.Structure):
+    _fields_ = [
+        ("biSize", wintypes.DWORD),
+        ("biWidth", wintypes.LONG),
+        ("biHeight", wintypes.LONG),
+        ("biPlanes", wintypes.WORD),
+        ("biBitCount", wintypes.WORD),
+        ("biCompression", wintypes.DWORD),
+        ("biSizeImage", wintypes.DWORD),
+        ("biXPelsPerMeter", wintypes.LONG),
+        ("biYPelsPerMeter", wintypes.LONG),
+        ("biClrUsed", wintypes.DWORD),
+        ("biClrImportant", wintypes.DWORD),
+    ]
+
+
+def _grab_win32_window(hwnd: int) -> tuple[int, int, bytes] | None:
+    if platform.system() != "Windows":
+        return None
+
+    window_dc = mem_dc = bitmap = None
+    try:
+        user32, gdi32 = ctypes.windll.user32, ctypes.windll.gdi32
+        user32.GetWindowRect.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.RECT))
+        user32.GetWindowRect.restype = wintypes.BOOL
+        user32.GetWindowDC.argtypes = (wintypes.HWND,)
+        user32.GetWindowDC.restype = wintypes.HDC
+        user32.ReleaseDC.argtypes = (wintypes.HWND, wintypes.HDC)
+        user32.ReleaseDC.restype = ctypes.c_int
+        user32.PrintWindow.argtypes = (wintypes.HWND, wintypes.HDC, wintypes.UINT)
+        user32.PrintWindow.restype = wintypes.BOOL
+        gdi32.CreateCompatibleDC.argtypes = (wintypes.HDC,)
+        gdi32.CreateCompatibleDC.restype = wintypes.HDC
+        gdi32.CreateCompatibleBitmap.argtypes = (wintypes.HDC, ctypes.c_int, ctypes.c_int)
+        gdi32.CreateCompatibleBitmap.restype = wintypes.HBITMAP
+        gdi32.SelectObject.argtypes = (wintypes.HDC, wintypes.HGDIOBJ)
+        gdi32.SelectObject.restype = wintypes.HGDIOBJ
+        gdi32.DeleteObject.argtypes = (wintypes.HGDIOBJ,)
+        gdi32.DeleteObject.restype = wintypes.BOOL
+        gdi32.DeleteDC.argtypes = (wintypes.HDC,)
+        gdi32.DeleteDC.restype = wintypes.BOOL
+        gdi32.GetDIBits.argtypes = (
+            wintypes.HDC, wintypes.HBITMAP, wintypes.UINT, wintypes.UINT,
+            ctypes.c_void_p, ctypes.POINTER(_BitmapInfoHeader), wintypes.UINT,
+        )
+        gdi32.GetDIBits.restype = ctypes.c_int
+
+        rect = wintypes.RECT()
+        if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+            return None
+        width, height = rect.right - rect.left, rect.bottom - rect.top
+        if width <= 0 or height <= 0:
+            return None
+
+        window_dc = user32.GetWindowDC(hwnd)
+        if not window_dc:
+            return None
+        mem_dc = gdi32.CreateCompatibleDC(window_dc)
+        if not mem_dc:
+            return None
+        bitmap = gdi32.CreateCompatibleBitmap(window_dc, width, height)
+        if not bitmap:
+            return None
+        previous = gdi32.SelectObject(mem_dc, bitmap)
+        if not previous:
+            return None
+        pw_renderfullcontent = 2
+        if not user32.PrintWindow(hwnd, mem_dc, pw_renderfullcontent):
+            if not user32.PrintWindow(hwnd, mem_dc, 0):
+                return None
+
+        # GetDIBits requires the bitmap to be deselected from the memory DC.
+        if not gdi32.SelectObject(mem_dc, previous):
+            return None
+        info = _BitmapInfoHeader(
+            biSize=ctypes.sizeof(_BitmapInfoHeader), biWidth=width, biHeight=-height,
+            biPlanes=1, biBitCount=32,
+        )
+        bgra = (ctypes.c_ubyte * (width * height * 4))()
+        if gdi32.GetDIBits(window_dc, bitmap, 0, height, bgra, ctypes.byref(info), 0) != height:
+            return None
+
+        pixels = memoryview(bgra).cast("B")
+        rgb = bytearray(width * height * 3)
+        rgb[0::3] = pixels[2::4]
+        rgb[1::3] = pixels[1::4]
+        rgb[2::3] = pixels[0::4]
+        return width, height, bytes(rgb)
+    except (AttributeError, OSError, ValueError, ctypes.ArgumentError, OverflowError, MemoryError):
+        return None
+    finally:
+        if mem_dc:
+            gdi32.DeleteDC(mem_dc)
+        if bitmap:
+            gdi32.DeleteObject(bitmap)
+        if window_dc:
+            user32.ReleaseDC(hwnd, window_dc)
+
+
 class ScreenCapturer:
     def __init__(
         self,
@@ -147,6 +343,10 @@ class ScreenCapturer:
         backend: str = "auto",
         display: str | None = None,
         resolution: str | None = None,
+        target_pid: int | None = None,
+        hwnd: int | None = None,
+        window_title: str = "",
+        analysis_size: tuple[int, int] = (64, 36),
     ) -> None:
         if resolution and "x" in resolution.lower():
             parts = resolution.lower().split("x", 1)
@@ -157,9 +357,16 @@ class ScreenCapturer:
         self.backend = backend.lower()
         self.display = display
         self.resolution = resolution or f"{self.width}x{self.height}"
+        self.target_pid = target_pid
+        self.hwnd = hwnd
+        self.window_title = window_title
+        self.analysis_size = analysis_size
 
     def _grab(self, backend: str) -> tuple[int, int, bytes] | None:
         try:
+            if backend in {"win32_window", "printwindow"}:
+                hwnd = _find_window_for_target(self.target_pid, self.hwnd, self.window_title)
+                return _grab_win32_window(hwnd) if hwnd is not None else None
             if backend == "mss":
                 import mss
 
@@ -200,6 +407,12 @@ class ScreenCapturer:
         ts = time.time()
         frame_meta = dict(meta or {})
         backends = ("mss", "pillow") if self.backend == "auto" else (self.backend,)
+        if (
+            self.backend == "auto"
+            and (self.hwnd or self.target_pid or self.window_title)
+            and platform.system() == "Windows"
+        ):
+            backends = ("win32_window", *backends)
         if synthetic_rgb is None and (
             not sys.platform.startswith("linux") or self.display or os.environ.get("DISPLAY")
         ):
@@ -207,7 +420,8 @@ class ScreenCapturer:
                 captured = self._grab(backend)
                 if captured is not None:
                     width, height, data = captured
-                    pixels = memoryview(data)
+                    aw, ah, sampled = _downsample_rgb(width, height, data, *self.analysis_size)
+                    pixels = memoryview(sampled)
                     mean, dominant = _rgb_statistics(
                         zip(pixels[::3], pixels[1::3], pixels[2::3], strict=True)
                     )
@@ -216,10 +430,10 @@ class ScreenCapturer:
                         ts=ts,
                         width=width,
                         height=height,
-                        phash=compute_phash_from_grid(_luminance_grid(width, height, data)),
+                        phash=compute_phash_from_grid(_luminance_grid(aw, ah, sampled)),
                         mean_rgb=mean,
                         dominant_ratio=dominant,
-                        image_bytes=encode_rgb_to_png(width, height, data),
+                        image_bytes=_encode_capture_png(width, height, data),
                         image_format="png",
                         meta=frame_meta,
                     )
@@ -239,6 +453,30 @@ class ScreenCapturer:
             image_format="png",
             meta=frame_meta,
         )
+
+
+def build_capturer(
+    cfg: Any = None,
+    *,
+    display: str | None = None,
+    resolution: str | None = None,
+    target_pid: int | None = None,
+    full_config: Any = None,
+) -> ScreenCapturer:
+    if cfg is not None and getattr(cfg, "plugin", ""):
+        from openplaytest.plugins import instantiate_plugin
+
+        return instantiate_plugin(
+            cfg.plugin, group="openplaytest.capturers", cfg=cfg, full_config=full_config
+        )
+    return ScreenCapturer(
+        backend=getattr(cfg, "backend", "auto"),
+        display=display,
+        resolution=resolution,
+        target_pid=target_pid if target_pid is not None else getattr(cfg, "target_pid", None),
+        window_title=getattr(cfg, "window_title", ""),
+        analysis_size=(getattr(cfg, "analysis_width", 64), getattr(cfg, "analysis_height", 36)),
+    )
 
 
 def _export_replay(frames: list[FrameSample], mp4_path: Path) -> bool:
