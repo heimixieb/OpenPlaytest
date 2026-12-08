@@ -9,16 +9,18 @@
 
 [English](README.md) | **简体中文**
 
-**OpenPlaytest 是一套独立于游戏引擎的开源自动化 QA 框架，从第一天起即可在无 GPU 环境中使用。** 内置演示、脚本化 CI 回归，以及通过语义 UI 树进行的 MCP 控制均可在无 GPU 环境中运行。目标游戏可能有自己的渲染要求。
+**OpenPlaytest 是一套独立于游戏引擎的开源自动化 QA 框架（“游戏版 Playwright”），从第一天起即可在无 GPU 环境零核心依赖运行。** 内置无头与 2D 可视化演示、Playwright 级脚本巡检、像素级视觉回归对比（Visual Snapshot Diff）、无显卡 `agent` 探索大脑、多角色协同压测与 8 工具 MCP 控制均开箱即用。
 
-**Lumine 2** 是可选的高级视觉智能体，可观察游戏画面并操作游戏。
+![OpenPlaytest v0.3.0 端到端实机演示](docs/assets/showcase.gif)
+
+在具备 GPU 算力时，还可选配 **Lumine 2** 具身视觉智能体（5 Hz 视觉 → 30 Hz 输入）。
 
 ## 为什么选择 OpenPlaytest？
 
-- **脚本化 CI 回归与 MCP 控制**：在 CI 中运行可重复的测试流程，或通过 L2 适配器用 MCP 检查游戏状态并操作测试构建。
-- **双端黑匣子与 30 秒环形缓冲录制**：关联客户端与服务端日志，保留故障发生前的画面。
-- **多客户端压测**：在同一沙箱中运行并发会话，归并不同客户端发现的相同问题。
-- **回归对比**：比较基线与候选版本，查看新增和已修复的问题，并对新增回归设置 CI 门禁。
+- **Playwright 级脚本体验与实时工作台**：内置自动等待（`wait_for_scene`、`wait_for_element`、`wait_for_panel`、`wait_for_state`）、声明式断言（`assert_no_errors`）、步骤重试，以及零依赖 Web 探针（`openplaytest inspect --web`）与点击录制台（`openplaytest record --web` / `--from-repro`）。
+- **像素级视觉回归（Visual Snapshot Diff）**：零依赖纯 Python PNG 编解码比对（支持 Pillow 可选加速），支持动态 HUD 屏蔽区（`--ignore-region`）、红黑差异热图、`--max-visual-diff` CI 门禁，以及 `diff_report.html` 交互式左右卷帘滑块。
+- **无显卡 `agent` 探索与 AI 修 Bug 闭环**：基于 OpenAI 兼容接口的 0.2–0.5 Hz 自主探索（内置危险词安全黑名单）、一键导出给 Coding Agent 的 `openplaytest export --format agent-brief`（CLI + MCP）、自动复现确认 `openplaytest repro-verify` 与可选 LLM 缺陷分诊（醒目标注待人工核实的 AI 推测）。
+- **双端黑匣子、多角色协同压测与 30 秒行车记录仪**：±5 秒关联客户端与服务端日志，通过 `SyncCoordinator`（`signal`/`wait_signal`）编排异构多玩家角色协同（如 `host` 建房 + `guest` 入房交易），自动留存故障前 30 秒回放证据。
 
 ---
 
@@ -27,9 +29,10 @@
 ```mermaid
 flowchart LR
     subgraph Brains["Pluggable Brains"]
-        B1["Scripted Patrol\n(5-min CI regression)"]
-        B2["MCP Server\n(Claude / Codex / Cursor)"]
-        B3["可选 Lumine 2 驱动\n(5Hz vision -> 30Hz input)"]
+        B1["Scripted Patrol v2\n(自动等待 + 断言 + 信号)"]
+        B2["AgentBrain (无显卡)\n(OpenAI 兼容 LLM/VLM)"]
+        B3["MCP Server (8 工具)\n(Claude / Codex / Cursor)"]
+        B4["可选 Lumine 2 驱动\n(5Hz vision -> 30Hz input)"]
     end
 
     subgraph Core["OpenPlaytest Harness"]
@@ -99,17 +102,34 @@ openplaytest validate my-game/openplaytest.toml
 
 使用 TOML 配置需要 Python 3.11 或更高版本。Python 3.10 可使用 JSON 配置。`openplaytest validate` 默认执行静态**配置校验**，加上 `--json` 可输出机器可读的诊断结果。需要执行**插件运行时检查**时，仅对可信配置和插件使用 `openplaytest validate --load-plugins my-game/openplaytest.toml`。详见[安全政策](docs/zh-CN/SECURITY.md)。
 
-v0.2.1 的 wheel 内置 `openplaytest.demos.buggy_demo`，安装后即可直接运行 `openplaytest demo` 和 `openplaytest stress --demo`。运行两次演示以对比报告，再通过干跑模式回放记录的操作。
+v0.3.0 的 wheel 同时内置了纯无头演示（`openplaytest.demos.buggy_demo`）和零依赖 `tkinter` 2D 可视化演示（`openplaytest.demos.visual_demo`），安装后即可体验完整工作流：
 
 ```bash
-openplaytest demo
+openplaytest demo                       # 无头 L2 巡检（CI 就绪）
+openplaytest demo --visual              # 零依赖 tkinter 2D 可视化窗口演示
 openplaytest demo --out runs-candidate
-openplaytest diff runs runs-candidate --fail-on-new P0 --out runs/diff
+openplaytest diff runs runs-candidate --fail-on-new P0 --max-visual-diff 1.5 --out runs/diff
+openplaytest export runs --format agent-brief --out bug_brief.md
 openplaytest replay runs --dry-run
-openplaytest stress --demo --clients 3
+openplaytest record --from-repro runs --out recorded_patrol.toml
+openplaytest stress --coop-demo         # 双角色（host + guest）建房交易协同压测
 ```
 
-打开 `runs/diff/diff_report.html` 查看新增和已修复的问题。要回放指定片段，可向 `replay` 传入对应的 `repro.jsonl`。演示会故意触发缺陷。
+通过零依赖本地浏览器界面实时检视 UI 树或点击录制脚本：
+
+```bash
+openplaytest inspect --port 19731 --web
+openplaytest record --port 19731 --out openplaytest.toml --web
+```
+
+自动复现确认补丁修复，或显式启用 LLM 缺陷分诊（结果强制标注为待人工核实的 AI 推测）：
+
+```bash
+openplaytest repro-verify runs --config openplaytest.toml
+openplaytest triage runs --base-url http://127.0.0.1:11434/v1 --model qwen2.5:7b
+```
+
+打开 `runs/diff/diff_report.html` 查看新增/已修复缺陷并拖拽视觉快照对比卷帘滑块。演示会故意触发缺陷。
 
 ### B. 克隆源码仓库后运行示例（`git clone`）
 
@@ -182,22 +202,23 @@ python deploy/colab/run_colab_playtest.py --probe-only --benchmark-json runs/col
 
 | 测试目标 | 验证级别 | 覆盖范围与要求 |
 | :--- | :--- | :--- |
-| 内置演示、多客户端压测、回归对比、回放与发行防护 | **CI 已验证** | Linux（`ubuntu-latest`）CI 覆盖 Python 3.10–3.12（含独立虚拟环境 wheel 实装冒烟测试）；Windows 已本地实测。 |
-| Godot 4.3 无头 L2 端到端测试 | **CI 已验证** | `godot4-e2e` 在无头示例项目中运行 L2 适配器测试。 |
+| 内置演示（无头 + 可视化）、多角色协同压测、视觉回归对比、探针/录制、导出、自动复现、Agent/分诊离线套件与发行防护 | **CI 已验证** | Linux（`ubuntu-latest`）CI 覆盖 Python 3.10–3.12（含独立虚拟环境 wheel 实装冒烟测试）；Windows 已完成实测及无头 Edge 仪表板截图验收。 |
+| Godot 4.3 无头 L2 端到端测试（`openplaytest-rpc/1.1`） | **CI 已验证** | `godot4-e2e` 在无头示例项目中运行 L2 适配器测试。 |
 | Windows PrintWindow / VDD 与真实 3D MMO 沙箱 | **真机/手动实测** | 需要交互式 `Default` 桌面。GPU 渲染窗口（尤其是 DX9 客户端）的 `PrintWindow` 画面可能为空白或不可用。窗口可见时，`ImageGrab` 可按窗口边界框回退捕获。隐私默认值 `allow_desktop_fallback=false` 禁用整个桌面的回退捕获。 |
-| Linux Xvfb + Wine + DXVK | **真机/手动实测** | 已在 Colab T4 + Xvfb 上做过基准测试。使用该运行器需在系统中安装 Xvfb、Wine 和 DXVK 软件包。 |
-| Unity L2 适配器（`OpenPlaytestAdapter.cs`） | **内置模板 / 社区适配** | 提供完整的 8 方法协议模板和示例控制器，无头运行尚待接入 CI。 |
-| Unreal Engine 5 L2 适配器（`UOpenPlaytestAdapterSubsystem`） | **内置模板 / 社区适配** | 提供完整的 C++ 子系统模板。CI 已测试发行防护，UE5 编辑器构建尚待接入 CI。 |
+| Linux Xvfb + Wine + DXVK | **真机/手动实测** | 已在 Colab T4 + Xvfb 上做过基准测试。Colab L4/A100 跑 Lumine 2 + Wine 需要付费 GPU 算力，未纳入免费 CI。 |
+| Unity L2 适配器（`OpenPlaytestAdapter.cs`，`rpc/1.1`） | **协议合约已验 / 模板** | 8 方法协议与能力协商均纳入静态合约单测；免费 CI 暂不包含商业 Unity 编辑器构建。 |
+| Unreal Engine 5 L2 适配器（`UOpenPlaytestAdapterSubsystem`，`rpc/1.1`） | **协议合约已验 / 模板** | C++ 子系统模板已纳入静态合约单测与发行防护 CI；免费 CI 暂不包含商业 UE5 编辑器构建。 |
 
 ---
 
 ## 专题指南与集成教程
 
+- 真实 3D MMO 自动化 QA 实战复盘（[中文指南](docs/zh-CN/guides/real-3d-mmo-case-study.md) · [英文指南](docs/guides/real-3d-mmo-case-study.md)）
 - Lumine 2 接入与自主游戏智能体 QA（[中文指南](docs/zh-CN/LUMINE2_GUIDE.md) · [英文指南](docs/guides/lumine2-integration.md)）
-- [Python 无头游戏测试：Windows VDD、PrintWindow 与 Xvfb + Wine](docs/guides/headless-python-game-testing.md)
-- [Godot 4 自动化测试：无头 CI 与语义 UI 树](docs/guides/godot4-automated-testing.md)
-- [Unity AI 游戏测试：连接 Claude Code、Codex 和 Cursor 的 MCP](docs/guides/unity-ai-playtesting-mcp.md)
-- [Unreal Engine 5 自动化 QA 与发行防护](docs/guides/unreal5-automated-qa.md)
+- Python 无头游戏测试：Windows VDD、PrintWindow 与 Xvfb + Wine（[中文指南](docs/zh-CN/guides/headless-python-game-testing.md) · [英文指南](docs/guides/headless-python-game-testing.md)）
+- Godot 4 自动化测试：无头 CI 与语义 UI 树（[中文指南](docs/zh-CN/guides/godot4-automated-testing.md) · [英文指南](docs/guides/godot4-automated-testing.md)）
+- Unity AI 游戏测试：连接 Claude Code、Codex 和 Cursor 的 MCP（[中文指南](docs/zh-CN/guides/unity-ai-playtesting-mcp.md) · [英文指南](docs/guides/unity-ai-playtesting-mcp.md)）
+- Unreal Engine 5 自动化 QA 与发行防护（[中文指南](docs/zh-CN/guides/unreal5-automated-qa.md) · [英文指南](docs/guides/unreal5-automated-qa.md)）
 - [Lumine 2 独立集成演示说明](examples/lumine2_integration/README.md)
 
 ## 文档

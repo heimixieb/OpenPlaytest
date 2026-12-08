@@ -1,4 +1,4 @@
-"""Loopback transport for openplaytest-rpc/1.0."""
+"""Loopback transport for openplaytest-rpc/1.1."""
 
 from __future__ import annotations
 
@@ -15,6 +15,17 @@ from typing import Any
 from uuid import uuid4
 
 from openplaytest.types import AdapterLevel, GameStateSnapshot, LogEvent, UIElement
+
+PROTOCOL_VERSION = "1.1"
+DEFAULT_CAPABILITIES: tuple[str, ...] = (
+    "get_state",
+    "dump_ui",
+    "invoke_action",
+    "drain_errors",
+    "get_frame_stats",
+    "reload_or_relogin",
+    "shutdown",
+)
 
 _MAX_LINE = 4 * 1024 * 1024
 
@@ -45,6 +56,10 @@ class L2AdapterClient:
         self.port = port
         self.token = token
         self.timeout_sec = timeout_sec
+        self.protocol_version: str = "1.0"
+        self.server_capabilities: tuple[str, ...] = ()
+        self.server_info: dict[str, Any] = {}
+        self.capabilities_negotiated: bool = False
 
     def _request(
         self, method: str, params: dict[str, Any] | None = None, timeout: float | None = None
@@ -73,12 +88,29 @@ class L2AdapterClient:
             raise RuntimeError(f"Adapter {method}: {reply.get('error')}")
         return reply.get("result")
 
+    def ping(self, timeout: float | None = None) -> dict[str, Any]:
+        reply = self._request("ping", timeout=timeout)
+        if not isinstance(reply, dict):
+            raise RuntimeError("Expected an adapter ping result object")
+        self.server_info = reply
+        self.protocol_version = str(reply.get("protocol_version") or "1.0")
+        capabilities = reply.get("capabilities")
+        if isinstance(capabilities, list) and all(isinstance(c, str) for c in capabilities):
+            self.server_capabilities = tuple(capabilities)
+            self.capabilities_negotiated = True
+        else:
+            if "capabilities" not in reply:
+                self.protocol_version = "1.0"
+            self.server_capabilities = DEFAULT_CAPABILITIES
+            self.capabilities_negotiated = False
+        return reply
+
     def connect(self, timeout_sec: float = 15.0) -> bool:
         deadline = time.monotonic() + max(0.0, timeout_sec)
         while True:
             remaining = max(0.001, deadline - time.monotonic())
             try:
-                reply = self._request("ping", timeout=min(self.timeout_sec, remaining))
+                reply = self.ping(timeout=min(self.timeout_sec, remaining))
             except OSError:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
@@ -87,7 +119,12 @@ class L2AdapterClient:
             except (RuntimeError, ValueError):
                 return False
             else:
-                return isinstance(reply, dict) and reply.get("pong") is True
+                return reply.get("pong") is True
+
+    def supports(self, capability: str) -> bool:
+        if not self.capabilities_negotiated and not self.server_capabilities:
+            return capability in DEFAULT_CAPABILITIES
+        return capability in self.server_capabilities
 
     def get_state(self) -> GameStateSnapshot:
         state = self._request("get_state")
@@ -152,10 +189,21 @@ class _ThreadedRPCServer(socketserver.ThreadingTCPServer):
     daemon_threads = True
 
     def __init__(
-        self, address: tuple[str, int], token: str, handlers: dict[str, Callable]
+        self,
+        address: tuple[str, int],
+        token: str,
+        handlers: dict[str, Callable],
+        capabilities: list[str] | tuple[str, ...] | None = None,
+        engine: str = "python",
     ) -> None:
         self.token = token.encode("utf-8")
         self.handlers = handlers
+        self.capabilities = (
+            list(capabilities)
+            if capabilities is not None
+            else sorted(handlers) or list(DEFAULT_CAPABILITIES)
+        )
+        self.engine = engine
         self.stopping = threading.Event()
         self.connections: set[socket.socket] = set()
         self.connections_changed = threading.Condition()
@@ -224,7 +272,14 @@ class _ThreadedRPCServer(socketserver.ThreadingTCPServer):
             if method in self.handlers:
                 return self.reply(request_id, self.handlers[method](params))
             if method == "ping":
-                ping = {"pong": True, "pid": os.getpid(), "engine": "python", "ts": time.time()}
+                ping = {
+                    "pong": True,
+                    "protocol_version": PROTOCOL_VERSION,
+                    "capabilities": list(self.capabilities),
+                    "pid": os.getpid(),
+                    "engine": self.engine,
+                    "ts": time.time(),
+                }
                 return self.reply(request_id, ping)
         except Exception as exc:
             return self.reply(request_id, error=f"{type(exc).__name__}: {exc}")
@@ -240,6 +295,8 @@ class L2AdapterServer:
         port: int = 0,
         token: str = "",
         handlers: dict[str, Callable] | None = None,
+        capabilities: list[str] | tuple[str, ...] | None = None,
+        engine: str = "python",
     ) -> None:
         if host not in {"127.0.0.1", "localhost"}:
             raise ValueError("The L2 server only binds to IPv4 loopback")
@@ -247,6 +304,8 @@ class L2AdapterServer:
         self._port = port
         self._token = token
         self._handlers = dict(handlers or {})
+        self._capabilities = None if capabilities is None else tuple(capabilities)
+        self._engine = engine
         self._lock = threading.Lock()
         self._server: _ThreadedRPCServer | None = None
         self._thread: threading.Thread | None = None
@@ -260,7 +319,9 @@ class L2AdapterServer:
         with self._lock:
             if self._server is not None:
                 return
-            server = _ThreadedRPCServer((self._host, self._port), self._token, self._handlers)
+            server = _ThreadedRPCServer(
+                (self._host, self._port), self._token, self._handlers, self._capabilities, self._engine
+            )
             thread = threading.Thread(
                 target=server.serve_forever,
                 kwargs={"poll_interval": 0.1},

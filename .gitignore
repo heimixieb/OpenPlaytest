@@ -14,5 +14,6 @@ runs/
 *.log
 *.mp4
 *.gif
+!docs/assets/*.gif
 .DS_Store
 Thumbs.db

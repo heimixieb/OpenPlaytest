@@ -317,8 +317,8 @@ def validate_config_file(config_path: str | Path, *, load_plugins: bool = False)
         number("sentinels.memory_growth_mb", raw["sentinels"]["memory_growth_mb"])
 
     kind = setting("brain", "kind")
-    if kind not in ("scripted", "mcp", "lumine2"):
-        errors.append("brain.kind must be scripted, mcp, or lumine2")
+    if kind not in ("scripted", "mcp", "lumine2", "agent"):
+        errors.append("brain.kind must be scripted, mcp, lumine2, or agent")
     elif kind == "scripted":
         steps = setting("brain", "script_steps")
         if not isinstance(steps, list):

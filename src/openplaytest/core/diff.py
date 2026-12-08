@@ -10,6 +10,14 @@ from pathlib import Path
 from typing import Any
 
 from openplaytest.ci_summary import load_patrol_result_json
+from openplaytest.core.visual_diff import (
+    IgnoreRegion,
+    VisualDiffItem,
+    _heatmap_paths,
+    compare_png_files,
+    compare_run_snapshots,
+    parse_ignore_region,
+)
 
 DIFF_SUMMARY_MARKER = "<!-- openplaytest-diff-summary -->"
 _SEVERITIES = ("P0", "P1", "P2")
@@ -73,6 +81,9 @@ class RunDiffResult:
     fail_on_new: str
     passed: bool
     verdict: str
+    visual_diffs: list[VisualDiffItem] = field(default_factory=list)
+    max_visual_diff_pct: float | None = None
+    ignore_regions: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -295,41 +306,75 @@ def compare_run_dicts(
 
 
 def compare_runs(
-    baseline_target: str | Path, candidate_target: str | Path, *, fail_on_new: str = "P0"
+    baseline_target: str | Path,
+    candidate_target: str | Path,
+    *,
+    fail_on_new: str = "P0",
+    max_visual_diff_pct: float | None = None,
+    ignore_regions: list[str | IgnoreRegion] | None = None,
+    heatmap_dir: str | Path | None = None,
 ) -> RunDiffResult:
     """Load patrol or stress results from files or run directories and compare them."""
     baseline, baseline_path = load_patrol_result_json(baseline_target)
     candidate, candidate_path = load_patrol_result_json(candidate_target)
-    return compare_run_dicts(
+    diff = compare_run_dicts(
         baseline,
         candidate,
         baseline_path=str(baseline_path),
         candidate_path=str(candidate_path),
         fail_on_new=fail_on_new,
     )
+    regions = [
+        region if isinstance(region, IgnoreRegion) else parse_ignore_region(region)
+        for region in ignore_regions or []
+    ]
+    diff.visual_diffs = compare_run_snapshots(
+        baseline,
+        baseline_path.parent,
+        candidate,
+        candidate_path.parent,
+        heatmap_dir=Path(heatmap_dir) if heatmap_dir is not None else None,
+        ignore_regions=regions,
+        max_diff_pct=max_visual_diff_pct,
+    )
+    diff.max_visual_diff_pct = max_visual_diff_pct
+    diff.ignore_regions = [asdict(region) for region in regions]
+    diff.passed, diff.verdict = evaluate_diff_gate(diff, fail_on_new)
+    return diff
 
 
 def evaluate_diff_gate(diff: RunDiffResult, fail_on_new: str = "P0") -> tuple[bool, str]:
-    """Fail the gate on new findings at the threshold or more failed steps or clients."""
+    """Evaluate finding, completion, and visual regression thresholds."""
     threshold = fail_on_new.upper()
-    if threshold == "NONE":
-        return True, "Diff gate disabled (--fail-on-new none)"
-    if threshold not in _SEVERITY_ORDER:
+    if threshold != "NONE" and threshold not in _SEVERITY_ORDER:
         raise ValueError(f"Invalid fail-on-new value {fail_on_new!r}. Expected NONE, P0, P1, or P2.")
 
     reasons = []
-    for severity in _SEVERITIES[: _SEVERITY_ORDER[threshold] + 1]:
-        count = diff.new_severity_counts.get(severity, 0)
-        if count > 0:
-            reasons.append(f"{count} new {severity} finding(s)")
-    base_failed = diff.steps_baseline["total"] - diff.steps_baseline["passed"]
-    cand_failed = diff.steps_candidate["total"] - diff.steps_candidate["passed"]
-    if cand_failed > base_failed:
-        unit = {"single": "steps", "stress": "clients", "mixed": "steps/clients"}[diff.mode]
-        reasons.append(f"failed {unit} increased from {base_failed} to {cand_failed}")
+    options = f"--fail-on-new {threshold}"
+    if threshold != "NONE":
+        for severity in _SEVERITIES[: _SEVERITY_ORDER[threshold] + 1]:
+            count = diff.new_severity_counts.get(severity, 0)
+            if count > 0:
+                reasons.append(f"{count} new {severity} finding(s)")
+        base_failed = diff.steps_baseline["total"] - diff.steps_baseline["passed"]
+        cand_failed = diff.steps_candidate["total"] - diff.steps_candidate["passed"]
+        if cand_failed > base_failed:
+            unit = {"single": "steps", "stress": "clients", "mixed": "steps/clients"}[diff.mode]
+            reasons.append(f"failed {unit} increased from {base_failed} to {cand_failed}")
+    if diff.max_visual_diff_pct is not None:
+        limit = diff.max_visual_diff_pct
+        options += f", --max-visual-diff {limit:.2f}%"
+        regressed = sum(item.status == "regressed" for item in diff.visual_diffs)
+        mismatched = sum(item.status == "size_mismatch" for item in diff.visual_diffs)
+        if regressed:
+            reasons.append(f"{regressed} visual snapshot(s) exceeded {limit:.2f}% diff limit")
+        if mismatched:
+            reasons.append(f"{mismatched} visual snapshot(s) changed dimensions")
+    elif threshold == "NONE":
+        return True, "Diff gate disabled (--fail-on-new none)"
     if reasons:
-        return False, f"Diff gate failed (--fail-on-new {threshold}): {', '.join(reasons)}"
-    return True, f"Diff gate passed (--fail-on-new {threshold})"
+        return False, f"Diff gate failed ({options}): {', '.join(reasons)}"
+    return True, f"Diff gate passed ({options})"
 
 
 def _markdown_text(value: Any) -> str:
@@ -395,6 +440,24 @@ def render_diff_markdown(
                 delta.direction,
             ))
 
+    if diff.visual_diffs:
+        lines.extend((
+            "", "## Visual Snapshot Diff", "",
+            "| Snapshot | Status | Changed % | RMSE | Dimensions |",
+            "| --- | --- | ---: | ---: | --- |",
+        ))
+        for item in diff.visual_diffs:
+            sizes = [f"{width}×{height}" for width, height in dict.fromkeys(
+                size for size in (item.baseline_size, item.candidate_size) if size is not None
+            )]
+            lines.append(_markdown_row(
+                item.label,
+                item.status,
+                _format_decimal(item.changed_pct, suffix="%"),
+                _format_decimal(item.rmse),
+                " → ".join(sizes) or "—",
+            ))
+
     lines.extend(("", "## New Regressions", ""))
     shown = diff.new_findings[: max(0, max_findings)]
     if diff.new_findings:
@@ -427,6 +490,22 @@ def write_diff_bundle(
 
     directory = Path(output_dir)
     directory.mkdir(parents=True, exist_ok=True)
+    heatmaps = _heatmap_paths([item.label for item in diff.visual_diffs], directory / "visual_diffs")
+    regions = [parse_ignore_region(region) for region in diff.ignore_regions]
+    for item in diff.visual_diffs:
+        if item.heatmap_path or not item.baseline_path or not item.candidate_path:
+            continue
+        if item.status == "size_mismatch":
+            continue
+        comparison = compare_png_files(
+            item.label,
+            Path(item.baseline_path),
+            Path(item.candidate_path),
+            heatmap_out=heatmaps[item.label],
+            ignore_regions=regions,
+        )
+        item.heatmap_path = comparison.heatmap_path
+
     json_path = directory / "diff_result.json"
     md_path = directory / "diff_summary.md"
     html_path = directory / "diff_report.html"

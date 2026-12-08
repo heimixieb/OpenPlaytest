@@ -1,5 +1,7 @@
 # Unity AI Playtesting with MCP (Claude Code, Codex & Cursor)
 
+**English** | [简体中文](../zh-CN/guides/unity-ai-playtesting-mcp.md)
+
 Connect an AI client to a Unity test scene through OpenPlaytest's stdio MCP server. The Unity L2 adapter exposes scene state and a semantic tree for uGUI, including button IDs and screen bounds. Use Python 3.11+ for the generated TOML config.
 
 ## Install the Unity L2 adapter

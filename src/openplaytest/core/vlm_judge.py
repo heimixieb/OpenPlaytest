@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
-import base64
-import http.client
-import json
 from collections import deque
 from dataclasses import dataclass
 from hashlib import sha256
-from urllib.request import Request, urlopen
+from typing import Any
+from urllib.request import Request
 
+from openplaytest.core import llm_client
 from openplaytest.types import Finding, FindingCategory, FrameSample, Severity
+
+
+def urlopen(request: Request, *, timeout: float) -> Any:
+    return llm_client.urlopen(request, timeout=timeout)
 
 
 @dataclass(slots=True)
@@ -49,46 +52,21 @@ class VLMVisualJudge:
         )
         if context_hint:
             prompt += f"\nGame context: {context_hint}"
-        image = base64.b64encode(frame.image_bytes).decode("ascii")
-        payload = {
-            "model": self.cfg.model,
-            "messages": [
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "text", "text": prompt},
-                        {
-                            "type": "image_url",
-                            "image_url": {"url": f"data:image/png;base64,{image}"},
-                        },
-                    ],
-                }
-            ],
-        }
-        headers = {"Content-Type": "application/json"}
-        if self.cfg.api_key:
-            headers["Authorization"] = f"Bearer {self.cfg.api_key}"
+        client = llm_client.OpenAICompatibleClient(
+            llm_client.LLMClientConfig(
+                base_url=self.cfg.base_url,
+                model=self.cfg.model,
+                api_key=self.cfg.api_key,
+                timeout_sec=self.cfg.timeout_sec,
+                max_retries=0,
+            ),
+            transport=urlopen,
+        )
         try:
-            request = Request(
-                f"{self.cfg.base_url.rstrip('/')}/chat/completions",
-                data=json.dumps(payload).encode("utf-8"),
-                headers=headers,
-                method="POST",
-            )
-            with urlopen(request, timeout=self.cfg.timeout_sec) as response:
-                result = json.load(response)
-            content = result["choices"][0]["message"]["content"]
-            if not isinstance(content, str):
-                return []
-            lines = content.strip().splitlines()
-            if len(lines) >= 2 and lines[0].startswith("```") and lines[-1].strip() == "```":
-                content = "\n".join(lines[1:-1])
-            glitches = json.loads(content)["glitches"]
-        except (
-            OSError, http.client.HTTPException, ValueError, TypeError, KeyError, IndexError,
-            RecursionError,
-        ):
+            result, _ = client.chat_json(prompt, images=[(frame.image_bytes, "png")])
+        except (llm_client.LLMClientError, ValueError):
             return []
+        glitches = result.get("glitches")
         if not isinstance(glitches, list):
             return []
         if phash is not None:

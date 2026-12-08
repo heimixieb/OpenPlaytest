@@ -2,7 +2,7 @@
 
 **English** | [简体中文](zh-CN/PROTOCOL.md)
 
-## 1. L2 Semantic UI Tree Protocol (`openplaytest-rpc/1.0`)
+## 1. L2 Semantic UI Tree Protocol (`openplaytest-rpc/1.1`)
 
 Transport: **TCP loopback (`127.0.0.1:<port>`)**, newline-delimited UTF-8 JSON (`\n` per message).
 
@@ -30,7 +30,7 @@ Transport: **TCP loopback (`127.0.0.1:<port>`)**, newline-delimited UTF-8 JSON (
 
 | Method | Params | Result |
 | :--- | :--- | :--- |
-| `ping` | `{}` | `{"pong": true, "pid": 1234, "engine": "godot4", "ts": 1730000000.0}` |
+| `ping` | `{}` | `pong`, `protocol_version`, `capabilities`, `pid`, `engine`, and `ts` |
 | `get_state` | `{}` | `GameStateSnapshot` dict (`scene`, `position`, `fps`, `memory_mb`, `active_panels`, `extra`) |
 | `dump_ui` | `{"max_depth": 6}` | `{"elements": [UIElement, ...]}` |
 | `invoke_action` | `{"action": "click", "target_id": "btn_bag"}` | `{"ok": true, "detail": "..."}` |
@@ -38,6 +38,35 @@ Transport: **TCP loopback (`127.0.0.1:<port>`)**, newline-delimited UTF-8 JSON (
 | `get_frame_stats` | `{}` | Optional synthetic/render frame stats for headless testing |
 | `reload_or_relogin` | `{}` | Optional soft relogin trigger |
 | `shutdown` | `{}` | Graceful test-client exit |
+
+### Capability Negotiation
+
+The client sends `ping` with empty parameters when connecting. A 1.1 server returns
+the following fields in `result`:
+
+```json
+{
+  "pong": true,
+  "protocol_version": "1.1",
+  "capabilities": [
+    "get_state", "dump_ui", "invoke_action", "drain_errors",
+    "get_frame_stats", "reload_or_relogin", "shutdown"
+  ],
+  "pid": 1234,
+  "engine": "godot4",
+  "ts": 1730000000.0
+}
+```
+
+The example lists all seven standard capability names. Servers can advertise a subset
+or custom method names. An explicit `[]` advertises zero capabilities. Clients can use
+`supports(method)` to check the advertised list.
+
+The request and response envelopes are identical in 1.0 and 1.1. A 1.0 client can
+continue to use `pong` and ignore the new fields. When a legacy server omits
+`capabilities`, the Python client treats it as 1.0, assumes the seven standard
+capabilities, and sets `capabilities_negotiated` to `False`. The inferred list may
+include optional methods that the legacy server does not implement.
 
 ---
 

@@ -618,6 +618,16 @@ private:
         if (Method.Equals(TEXT("ping"), ESearchCase::CaseSensitive))
         {
             Result.SetBoolField(TEXT("pong"), true);
+            Result.SetStringField(TEXT("protocol_version"), TEXT("1.1"));
+            Result.SetArrayField(TEXT("capabilities"), {
+                MakeShared<FJsonValueString>(TEXT("get_state")),
+                MakeShared<FJsonValueString>(TEXT("dump_ui")),
+                MakeShared<FJsonValueString>(TEXT("invoke_action")),
+                MakeShared<FJsonValueString>(TEXT("drain_errors")),
+                MakeShared<FJsonValueString>(TEXT("get_frame_stats")),
+                MakeShared<FJsonValueString>(TEXT("reload_or_relogin")),
+                MakeShared<FJsonValueString>(TEXT("shutdown")),
+            });
             Result.SetNumberField(TEXT("pid"), FPlatformProcess::GetCurrentProcessId());
             Result.SetStringField(TEXT("engine"), TEXT("unreal5"));
             Result.SetNumberField(TEXT("ts"), UnixTime());

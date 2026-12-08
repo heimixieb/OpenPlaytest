@@ -1,0 +1,85 @@
+:root {
+  --font-sans: "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", "Segoe UI", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", "Fira Code", ui-monospace, SFMono-Regular, monospace;
+
+  /* Dark Observatory Theme (Default) */
+  --bg: #0b0e14;
+  --bg-elevated: #111622;
+  --bg-card: #141a27;
+  --bg-inset: #0d111a;
+  --bg-hover: #1a2233;
+  --border: #232d42;
+  --border-strong: #32405c;
+  --ink: #ecf2fc;
+  --ink-secondary: #9fb0cc;
+  --ink-muted: #6f82a3;
+
+  --accent: #38bdf8;
+  --accent-soft: rgba(56, 189, 248, 0.14);
+  --ok: #10b981;
+  --ok-soft: rgba(16, 185, 129, 0.14);
+  --p0: #f43f5e;
+  --p0-soft: rgba(244, 63, 94, 0.15);
+  --p1: #f59e0b;
+  --p1-soft: rgba(245, 158, 11, 0.15);
+  --p2: #60a5fa;
+  --p2-soft: rgba(96, 165, 250, 0.15);
+  --info: #94a3b8;
+  --info-soft: rgba(148, 163, 184, 0.14);
+  --neutral: #94a3b8;
+  --neutral-soft: rgba(148, 163, 184, 0.14);
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-md: 0 10px 30px rgba(0, 0, 0, 0.42);
+  --glass: rgba(11, 14, 20, 0.84);
+  color-scheme: dark;
+}
+
+:root[data-theme="light"] {
+  --bg: #f4f7fb;
+  --bg-elevated: #ffffff;
+  --bg-card: #ffffff;
+  --bg-inset: #f8fafd;
+  --bg-hover: #eef3fa;
+  --border: #dde5f0;
+  --border-strong: #c4d1e3;
+  --ink: #0f172a;
+  --ink-secondary: #475569;
+  --ink-muted: #64748b;
+
+  --accent: #0284c7;
+  --accent-soft: rgba(2, 132, 199, 0.10);
+  --ok: #059669;
+  --ok-soft: rgba(5, 150, 105, 0.11);
+  --p0: #e11d48;
+  --p0-soft: rgba(225, 29, 72, 0.10);
+  --p1: #d97706;
+  --p1-soft: rgba(217, 119, 6, 0.12);
+  --p2: #2563eb;
+  --p2-soft: rgba(37, 99, 235, 0.10);
+  --info: #64748b;
+  --info-soft: rgba(100, 116, 139, 0.11);
+  --neutral: #64748b;
+  --neutral-soft: rgba(100, 116, 139, 0.11);
+
+  --shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.06);
+  --shadow-md: 0 12px 32px rgba(15, 23, 42, 0.10);
+  --glass: rgba(244, 247, 251, 0.88);
+  color-scheme: light;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0;
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.55;
+  background: var(--bg);
+  color: var(--ink);
+  -webkit-font-smoothing: antialiased;
+}
+h1, h2, h3, h4, p { margin: 0; }
+code, pre, .mono { font-family: var(--font-mono); }
+.num { font-variant-numeric: tabular-nums; }

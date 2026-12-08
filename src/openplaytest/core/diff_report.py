@@ -2,629 +2,28 @@
 
 from __future__ import annotations
 
+import base64
 from html import escape
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
-from openplaytest.core.report import _LOGO_SVG, _SHIELD_OK_SVG
+from openplaytest.core.report_assets import (
+    LOGO_SVG as _LOGO_SVG,
+)
+from openplaytest.core.report_assets import (
+    SHIELD_OK_SVG as _SHIELD_OK_SVG,
+)
+from openplaytest.core.report_assets import (
+    load_asset,
+    load_css,
+)
 
 if TYPE_CHECKING:
     from openplaytest.core.diff import DiffFinding, RunDiffResult, TelemetryDelta
 
 
-_DIFF_CSS = """
-:root {
-  --font-sans: "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", "Segoe UI", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
-  --font-mono: "JetBrains Mono", "Cascadia Code", "Fira Code", ui-monospace, SFMono-Regular, monospace;
-
-  --bg: #0b0e14;
-  --bg-elevated: #111622;
-  --bg-card: #141a27;
-  --bg-inset: #0d111a;
-  --bg-hover: #1a2233;
-  --border: #232d42;
-  --border-strong: #32405c;
-  --ink: #ecf2fc;
-  --ink-secondary: #9fb0cc;
-  --ink-muted: #6f82a3;
-
-  --accent: #38bdf8;
-  --accent-soft: rgba(56, 189, 248, 0.14);
-  --ok: #10b981;
-  --ok-soft: rgba(16, 185, 129, 0.15);
-  --p0: #f43f5e;
-  --p0-soft: rgba(244, 63, 94, 0.16);
-  --p1: #f59e0b;
-  --p1-soft: rgba(245, 158, 11, 0.16);
-  --p2: #60a5fa;
-  --p2-soft: rgba(96, 165, 250, 0.16);
-  --neutral: #94a3b8;
-  --neutral-soft: rgba(148, 163, 184, 0.14);
-
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
-  --shadow-md: 0 10px 30px rgba(0, 0, 0, 0.42);
-  --glass: rgba(11, 14, 20, 0.85);
-  color-scheme: dark;
-}
-
-:root[data-theme="light"] {
-  --bg: #f4f7fb;
-  --bg-elevated: #ffffff;
-  --bg-card: #ffffff;
-  --bg-inset: #f8fafd;
-  --bg-hover: #eef3fa;
-  --border: #dde5f0;
-  --border-strong: #c4d1e3;
-  --ink: #0f172a;
-  --ink-secondary: #475569;
-  --ink-muted: #64748b;
-
-  --accent: #0284c7;
-  --accent-soft: rgba(2, 132, 199, 0.10);
-  --ok: #059669;
-  --ok-soft: rgba(5, 150, 105, 0.12);
-  --p0: #e11d48;
-  --p0-soft: rgba(225, 29, 72, 0.11);
-  --p1: #d97706;
-  --p1-soft: rgba(217, 119, 6, 0.13);
-  --p2: #2563eb;
-  --p2-soft: rgba(37, 99, 235, 0.11);
-  --neutral: #64748b;
-  --neutral-soft: rgba(100, 116, 139, 0.11);
-
-  --shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.06);
-  --shadow-md: 0 12px 32px rgba(15, 23, 42, 0.10);
-  --glass: rgba(244, 247, 251, 0.90);
-  color-scheme: light;
-}
-
-*, *::before, *::after { box-sizing: border-box; }
-[hidden] { display: none !important; }
-body {
-  margin: 0;
-  font-family: var(--font-sans);
-  font-size: 14px;
-  line-height: 1.55;
-  background: var(--bg);
-  color: var(--ink);
-  -webkit-font-smoothing: antialiased;
-}
-h1, h2, h3, p { margin: 0; }
-code, pre, .mono { font-family: var(--font-mono); }
-.num { font-variant-numeric: tabular-nums; }
-
-.topbar {
-  position: sticky;
-  top: 0;
-  z-index: 40;
-  background: var(--glass);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  border-bottom: 1px solid var(--border);
-}
-.topbar-inner {
-  max-width: 1280px;
-  margin: 0 auto;
-  padding: 0.75rem clamp(1rem, 3vw, 2rem);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-  flex-wrap: wrap;
-}
-.brand {
-  display: flex;
-  align-items: center;
-  gap: 0.75rem;
-  min-width: 0;
-}
-.brand-mark {
-  width: 32px;
-  height: 32px;
-  border-radius: 0.55rem;
-  background: linear-gradient(135deg, rgba(56, 189, 248, 0.2), rgba(16, 185, 129, 0.2));
-  border: 1px solid var(--border-strong);
-  display: grid;
-  place-items: center;
-  color: var(--accent);
-  flex-shrink: 0;
-}
-.brand-title {
-  font-size: 0.98rem;
-  font-weight: 700;
-  letter-spacing: -0.01em;
-  display: flex;
-  align-items: center;
-  gap: 0.55rem;
-  flex-wrap: wrap;
-}
-.brand-sub {
-  font-size: 0.76rem;
-  color: var(--ink-muted);
-  display: flex;
-  gap: 0.55rem;
-  flex-wrap: wrap;
-  margin-top: 0.1rem;
-}
-.topbar-actions {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  flex-wrap: wrap;
-}
-.btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.4rem;
-  padding: 0.42rem 0.78rem;
-  font: inherit;
-  font-size: 0.78rem;
-  font-weight: 600;
-  color: var(--ink);
-  background: var(--bg-card);
-  border: 1px solid var(--border-strong);
-  border-radius: 0.5rem;
-  cursor: pointer;
-  transition: background 0.15s ease, border-color 0.15s ease;
-}
-.btn:hover { background: var(--bg-hover); border-color: var(--accent); }
-.btn.copied { border-color: var(--ok); color: var(--ok); }
-
-.status-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.42rem;
-  padding: 0.22rem 0.65rem;
-  border-radius: 999px;
-  font-size: 0.72rem;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-}
-.status-pill::before {
-  content: "";
-  width: 7px;
-  height: 7px;
-  border-radius: 999px;
-  background: currentColor;
-}
-.status-pill.pass { color: var(--ok); background: var(--ok-soft); border: 1px solid rgba(16, 185, 129, 0.3); }
-.status-pill.fail { color: var(--p0); background: var(--p0-soft); border: 1px solid rgba(244, 63, 94, 0.32); }
-
-.shell {
-  max-width: 1280px;
-  margin: 0 auto;
-  padding: 1.5rem clamp(1rem, 3vw, 2rem) 3.5rem;
-  display: grid;
-  gap: 1.35rem;
-}
-
-/* Baseline vs Candidate Compare Banner */
-.compare-strip {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
-  gap: 0.9rem;
-  align-items: stretch;
-}
-.run-card {
-  background: var(--bg-card);
-  border: 1px solid var(--border);
-  border-radius: 0.85rem;
-  padding: 0.95rem 1.1rem;
-  box-shadow: var(--shadow-sm);
-  display: flex;
-  flex-direction: column;
-  gap: 0.35rem;
-  min-width: 0;
-}
-.run-card.candidate { border-color: rgba(56, 189, 248, 0.35); }
-.run-role {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
-  font-size: 0.72rem;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--ink-muted);
-}
-.run-id {
-  font-size: 0.95rem;
-  font-weight: 700;
-  color: var(--ink);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.run-meta {
-  display: flex;
-  gap: 0.6rem;
-  flex-wrap: wrap;
-  font-size: 0.76rem;
-  color: var(--ink-secondary);
-}
-.compare-arrow {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 38px;
-  height: 38px;
-  align-self: center;
-  border-radius: 999px;
-  background: var(--bg-card);
-  border: 1px solid var(--border-strong);
-  color: var(--accent);
-  font-size: 1rem;
-  font-weight: 700;
-}
-
-/* KPI Grid */
-.kpi-grid {
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 0.85rem;
-}
-.kpi {
-  background: var(--bg-card);
-  border: 1px solid var(--border);
-  border-radius: 0.85rem;
-  padding: 0.95rem 1.05rem;
-  box-shadow: var(--shadow-sm);
-  position: relative;
-  overflow: hidden;
-}
-.kpi::before {
-  content: "";
-  position: absolute;
-  inset: 0 0 auto 0;
-  height: 3px;
-  background: var(--border);
-}
-.kpi.ok::before { background: var(--ok); }
-.kpi.danger::before { background: var(--p0); }
-.kpi.warn::before { background: var(--p1); }
-.kpi.accent::before { background: var(--accent); }
-.kpi-label {
-  font-size: 0.72rem;
-  font-weight: 600;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-  color: var(--ink-muted);
-}
-.kpi-value {
-  margin-top: 0.35rem;
-  font-size: 1.55rem;
-  font-weight: 800;
-  letter-spacing: -0.02em;
-  line-height: 1.15;
-}
-.kpi-value.ok { color: var(--ok); }
-.kpi-value.danger { color: var(--p0); }
-.kpi-value.warn { color: var(--p1); }
-.kpi-sub {
-  margin-top: 0.35rem;
-  font-size: 0.75rem;
-  color: var(--ink-secondary);
-  display: flex;
-  gap: 0.45rem;
-  flex-wrap: wrap;
-}
-
-/* Section Panels */
-.grid-2 {
-  display: grid;
-  grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.55fr);
-  gap: 1.1rem;
-}
-.panel {
-  background: var(--bg-card);
-  border: 1px solid var(--border);
-  border-radius: 0.9rem;
-  padding: 1.15rem 1.25rem;
-  box-shadow: var(--shadow-sm);
-  min-width: 0;
-}
-.panel-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.75rem;
-  flex-wrap: wrap;
-  margin-bottom: 0.9rem;
-}
-.panel-title {
-  font-size: 0.92rem;
-  font-weight: 700;
-  letter-spacing: -0.01em;
-}
-.panel-sub {
-  font-size: 0.75rem;
-  color: var(--ink-muted);
-}
-.chart-legend {
-  display: flex;
-  align-items: center;
-  gap: 0.85rem;
-  font-size: 0.74rem;
-  color: var(--ink-secondary);
-  margin-bottom: 0.5rem;
-  flex-wrap: wrap;
-}
-.legend-item { display: inline-flex; align-items: center; gap: 0.35rem; }
-.legend-swatch { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
-
-.svg-chart { width: 100%; height: auto; display: block; }
-
-/* Telemetry Delta Table */
-.table-wrap { overflow-x: auto; }
-table.delta-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 0.82rem;
-}
-table.delta-table th {
-  text-align: left;
-  font-size: 0.7rem;
-  font-weight: 700;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-  color: var(--ink-muted);
-  padding: 0.5rem 0.65rem;
-  border-bottom: 1px solid var(--border);
-}
-table.delta-table th.num, table.delta-table td.num {
-  text-align: right;
-  white-space: nowrap;
-}
-.change-cell {
-  display: inline-flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 0.45rem;
-  white-space: nowrap;
-}
-table.delta-table td {
-  padding: 0.58rem 0.65rem;
-  border-bottom: 1px solid var(--border);
-  color: var(--ink);
-  vertical-align: middle;
-}
-table.delta-table tbody tr:last-child td { border-bottom: none; }
-table.delta-table tbody tr:hover { background: var(--bg-hover); }
-
-.dir-badge {
-  display: inline-flex;
-  align-items: center;
-  padding: 0.16rem 0.5rem;
-  border-radius: 999px;
-  font-size: 0.7rem;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-}
-.dir-badge.improved { color: var(--ok); background: var(--ok-soft); }
-.dir-badge.regressed { color: var(--p0); background: var(--p0-soft); }
-.dir-badge.neutral { color: var(--neutral); background: var(--neutral-soft); }
-
-.bar-track {
-  width: 56px;
-  height: 7px;
-  background: var(--bg-inset);
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  overflow: hidden;
-  display: inline-block;
-  flex-shrink: 0;
-}
-.bar-fill {
-  display: block;
-  height: 100%;
-  border-radius: 999px;
-  background: var(--accent);
-}
-.bar-fill.improved { background: var(--ok); }
-.bar-fill.regressed { background: var(--p0); }
-
-/* Findings Toolbar & Cards */
-.toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.75rem;
-  flex-wrap: wrap;
-  margin-bottom: 0.9rem;
-}
-.filter-group {
-  display: flex;
-  align-items: center;
-  gap: 0.35rem;
-  flex-wrap: wrap;
-}
-.pill-btn {
-  padding: 0.32rem 0.68rem;
-  border-radius: 999px;
-  border: 1px solid var(--border-strong);
-  background: var(--bg-inset);
-  color: var(--ink-secondary);
-  font: inherit;
-  font-size: 0.75rem;
-  font-weight: 600;
-  cursor: pointer;
-  transition: all 0.15s ease;
-}
-.pill-btn:hover { color: var(--ink); border-color: var(--accent); }
-.pill-btn.active {
-  background: var(--accent-soft);
-  color: var(--accent);
-  border-color: var(--accent);
-}
-.pill-btn.active[data-status="new"] { background: var(--p0-soft); color: var(--p0); border-color: var(--p0); }
-.pill-btn.active[data-status="fixed"] { background: var(--ok-soft); color: var(--ok); border-color: var(--ok); }
-.pill-btn.active[data-status="persisting"] { background: var(--p1-soft); color: var(--p1); border-color: var(--p1); }
-
-.search-box {
-  display: flex;
-  align-items: center;
-  gap: 0.6rem;
-  flex-wrap: wrap;
-}
-.search-input {
-  width: 240px;
-  padding: 0.38rem 0.7rem;
-  border-radius: 0.5rem;
-  border: 1px solid var(--border-strong);
-  background: var(--bg-inset);
-  color: var(--ink);
-  font: inherit;
-  font-size: 0.8rem;
-}
-.search-input:focus { outline: none; border-color: var(--accent); }
-.shown-counter { font-size: 0.75rem; color: var(--ink-muted); }
-
-.finding-list { display: grid; gap: 0.65rem; }
-details.finding {
-  background: var(--bg-inset);
-  border: 1px solid var(--border);
-  border-radius: 0.75rem;
-  overflow: hidden;
-  transition: border-color 0.15s ease;
-}
-details.finding[data-status="new"] { border-left: 3px solid var(--p0); }
-details.finding[data-status="fixed"] { border-left: 3px solid var(--ok); }
-details.finding[data-status="persisting"] { border-left: 3px solid var(--p1); }
-details.finding[open] { border-color: var(--border-strong); }
-details.finding summary {
-  list-style: none;
-  cursor: pointer;
-  padding: 0.72rem 0.9rem;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.75rem;
-  flex-wrap: wrap;
-}
-details.finding summary::-webkit-details-marker { display: none; }
-.finding-left {
-  display: flex;
-  align-items: center;
-  gap: 0.48rem;
-  flex-wrap: wrap;
-  min-width: 0;
-}
-.finding-right {
-  display: flex;
-  align-items: center;
-  gap: 0.55rem;
-  font-size: 0.76rem;
-  color: var(--ink-secondary);
-}
-.chevron {
-  width: 15px;
-  height: 15px;
-  color: var(--ink-muted);
-  transition: transform 0.15s ease;
-  flex-shrink: 0;
-}
-details.finding[open] .chevron { transform: rotate(90deg); }
-
-.diff-chip {
-  font-size: 0.68rem;
-  font-weight: 800;
-  letter-spacing: 0.05em;
-  padding: 0.14rem 0.48rem;
-  border-radius: 0.38rem;
-  text-transform: uppercase;
-}
-.diff-chip.new { color: var(--p0); background: var(--p0-soft); }
-.diff-chip.fixed { color: var(--ok); background: var(--ok-soft); }
-.diff-chip.persisting { color: var(--p1); background: var(--p1-soft); }
-
-.sev-chip {
-  font-size: 0.68rem;
-  font-weight: 800;
-  padding: 0.14rem 0.45rem;
-  border-radius: 0.38rem;
-}
-.sev-chip.p0 { color: var(--p0); background: var(--p0-soft); }
-.sev-chip.p1 { color: var(--p1); background: var(--p1-soft); }
-.sev-chip.p2 { color: var(--p2); background: var(--p2-soft); }
-
-.tag {
-  font-size: 0.71rem;
-  padding: 0.12rem 0.45rem;
-  border-radius: 0.38rem;
-  background: var(--bg-card);
-  border: 1px solid var(--border);
-  color: var(--ink-secondary);
-}
-.finding-title { font-weight: 600; color: var(--ink); }
-.finding-body {
-  padding: 0 0.9rem 0.9rem;
-  border-top: 1px solid var(--border);
-  display: grid;
-  gap: 0.65rem;
-}
-.diag-callout {
-  margin-top: 0.7rem;
-  background: var(--bg-card);
-  border: 1px solid var(--border);
-  border-radius: 0.55rem;
-  padding: 0.65rem 0.8rem;
-  font-size: 0.78rem;
-  color: var(--ink);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-.delta-meta-row {
-  display: flex;
-  gap: 1rem;
-  flex-wrap: wrap;
-  font-size: 0.76rem;
-  color: var(--ink-secondary);
-}
-
-.empty-state {
-  text-align: center;
-  padding: 2.2rem 1rem;
-  display: grid;
-  place-items: center;
-  gap: 0.55rem;
-  color: var(--ink-secondary);
-}
-.empty-state svg { width: 44px; height: 44px; color: var(--ok); }
-.empty-state h3 { font-size: 0.96rem; color: var(--ink); }
-.empty-state p { font-size: 0.8rem; max-width: 440px; }
-
-.verdict-bar {
-  background: var(--bg-inset);
-  border: 1px solid var(--border);
-  border-radius: 0.7rem;
-  padding: 0.72rem 1rem;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.8rem;
-  flex-wrap: wrap;
-  font-size: 0.8rem;
-}
-.verdict-bar.pass { border-color: rgba(16, 185, 129, 0.35); }
-.verdict-bar.fail { border-color: rgba(244, 63, 94, 0.35); }
-
-footer.foot {
-  text-align: center;
-  font-size: 0.74rem;
-  color: var(--ink-muted);
-  padding-top: 0.4rem;
-}
-
-@media (max-width: 980px) {
-  .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .grid-2 { grid-template-columns: 1fr; }
-  .compare-strip { grid-template-columns: 1fr; }
-  .compare-arrow { transform: rotate(90deg); }
-}
-"""
+_DIFF_CSS = load_css("diff_report.css")
+_DIFF_JS = load_asset("diff_report.js")
 
 
 def _render_severity_svg(diff: RunDiffResult) -> str:
@@ -712,11 +111,13 @@ def _render_telemetry_table(deltas: list[TelemetryDelta]) -> str:
         "Elapsed": "总耗时",
         "FPS avg": "平均帧率 (FPS)",
         "FPS min": "最低帧率 (FPS)",
+        "FPS max": "最高帧率 (FPS)",
         "Memory peak": "峰值内存",
         "Memory baseline": "基线内存",
         "Steps passed": "通过步骤",
         "Clients passed": "通过客户端",
     }
+    unit_zh_map = {"steps": "步骤", "clients": "客户端"}
     rows: list[str] = []
     for d in deltas:
         pct_str = f"{d.pct_change:+.1f}%" if d.pct_change is not None else "—"
@@ -727,12 +128,27 @@ def _render_telemetry_table(deltas: list[TelemetryDelta]) -> str:
         dir_zh = dir_zh_map.get(d.direction, d.direction)
         label_zh = metric_zh_map.get(d.label, d.label)
         label_zh_attr = f' data-zh="{escape(label_zh, quote=True)}"' if label_zh != d.label else ""
+        unit_zh = unit_zh_map.get(d.unit, d.unit)
+
+        def _val_cell(
+            val: float | None,
+            *,
+            unit: str = d.unit,
+            zh_unit: str = unit_zh,
+            signed: bool = False,
+        ) -> str:
+            en_text = _fmt_num(val, signed=signed, unit=unit)
+            if zh_unit != unit and val is not None:
+                zh_text = _fmt_num(val, signed=signed, unit=zh_unit)
+                return f'<td class="num mono" data-zh="{escape(zh_text, quote=True)}">{escape(en_text)}</td>'
+            return f'<td class="num mono">{escape(en_text)}</td>'
+
         rows.append(
             "<tr>"
             f"<td><strong{label_zh_attr}>{escape(d.label)}</strong></td>"
-            f'<td class="num mono">{escape(_fmt_num(d.baseline, unit=d.unit))}</td>'
-            f'<td class="num mono">{escape(_fmt_num(d.candidate, unit=d.unit))}</td>'
-            f'<td class="num mono">{escape(_fmt_num(d.delta, signed=True, unit=d.unit))}</td>'
+            f"{_val_cell(d.baseline)}"
+            f"{_val_cell(d.candidate)}"
+            f"{_val_cell(d.delta, signed=True)}"
             f'<td class="num mono"><span class="change-cell"><span>{escape(pct_str)}</span>'
             f'<span class="bar-track" aria-hidden="true">'
             f'<span class="bar-fill {bar_cls}" style="width:{bar_pct:.1f}%"></span>'
@@ -810,6 +226,170 @@ def _render_diff_finding_card(finding: DiffFinding, open_default: bool = False) 
         f'<span><span data-zh="指纹">Fingerprint</span>: <strong>{escape(finding.fingerprint)}</strong></span>'
         "</div>"
         "</div></details>"
+    )
+
+
+def _image_data_uri(path_str: str) -> str:
+    if not path_str:
+        return ""
+    path = Path(path_str)
+    if not path.is_file():
+        return ""
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return ""
+    suffix = path.suffix.lower().lstrip(".")
+    mime = "jpeg" if suffix in {"jpg", "jpeg"} else (suffix or "png")
+    return f"data:image/{mime};base64,{base64.b64encode(raw).decode('ascii')}"
+
+
+def _render_visual_diff_section(diff: RunDiffResult) -> str:
+    items: list[Any] = list(getattr(diff, "visual_diffs", []) or [])
+    if not items:
+        return ""
+
+    status_zh = {
+        "unchanged": "无变化",
+        "changed": "有差异",
+        "regressed": "视觉退化",
+        "added": "新增快照",
+        "removed": "移除快照",
+        "size_mismatch": "尺寸不匹配",
+    }
+    max_limit = getattr(diff, "max_visual_diff_pct", None)
+    limit_pill = (
+        f'<span class="tag mono" data-zh="门禁阈值 ≤ {max_limit:.2f}%">Limit ≤ {max_limit:.2f}%</span>'
+        if max_limit is not None
+        else ""
+    )
+    regressed_n = sum(1 for it in items if getattr(it, "status", "") in {"regressed", "size_mismatch"})
+    cards: list[str] = []
+
+    for idx, item in enumerate(items):
+        status = str(getattr(item, "status", "changed"))
+        label = str(getattr(item, "label", f"snapshot_{idx + 1}"))
+        changed_pct = float(getattr(item, "changed_pct", 0.0))
+        rmse = float(getattr(item, "rmse", 0.0))
+        width = int(getattr(item, "width", 0))
+        height = int(getattr(item, "height", 0))
+        ignored_px = int(getattr(item, "ignored_pixels", 0))
+        base_uri = _image_data_uri(str(getattr(item, "baseline_path", "")))
+        cand_uri = _image_data_uri(str(getattr(item, "candidate_path", "")))
+        heat_uri = _image_data_uri(str(getattr(item, "heatmap_path", "")))
+
+        can_split = bool(base_uri and cand_uri and status != "size_mismatch")
+        default_view = "split" if can_split else ("side-by-side" if (base_uri or cand_uri) else "heatmap")
+        dims = f"{width}×{height}" if width and height else "—"
+        ignored_html = (
+            f'<span class="tag mono" data-zh="忽略 {ignored_px} px">Ignored {ignored_px} px</span>'
+            if ignored_px > 0
+            else ""
+        )
+
+        tab_buttons: list[str] = []
+        if can_split:
+            tab_buttons.append(
+                f'<button type="button" class="vdiff-tab{" active" if default_view == "split" else ""}" '
+                'data-view="split" data-zh="左右卷帘">Split Slider</button>'
+            )
+        if heat_uri:
+            tab_buttons.append(
+                f'<button type="button" class="vdiff-tab{" active" if default_view == "heatmap" else ""}" '
+                'data-view="heatmap" data-zh="差异热图">Diff Heatmap</button>'
+            )
+        tab_buttons.append(
+            f'<button type="button" class="vdiff-tab{" active" if default_view == "side-by-side" else ""}" '
+            'data-view="side-by-side" data-zh="并排对比">Side-by-Side</button>'
+        )
+
+        views_html: list[str] = []
+        if can_split:
+            views_html.append(
+                f'<div class="vdiff-view" data-view="split"{"" if default_view == "split" else " hidden"}>'
+                '<div class="split-wrap">'
+                '<div class="split-stage" tabindex="0" role="group" aria-label="Before and after visual comparison">'
+                f'<img src="{base_uri}" alt="Baseline {escape(label, quote=True)}">'
+                f'<div class="split-after"><img src="{cand_uri}" alt="Candidate {escape(label, quote=True)}"></div>'
+                '<div class="split-divider"><div class="split-handle" aria-hidden="true">⇄</div></div>'
+                '<span class="split-tag before" data-zh="基线 Before">Before</span>'
+                '<span class="split-tag after" data-zh="候选 After">After</span>'
+                "</div>"
+                '<div class="split-slider-row mono">'
+                '<span data-zh="基线">Before</span>'
+                '<input type="range" class="split-range" min="0" max="100" value="50" aria-label="Split position">'
+                '<span data-zh="候选">After</span>'
+                '<span class="split-pct num">50%</span>'
+                '<button type="button" class="btn split-reset" data-zh="居中复位">Center</button>'
+                "</div>"
+                "</div></div>"
+            )
+        if heat_uri:
+            views_html.append(
+                f'<div class="vdiff-view" data-view="heatmap"{"" if default_view == "heatmap" else " hidden"}>'
+                f'<div class="heatmap-stage"><img src="{heat_uri}" alt="Diff heatmap {escape(label, quote=True)}"></div>'
+                "</div>"
+            )
+
+        base_pane = (
+            f'<img src="{base_uri}" alt="Baseline {escape(label, quote=True)}">'
+            if base_uri
+            else '<div class="sbs-missing" data-zh="基线无此快照">Snapshot not present in Baseline</div>'
+        )
+        cand_pane = (
+            f'<img src="{cand_uri}" alt="Candidate {escape(label, quote=True)}">'
+            if cand_uri
+            else '<div class="sbs-missing" data-zh="候选无此快照">Snapshot not present in Candidate</div>'
+        )
+        views_html.append(
+            f'<div class="vdiff-view" data-view="side-by-side"{"" if default_view == "side-by-side" else " hidden"}>'
+            '<div class="sbs-grid">'
+            '<div class="sbs-pane"><div class="sbs-cap"><span data-zh="基线 (Baseline)">Baseline</span></div>'
+            f"{base_pane}</div>"
+            '<div class="sbs-pane"><div class="sbs-cap"><span data-zh="候选 (Candidate)">Candidate</span></div>'
+            f"{cand_pane}</div>"
+            "</div></div>"
+        )
+
+        cards.append(
+            f'<article class="vdiff-card {escape(status)}" data-snapshot="{escape(label, quote=True)}">'
+            '<div class="vdiff-head">'
+            '<div class="vdiff-title-row">'
+            f'<span class="vdiff-label mono">{escape(label)}</span>'
+            f'<span class="vdiff-badge {escape(status)}" data-zh="{escape(status_zh.get(status, status), quote=True)}">{escape(status)}</span>'
+            f"{ignored_html}"
+            "</div>"
+            '<div class="vdiff-metrics mono num">'
+            f'<span><span data-zh="像素差异">Changed</span>: <strong>{changed_pct:.2f}%</strong></span>'
+            f"<span>RMSE: <strong>{rmse:.2f}</strong></span>"
+            f"<span>{escape(dims)}</span>"
+            "</div>"
+            "</div>"
+            '<div class="vdiff-controls">'
+            f'<div class="vdiff-tabs" role="tablist">{"".join(tab_buttons)}</div>'
+            f'<span class="vdiff-split-hint mono" style="font-size:0.74rem;color:var(--ink-muted)" '
+            f'data-zh="拖动滑块或按 ← / → 键精细对比"{"" if default_view == "split" else " hidden"}>'
+            "Drag divider or use ← / → keys</span>"
+            "</div>"
+            f'<div class="vdiff-body">{"".join(views_html)}</div>'
+            "</article>"
+        )
+
+    return (
+        '<section class="panel" id="visual-diff-section" aria-label="Visual Snapshot Diff">'
+        '<div class="panel-head">'
+        "<div>"
+        '<h2 class="panel-title" data-zh="视觉快照回归对比">Visual Snapshot Diff</h2>'
+        '<p class="panel-sub" data-zh="像素级 Before / After 卷帘、差异热图与并排对比">'
+        "Pixel-level Before / After split slider, diff heatmap, and side-by-side comparison</p>"
+        "</div>"
+        '<div style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap">'
+        f'<span class="tag mono" data-zh="{len(items)} 张快照 · {regressed_n} 项退化">{len(items)} snapshot(s) · {regressed_n} regressed</span>'
+        f"{limit_pill}"
+        "</div>"
+        "</div>"
+        f'<div class="vdiff-list">{"".join(cards)}</div>'
+        "</section>"
     )
 
 
@@ -1013,6 +593,8 @@ def render_diff_html(diff: RunDiffResult, *, title: str = "OpenPlaytest Regressi
     </div>
   </section>
 
+  {_render_visual_diff_section(diff)}
+
   <section class="panel">
     <div class="panel-head">
       <div>
@@ -1050,165 +632,7 @@ def render_diff_html(diff: RunDiffResult, *, title: str = "OpenPlaytest Regressi
 </main>
 
 <script id="diff-markdown-data" type="text/plain">{md_escaped}</script>
-<script>
-(function() {{
-  const root = document.documentElement;
-  const themeBtn = document.getElementById('theme-toggle');
-  const langBtn = document.getElementById('lang-toggle');
-  const copyBtn = document.getElementById('copy-md-btn');
-  let currentLang = 'en';
-  let copySuccessActive = false;
-
-  function detectInitialLang() {{
-    try {{
-      const q = new URLSearchParams(window.location.search).get('lang');
-      if (q === 'zh' || q === 'zh-CN') return 'zh';
-      if (q === 'en') return 'en';
-    }} catch (e) {{}}
-    try {{
-      const saved = localStorage.getItem('openplaytest-lang');
-      if (saved === 'zh' || saved === 'en') return saved;
-    }} catch (e) {{}}
-    return 'en';
-  }}
-
-  function syncDynamicLabels() {{
-    const t = root.getAttribute('data-theme') || 'dark';
-    themeBtn.textContent = currentLang === 'zh'
-      ? (t === 'light' ? '深色模式' : '浅色模式')
-      : (t === 'light' ? 'Dark Mode' : 'Light Mode');
-    if (langBtn) {{
-      langBtn.textContent = currentLang === 'zh' ? 'EN' : '中文';
-      langBtn.setAttribute(
-        'aria-label',
-        currentLang === 'zh' ? 'Switch to English' : '切换为简体中文'
-      );
-    }}
-    if (copyBtn && !copySuccessActive) {{
-      copyBtn.textContent = currentLang === 'zh' ? '复制 Markdown' : 'Copy Markdown';
-    }}
-  }}
-
-  function applyTheme(t) {{
-    root.setAttribute('data-theme', t);
-    try {{ localStorage.setItem('openplaytest-diff-theme', t); }} catch (e) {{}}
-    syncDynamicLabels();
-  }}
-  try {{
-    const saved = localStorage.getItem('openplaytest-diff-theme');
-    if (saved === 'light' || saved === 'dark') {{
-      applyTheme(saved);
-    }} else {{
-      syncDynamicLabels();
-    }}
-  }} catch (e) {{
-    syncDynamicLabels();
-  }}
-  themeBtn.addEventListener('click', function() {{
-    applyTheme(root.getAttribute('data-theme') === 'light' ? 'dark' : 'light');
-  }});
-
-  const mdText = document.getElementById('diff-markdown-data').textContent || '';
-  copyBtn.addEventListener('click', function() {{
-    if (navigator.clipboard && navigator.clipboard.writeText) {{
-      navigator.clipboard.writeText(mdText).then(function() {{
-        copySuccessActive = true;
-        copyBtn.textContent = currentLang === 'zh' ? '已复制！' : 'Copied!';
-        copyBtn.classList.add('copied');
-        setTimeout(function() {{
-          copySuccessActive = false;
-          copyBtn.classList.remove('copied');
-          syncDynamicLabels();
-        }}, 1600);
-      }});
-    }}
-  }});
-
-  let activeStatus = 'all';
-  let activeSev = 'all';
-  const cards = Array.from(document.querySelectorAll('#finding-list details.finding'));
-  const searchInput = document.getElementById('search-input');
-  const counter = document.getElementById('shown-counter');
-  const emptyState = document.getElementById('empty-state');
-
-  function updateFilters() {{
-    const q = (searchInput.value || '').trim().toLowerCase();
-    let shown = 0;
-    cards.forEach(function(card) {{
-      const okStatus = activeStatus === 'all' || card.dataset.status === activeStatus;
-      const okSev = activeSev === 'all' || card.dataset.severity === activeSev;
-      const okSearch = !q || (card.dataset.search || '').includes(q);
-      const visible = okStatus && okSev && okSearch;
-      card.hidden = !visible;
-      if (visible) shown++;
-    }});
-    if (counter && cards.length > 0) {{
-      counter.textContent = currentLang === 'zh'
-        ? ('已显示 ' + shown + ' / ' + cards.length + ' 项')
-        : (shown + ' / ' + cards.length + ' shown');
-    }}
-    if (emptyState) {{
-      emptyState.hidden = shown > 0;
-    }}
-  }}
-
-  function applyLang(lang, persist) {{
-    currentLang = lang === 'zh' ? 'zh' : 'en';
-    root.lang = currentLang === 'zh' ? 'zh-CN' : 'en';
-    document.querySelectorAll('[data-zh]').forEach(function(el) {{
-      if (el.dataset.en === undefined) el.dataset.en = el.textContent;
-      el.textContent = currentLang === 'zh' ? el.dataset.zh : el.dataset.en;
-    }});
-    document.querySelectorAll('[data-zh-placeholder]').forEach(function(el) {{
-      if (el.dataset.enPlaceholder === undefined) el.dataset.enPlaceholder = el.placeholder || '';
-      el.placeholder = currentLang === 'zh' ? el.dataset.zhPlaceholder : el.dataset.enPlaceholder;
-    }});
-    if (emptyState) {{
-      const h3 = emptyState.querySelector('h3');
-      if (h3) {{
-        if (h3.dataset.en === undefined) h3.dataset.en = h3.textContent;
-        const zhMap = {{
-          'Zero Findings Across Both Runs': '两次运行均零缺陷',
-          'No Matching Findings': '无匹配缺陷'
-        }};
-        h3.textContent = currentLang === 'zh' ? (zhMap[h3.dataset.en] || h3.dataset.en) : h3.dataset.en;
-      }}
-    }}
-    if (persist) {{
-      try {{ localStorage.setItem('openplaytest-lang', currentLang); }} catch (e) {{}}
-    }}
-    syncDynamicLabels();
-    updateFilters();
-  }}
-
-  if (langBtn) {{
-    langBtn.addEventListener('click', function() {{
-      applyLang(currentLang === 'zh' ? 'en' : 'zh', true);
-    }});
-  }}
-
-  document.querySelectorAll('#status-filters .pill-btn').forEach(function(btn) {{
-    btn.addEventListener('click', function() {{
-      document.querySelectorAll('#status-filters .pill-btn').forEach(function(b) {{ b.classList.remove('active'); }});
-      btn.classList.add('active');
-      activeStatus = btn.dataset.status;
-      updateFilters();
-    }});
-  }});
-
-  document.querySelectorAll('#sev-filters .pill-btn').forEach(function(btn) {{
-    btn.addEventListener('click', function() {{
-      document.querySelectorAll('#sev-filters .pill-btn').forEach(function(b) {{ b.classList.remove('active'); }});
-      btn.classList.add('active');
-      activeSev = btn.dataset.sev;
-      updateFilters();
-    }});
-  }});
-
-  searchInput.addEventListener('input', updateFilters);
-  applyLang(detectInitialLang(), false);
-}})();
-</script>
+<script>{_DIFF_JS}</script>
 </body>
 </html>
 """

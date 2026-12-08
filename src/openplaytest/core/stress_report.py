@@ -2,646 +2,27 @@
 
 from __future__ import annotations
 
+import json
 import os
 from html import escape
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from openplaytest.core.report import _LOGO_SVG, _SHIELD_OK_SVG
+from openplaytest.core.report_assets import (
+    LOGO_SVG as _LOGO_SVG,
+)
+from openplaytest.core.report_assets import (
+    SHIELD_OK_SVG as _SHIELD_OK_SVG,
+)
+from openplaytest.core.report_assets import (
+    load_asset,
+    load_css,
+)
 from openplaytest.types import Finding, Severity
 
-_STRESS_CSS = """
-:root {
-  --font-sans: "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", "Segoe UI", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
-  --font-mono: "JetBrains Mono", "Cascadia Code", "Fira Code", ui-monospace, SFMono-Regular, monospace;
-
-  --bg: #0b0e14;
-  --bg-elevated: #111622;
-  --bg-card: #141a27;
-  --bg-inset: #0d111a;
-  --bg-hover: #1a2233;
-  --border: #232d42;
-  --border-strong: #32405c;
-  --ink: #ecf2fc;
-  --ink-secondary: #9fb0cc;
-  --ink-muted: #6f82a3;
-
-  --accent: #38bdf8;
-  --accent-soft: rgba(56, 189, 248, 0.14);
-  --ok: #10b981;
-  --ok-soft: rgba(16, 185, 129, 0.14);
-  --p0: #f43f5e;
-  --p0-soft: rgba(244, 63, 94, 0.15);
-  --p1: #f59e0b;
-  --p1-soft: rgba(245, 158, 11, 0.15);
-  --p2: #60a5fa;
-  --p2-soft: rgba(96, 165, 250, 0.15);
-  --info: #94a3b8;
-  --info-soft: rgba(148, 163, 184, 0.14);
-
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
-  --shadow-md: 0 10px 30px rgba(0, 0, 0, 0.42);
-  --glass: rgba(11, 14, 20, 0.84);
-  color-scheme: dark;
-}
-
-:root[data-theme="light"] {
-  --bg: #f4f7fb;
-  --bg-elevated: #ffffff;
-  --bg-card: #ffffff;
-  --bg-inset: #f8fafd;
-  --bg-hover: #eef3fa;
-  --border: #dde5f0;
-  --border-strong: #c4d1e3;
-  --ink: #0f172a;
-  --ink-secondary: #475569;
-  --ink-muted: #64748b;
-
-  --accent: #0284c7;
-  --accent-soft: rgba(2, 132, 199, 0.10);
-  --ok: #059669;
-  --ok-soft: rgba(5, 150, 105, 0.11);
-  --p0: #e11d48;
-  --p0-soft: rgba(225, 29, 72, 0.10);
-  --p1: #d97706;
-  --p1-soft: rgba(217, 119, 6, 0.12);
-  --p2: #2563eb;
-  --p2-soft: rgba(37, 99, 235, 0.10);
-  --info: #64748b;
-  --info-soft: rgba(100, 116, 139, 0.11);
-
-  --shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.06);
-  --shadow-md: 0 12px 32px rgba(15, 23, 42, 0.10);
-  --glass: rgba(244, 247, 251, 0.88);
-  color-scheme: light;
-}
-
-*, *::before, *::after { box-sizing: border-box; }
-[hidden] { display: none !important; }
-body {
-  margin: 0;
-  font-family: var(--font-sans);
-  font-size: 14px;
-  line-height: 1.55;
-  background: var(--bg);
-  color: var(--ink);
-  -webkit-font-smoothing: antialiased;
-}
-h1, h2, h3, p { margin: 0; }
-code, pre, .mono { font-family: var(--font-mono); }
-.num { font-variant-numeric: tabular-nums; }
-
-.topbar {
-  position: sticky;
-  top: 0;
-  z-index: 40;
-  background: var(--glass);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  border-bottom: 1px solid var(--border);
-}
-.topbar-inner {
-  max-width: 1280px;
-  margin: 0 auto;
-  padding: 0.75rem clamp(1rem, 3vw, 2rem);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-  flex-wrap: wrap;
-}
-.brand {
-  display: flex;
-  align-items: center;
-  gap: 0.7rem;
-}
-.brand-icon { width: 30px; height: 30px; flex-shrink: 0; }
-.brand-title { font-size: 1.02rem; font-weight: 700; letter-spacing: -0.02em; }
-.brand-sub {
-  font-size: 0.72rem;
-  font-weight: 600;
-  color: var(--accent);
-  background: var(--accent-soft);
-  padding: 0.16rem 0.52rem;
-  border-radius: 999px;
-  border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
-}
-.top-actions {
-  display: flex;
-  align-items: center;
-  gap: 0.55rem;
-  flex-wrap: wrap;
-}
-.status-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.42rem;
-  font-size: 0.76rem;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  padding: 0.34rem 0.75rem;
-  border-radius: 999px;
-}
-.status-pill.pass {
-  color: var(--ok);
-  background: var(--ok-soft);
-  border: 1px solid color-mix(in srgb, var(--ok) 35%, transparent);
-}
-.status-pill.fail {
-  color: var(--p0);
-  background: var(--p0-soft);
-  border: 1px solid color-mix(in srgb, var(--p0) 35%, transparent);
-}
-.status-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
-
-.btn {
-  appearance: none;
-  border: 1px solid var(--border);
-  background: var(--bg-card);
-  color: var(--ink);
-  font-family: inherit;
-  font-size: 0.8rem;
-  font-weight: 500;
-  padding: 0.4rem 0.75rem;
-  border-radius: 8px;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  gap: 0.4rem;
-  transition: border-color 140ms ease, background 140ms ease;
-}
-.btn:hover { background: var(--bg-hover); border-color: var(--border-strong); }
-
-.wrap {
-  max-width: 1280px;
-  margin: 0 auto;
-  padding: 1.5rem clamp(1rem, 3vw, 2rem) 3.5rem;
-  display: flex;
-  flex-direction: column;
-  gap: 1.45rem;
-}
-
-.hero {
-  background: linear-gradient(135deg, var(--bg-card) 0%, var(--bg-elevated) 100%);
-  border: 1px solid var(--border);
-  border-radius: 16px;
-  padding: 1.35rem 1.5rem;
-  box-shadow: var(--shadow-sm);
-  display: flex;
-  flex-direction: column;
-  gap: 1.1rem;
-}
-.hero-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: 1rem;
-  flex-wrap: wrap;
-}
-.hero-title { font-size: 1.35rem; font-weight: 700; letter-spacing: -0.025em; }
-.hero-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.45rem 1rem;
-  margin-top: 0.35rem;
-  color: var(--ink-secondary);
-  font-size: 0.82rem;
-}
-.kpi-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
-  gap: 0.85rem;
-}
-.kpi {
-  background: var(--bg-inset);
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  padding: 0.9rem 1rem;
-  display: flex;
-  flex-direction: column;
-  gap: 0.25rem;
-}
-.kpi-label {
-  font-size: 0.73rem;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: var(--ink-muted);
-}
-.kpi-val {
-  font-size: 1.55rem;
-  font-weight: 700;
-  letter-spacing: -0.03em;
-  line-height: 1.15;
-}
-.kpi-sub { font-size: 0.78rem; color: var(--ink-secondary); }
-.kpi-val.ok { color: var(--ok); }
-.kpi-val.warn { color: var(--p1); }
-.kpi-val.bad { color: var(--p0); }
-
-.section-card {
-  background: var(--bg-card);
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  padding: 1.2rem 1.35rem;
-  box-shadow: var(--shadow-sm);
-  display: flex;
-  flex-direction: column;
-  gap: 1rem;
-}
-.section-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.75rem;
-  flex-wrap: wrap;
-}
-.section-title { font-size: 1rem; font-weight: 700; letter-spacing: -0.015em; }
-.section-sub { font-size: 0.8rem; color: var(--ink-muted); }
-
-.chart-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
-  gap: 1rem;
-}
-.chart-box {
-  background: var(--bg-inset);
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  padding: 0.95rem 1rem;
-}
-.chart-title {
-  font-size: 0.82rem;
-  font-weight: 600;
-  color: var(--ink-secondary);
-  margin-bottom: 0.6rem;
-  display: flex;
-  justify-content: space-between;
-}
-.chart-svg { width: 100%; height: auto; display: block; }
-
-.slots-table-wrap { overflow-x: auto; }
-.slots-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 0.84rem;
-}
-.slots-table th {
-  text-align: left;
-  font-size: 0.72rem;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: var(--ink-muted);
-  padding: 0.65rem 0.75rem;
-  border-bottom: 1px solid var(--border);
-}
-.slots-table td {
-  padding: 0.72rem 0.75rem;
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
-  vertical-align: middle;
-}
-.slots-table tr:last-child td { border-bottom: none; }
-.slots-table tbody tr:hover { background: var(--bg-hover); }
-
-.bar-track {
-  width: 110px;
-  height: 7px;
-  background: var(--bg-inset);
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  overflow: hidden;
-  display: inline-block;
-  vertical-align: middle;
-  margin-right: 0.45rem;
-}
-.bar-fill {
-  display: block;
-  height: 100%;
-  border-radius: 999px;
-  background: linear-gradient(90deg, var(--accent), var(--ok));
-}
-.bar-fill.fail { background: var(--p0); }
-
-.badge {
-  display: inline-flex;
-  align-items: center;
-  font-size: 0.72rem;
-  font-weight: 700;
-  padding: 0.16rem 0.52rem;
-  border-radius: 6px;
-  letter-spacing: 0.02em;
-}
-.badge.pass { color: var(--ok); background: var(--ok-soft); }
-.badge.fail, .badge.p0 { color: var(--p0); background: var(--p0-soft); }
-.badge.p1 { color: var(--p1); background: var(--p1-soft); }
-.badge.p2 { color: var(--p2); background: var(--p2-soft); }
-.badge.info { color: var(--info); background: var(--info-soft); }
-
-.client-chip {
-  display: inline-flex;
-  align-items: center;
-  font-size: 0.72rem;
-  font-weight: 600;
-  color: var(--accent);
-  background: var(--accent-soft);
-  padding: 0.12rem 0.45rem;
-  border-radius: 6px;
-  margin-right: 0.25rem;
-}
-
-.link-pill {
-  color: var(--accent);
-  text-decoration: none;
-  font-weight: 600;
-  font-size: 0.8rem;
-  padding: 0.22rem 0.55rem;
-  border-radius: 6px;
-  border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
-  background: var(--accent-soft);
-}
-.link-pill:hover { text-decoration: underline; }
-
-.toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.6rem;
-  align-items: center;
-  justify-content: space-between;
-}
-.search-input {
-  flex: 1 1 240px;
-  max-width: 380px;
-  background: var(--bg-inset);
-  color: var(--ink);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 0.46rem 0.75rem;
-  font-family: inherit;
-  font-size: 0.84rem;
-}
-.search-input:focus { outline: none; border-color: var(--accent); }
-.filter-group { display: flex; flex-wrap: wrap; gap: 0.38rem; }
-.chip-btn {
-  appearance: none;
-  border: 1px solid var(--border);
-  background: var(--bg-inset);
-  color: var(--ink-secondary);
-  font-family: inherit;
-  font-size: 0.76rem;
-  font-weight: 600;
-  padding: 0.3rem 0.62rem;
-  border-radius: 999px;
-  cursor: pointer;
-}
-.chip-btn.active {
-  background: var(--accent-soft);
-  color: var(--accent);
-  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
-}
-
-.finding-list { display: flex; flex-direction: column; gap: 0.65rem; }
-details.finding {
-  background: var(--bg-inset);
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  overflow: hidden;
-}
-details.finding summary {
-  list-style: none;
-  cursor: pointer;
-  padding: 0.82rem 1rem;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.75rem;
-  flex-wrap: wrap;
-}
-details.finding summary::-webkit-details-marker { display: none; }
-details.finding summary:hover { background: var(--bg-hover); }
-.finding-left { display: flex; align-items: center; gap: 0.55rem; flex-wrap: wrap; }
-.finding-title { font-weight: 600; font-size: 0.9rem; }
-.finding-right {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  color: var(--ink-secondary);
-  font-size: 0.78rem;
-}
-.tag {
-  font-size: 0.72rem;
-  color: var(--ink-secondary);
-  background: var(--bg-card);
-  border: 1px solid var(--border);
-  padding: 0.1rem 0.45rem;
-  border-radius: 6px;
-}
-.finding-body {
-  padding: 0.85rem 1rem 1rem;
-  border-top: 1px solid var(--border);
-  display: flex;
-  flex-direction: column;
-  gap: 0.75rem;
-}
-.diag-callout {
-  background: var(--bg-card);
-  border: 1px solid var(--border);
-  border-left: 3px solid var(--accent);
-  border-radius: 8px;
-  padding: 0.65rem 0.8rem;
-  font-size: 0.8rem;
-  overflow-x: auto;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-.logs-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-  gap: 0.75rem;
-}
-.log-box {
-  background: var(--bg-card);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 0.65rem 0.75rem;
-}
-.log-box-title {
-  font-size: 0.72rem;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: var(--ink-muted);
-  margin-bottom: 0.4rem;
-}
-.log-box pre {
-  margin: 0;
-  font-size: 0.76rem;
-  color: var(--ink-secondary);
-  max-height: 160px;
-  overflow: auto;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-
-.empty-state {
-  text-align: center;
-  padding: 2.2rem 1rem;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 0.6rem;
-  color: var(--ink-secondary);
-}
-.empty-icon { width: 48px; height: 48px; }
-"""
-
-_STRESS_JS = """
-(() => {
-  const root = document.documentElement;
-  const themeBtn = document.getElementById('theme-toggle');
-  const langBtn = document.getElementById('lang-toggle');
-  const copyBtn = document.getElementById('copy-md-btn');
-  const mdSource = document.getElementById('md-source');
-
-  let currentLang = 'en';
-  let copySuccessActive = false;
-
-  const detectInitialLang = () => {
-    try {
-      const q = new URLSearchParams(window.location.search).get('lang');
-      if (q === 'zh' || q === 'zh-CN') return 'zh';
-      if (q === 'en') return 'en';
-    } catch (_) {}
-    try {
-      const saved = localStorage.getItem('openplaytest-lang');
-      if (saved === 'zh' || saved === 'en') return saved;
-    } catch (_) {}
-    return 'en';
-  };
-
-  const syncDynamicLabels = () => {
-    const theme = root.getAttribute('data-theme') || 'dark';
-    if (themeBtn) {
-      themeBtn.textContent = currentLang === 'zh'
-        ? (theme === 'light' ? '深色模式' : '浅色模式')
-        : (theme === 'light' ? 'Dark Mode' : 'Light Mode');
-    }
-    if (langBtn) {
-      langBtn.textContent = currentLang === 'zh' ? 'EN' : '中文';
-      langBtn.setAttribute(
-        'aria-label',
-        currentLang === 'zh' ? 'Switch to English' : '切换为简体中文'
-      );
-    }
-    if (copyBtn && !copySuccessActive) {
-      copyBtn.textContent = currentLang === 'zh' ? '复制 Markdown' : 'Copy Markdown';
-    }
-  };
-
-  const setTheme = (theme) => {
-    root.setAttribute('data-theme', theme);
-    try { localStorage.setItem('openplaytest-theme', theme); } catch (_) {}
-    syncDynamicLabels();
-  };
-  let initial = 'dark';
-  try {
-    const saved = localStorage.getItem('openplaytest-theme');
-    if (saved === 'light' || saved === 'dark') initial = saved;
-  } catch (_) {}
-  setTheme(initial);
-  if (themeBtn) {
-    themeBtn.addEventListener('click', () => {
-      setTheme(root.getAttribute('data-theme') === 'light' ? 'dark' : 'light');
-    });
-  }
-
-  if (copyBtn && mdSource) {
-    copyBtn.addEventListener('click', async () => {
-      try {
-        await navigator.clipboard.writeText(mdSource.textContent || '');
-        copySuccessActive = true;
-        copyBtn.textContent = currentLang === 'zh' ? '已复制 Markdown' : 'Copied Markdown';
-        setTimeout(() => {
-          copySuccessActive = false;
-          syncDynamicLabels();
-        }, 1600);
-      } catch (_) {}
-    });
-  }
-
-  const searchInput = document.getElementById('finding-search');
-  const sevButtons = Array.from(document.querySelectorAll('[data-sev-filter]'));
-  const clientButtons = Array.from(document.querySelectorAll('[data-client-filter]'));
-  const cards = Array.from(document.querySelectorAll('details.finding'));
-  const countLabel = document.getElementById('visible-findings-count');
-  let activeSev = 'ALL';
-  let activeClient = 'ALL';
-
-  const applyFilters = () => {
-    const query = (searchInput?.value || '').trim().toLowerCase();
-    let visible = 0;
-    for (const card of cards) {
-      const sev = card.getAttribute('data-severity') || '';
-      const clients = (card.getAttribute('data-clients') || '').split(',').filter(Boolean);
-      const blob = (card.getAttribute('data-search') || '').toLowerCase();
-      const okSev = activeSev === 'ALL' || sev === activeSev;
-      const okClient = activeClient === 'ALL' || clients.includes(activeClient);
-      const okQuery = !query || blob.includes(query);
-      const show = okSev && okClient && okQuery;
-      card.hidden = !show;
-      if (show) visible += 1;
-    }
-    if (countLabel) {
-      countLabel.textContent = cards.length
-        ? (currentLang === 'zh' ? `已显示 ${visible} / ${cards.length} 项` : `${visible} / ${cards.length} shown`)
-        : '';
-    }
-  };
-
-  const applyLang = (lang, persist) => {
-    currentLang = lang === 'zh' ? 'zh' : 'en';
-    root.lang = currentLang === 'zh' ? 'zh-CN' : 'en';
-    document.querySelectorAll('[data-zh]').forEach((el) => {
-      if (el.dataset.en === undefined) el.dataset.en = el.textContent;
-      el.textContent = currentLang === 'zh' ? el.dataset.zh : el.dataset.en;
-    });
-    document.querySelectorAll('[data-zh-placeholder]').forEach((el) => {
-      if (el.dataset.enPlaceholder === undefined) el.dataset.enPlaceholder = el.placeholder || '';
-      el.placeholder = currentLang === 'zh' ? el.dataset.zhPlaceholder : el.dataset.enPlaceholder;
-    });
-    if (persist) {
-      try { localStorage.setItem('openplaytest-lang', currentLang); } catch (_) {}
-    }
-    syncDynamicLabels();
-    applyFilters();
-  };
-
-  if (langBtn) {
-    langBtn.addEventListener('click', () => {
-      applyLang(currentLang === 'zh' ? 'en' : 'zh', true);
-    });
-  }
-
-  for (const btn of sevButtons) {
-    btn.addEventListener('click', () => {
-      activeSev = btn.getAttribute('data-sev-filter') || 'ALL';
-      sevButtons.forEach((b) => b.classList.toggle('active', b === btn));
-      applyFilters();
-    });
-  }
-  for (const btn of clientButtons) {
-    btn.addEventListener('click', () => {
-      activeClient = btn.getAttribute('data-client-filter') || 'ALL';
-      clientButtons.forEach((b) => b.classList.toggle('active', b === btn));
-      applyFilters();
-    });
-  }
-  if (searchInput) searchInput.addEventListener('input', applyFilters);
-  applyLang(detectInitialLang(), false);
-})();
-"""
+_STRESS_CSS = load_css("stress_report.css")
+_STRESS_JS = load_asset("stress_report.js")
 
 
 def _rel_href(target: str, base_dir: Path) -> str:
@@ -824,9 +205,15 @@ def render_stress_html(result: Any, output_dir: Path, markdown_summary: str) -> 
             href = escape(_rel_href(slot.patrol_result.report_paths["html"], output_dir), quote=True)
             report_link = f'<a class="link-pill" href="{href}" data-zh="查看报告">Open Report</a>'
         err_text = escape(slot.error) if slot.error else '<span style="color:var(--ink-muted)">—</span>'
+        role_name = str(getattr(slot, "role", "default") or "default")
+        brain_tag = str(getattr(slot, "brain_name", "") or "")
+        role_cell = f'<span class="role-pill mono">{escape(role_name)}</span>'
+        if brain_tag:
+            role_cell += f' <span class="mono" style="font-size:0.7rem;color:var(--ink-muted)">{escape(brain_tag)}</span>'
         slot_rows.append(
             "<tr>"
             f'<td class="mono"><strong data-zh="客户端 #{slot.client_id}">Client #{slot.client_id}</strong></td>'
+            f"<td>{role_cell}</td>"
             f'<td class="mono num">127.0.0.1:{slot.port}</td>'
             f'<td><span class="badge {slot_cls}" data-zh="{slot_label_zh}">{slot_label}</span></td>'
             f'<td class="mono num">{slot.steps_passed}/{slot.steps_total}</td>'
@@ -877,6 +264,40 @@ def render_stress_html(result: Any, output_dir: Path, markdown_summary: str) -> 
             '<p data-zh="所有并发客户端均顺利完成测试，未触发任何黑匣子或哨兵异常。">'
             "All concurrent playtest clients completed cleanly without triggering any blackbox or sentinel faults.</p>"
             "</div>"
+        )
+
+    sync_events = list(getattr(result, "sync_events", []) or [])
+    sync_section = ""
+    if sync_events:
+        sync_rows: list[str] = []
+        for ev in sync_events:
+            ev_sec = float(ev.get("elapsed_sec", 0.0))
+            ev_sig = str(ev.get("name") or ev.get("signal") or "")
+            ev_sender = str(ev.get("sender") or "")
+            ev_role = str(ev.get("role") or "default")
+            payload = ev.get("payload") or {}
+            payload_str = json.dumps(payload, ensure_ascii=False) if payload else "{}"
+            sync_rows.append(
+                '<div class="sync-item">'
+                f'<span class="sync-time mono num">+{ev_sec:.2f}s</span>'
+                f'<span><span class="role-pill mono">{escape(ev_role)}</span> '
+                f'<span class="mono" style="font-size:0.74rem;color:var(--ink-muted)">{escape(ev_sender)}</span></span>'
+                f'<span class="sync-signal mono">{escape(ev_sig)}</span>'
+                f'<span class="sync-payload mono">{escape(payload_str)}</span>'
+                "</div>"
+            )
+        sync_section = (
+            '<section class="section-card" id="sync-timeline-section">'
+            '<div class="section-head">'
+            "<div>"
+            '<h2 class="section-title" data-zh="跨客户端同步信号时间线">Cross-Client Sync Signal Timeline</h2>'
+            '<p class="section-sub" data-zh="多角色协同测试中通过 SyncCoordinator 广播的实时信号与负载">'
+            "Real-time signals and JSON payloads exchanged via SyncCoordinator during cooperative playtesting</p>"
+            "</div>"
+            f'<span class="section-sub mono" data-zh="共 {len(sync_events)} 条信号">{len(sync_events)} signal(s)</span>'
+            "</div>"
+            f'<div class="sync-timeline">{"".join(sync_rows)}</div>'
+            "</section>"
         )
 
     kpi_pass_cls = "ok" if result.clients_passed == result.clients_total else "bad"
@@ -976,6 +397,7 @@ def render_stress_html(result: Any, output_dir: Path, markdown_summary: str) -> 
         <thead>
           <tr>
             <th data-zh="客户端">Client</th>
+            <th data-zh="角色 / 大脑">Role</th>
             <th data-zh="通信端口">Endpoint</th>
             <th data-zh="状态">Status</th>
             <th data-zh="步骤">Steps</th>
@@ -989,6 +411,8 @@ def render_stress_html(result: Any, output_dir: Path, markdown_summary: str) -> 
       </table>
     </div>
   </section>
+
+  {sync_section}
 
   <section class="section-card">
     <div class="section-head">

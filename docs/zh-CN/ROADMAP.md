@@ -59,13 +59,19 @@
 - [x] 为 `verify_relogin` 增加超时和错误检查。
 - [x] 增加 `openplaytest validate --load-plugins`，允许显式执行插件运行时检查。
 
-## 第 5 阶段（`v0.3.0+`）— 视觉回归、无 GPU 探索与多智能体协作测试
+## 第 5 阶段（`v0.3.0`，已完成 ✅）— 视觉回归、无 GPU 探索与多智能体协作测试
 
-- [ ] **视觉快照对比** — 高亮基线与候选版本截图的像素差异，并在 `diff_report.html` 中加入并排对比滑块。
-- [ ] **轻量级无 GPU LLM/VLM 探索模块** — 增加 `agent` 控制模块，利用 L2 UI 树与关键帧探索游戏，无需 GPU。
-- [ ] **多智能体协作测试** — 让多个 AI 玩家协同测试组队、交易、战斗和重连流程。
-- [ ] **Playwright 级开发体验** — 增加自动等待和声明式断言（`wait_for_scene`、`wait_for_element`、`assert_no_errors`），并提供 `openplaytest inspect`、`openplaytest record` 和 `openplaytest export --format agent-brief`。
-- [ ] 为 `openplaytest-rpc` 增加能力协商，通过 `ping` 响应返回 `capabilities`。
-- [ ] 拆分 `core/report.py` 中的报告模板。
-- [ ] 发布中文引擎接入指南。
-- [ ] 使用实际游戏渲染画面制作 30–60 秒的演示视频或 GIF。
+- [x] **视觉快照对比** — 实现零依赖纯 Python PNG 比对引擎（支持 Pillow 可选加速、`--ignore-region`、`--max-visual-diff`），并在 `diff_report.html` 中加入左右卷帘、差异热图与并排三视图。
+- [x] **轻量级无 GPU LLM/VLM 探索模块** — 新增复用统一零依赖 `core/llm_client.py` 的 `AgentBrain`（`brain.kind = "agent"`），基于 L2 UI 树与关键帧自主探索，内置访问记忆与危险词安全黑名单。
+- [x] **多智能体与多角色协作测试** — 新增 `SyncCoordinator`（`signal`/`wait_signal` + 负载模板替换）、异构 `[[multi_client.roles]]`、`openplaytest stress --coop-demo` 以及 `stress_report.html` 角色/信号时间线。
+- [x] **Playwright 级开发体验** — 新增自动等待与声明式断言（`wait_for_scene`、`wait_for_element`、`wait_for_panel`、`wait_for_state`、`assert_scene`、`assert_element_visible`、`assert_no_errors` 与步骤重试），提供 `openplaytest inspect [--web]`、`openplaytest record [--from-repro|--web]`、`openplaytest export --format agent-brief|github-issue`（+ MCP 第 8 工具）、`openplaytest repro-verify` 以及默认关闭的 `openplaytest triage`。
+- [x] 在 Python、Godot 4、Unity 与 Unreal Engine 5 全面实现 `openplaytest-rpc/1.1` 的 `ping` 能力协商。
+- [x] 将 `core/report.py` / `stress_report.py` / `diff_report.py` 的报告样式与脚本资产解耦至 `core/report_assets/`。
+- [x] 发布双语[真实 3D MMO 自动化 QA 实战复盘](guides/real-3d-mmo-case-study.md)与全部 4 篇中文引擎专题教程。
+- [x] 内置零依赖 `tkinter` 2D 可视化演示（`openplaytest demo --visual`）并录制端到端实机演示动画（`docs/assets/showcase.gif`）。
+
+## 第 6 阶段（`v0.4.0+`）— 远期生态与云端运行器
+
+- [ ] 面向 Unity/UE5 编辑器构建及 Lumine 2 + Wine + DXVK 实测的自托管 Windows/GPU CI 运行器。
+- [ ] 在像素对比之外增加可选的 SSIM / UI 结构树差异对比。
+- [ ] 社区引擎适配器扩展（Cocos Creator、Bevy、LÖVE、HTML5/WebGL）。

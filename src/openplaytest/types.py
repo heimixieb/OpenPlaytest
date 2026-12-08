@@ -230,6 +230,7 @@ class PatrolResult:
     findings: list[Finding] = field(default_factory=list)
     telemetry: dict[str, Any] = field(default_factory=dict)
     report_paths: dict[str, str] = field(default_factory=dict)
+    snapshots: dict[str, str] = field(default_factory=dict)
 
     @property
     def elapsed_sec(self) -> float:
@@ -263,6 +264,7 @@ class PatrolResult:
             "findings": [f.to_dict() for f in self.findings],
             "telemetry": dict(self.telemetry),
             "report_paths": dict(self.report_paths),
+            "snapshots": dict(self.snapshots),
         }
 
 

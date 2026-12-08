@@ -5,12 +5,12 @@ Virtual-display & headless AI playtesting harness combining:
 - Progressive L0/L1/L2 adapters (zero-code blackbox up to Semantic UI Tree)
 - Dual-side blackbox (client + server logs, timeline correlation, watchdog, ring-buffer replay)
 - Multi-dimensional sentinels (stuck, visual glitch, perf telemetry)
-- Pluggable brains (Scripted Patrol, MCP Server, Lumine 2 native bridge)
+- Pluggable brains (Scripted Patrol v2, No-GPU AgentBrain, MCP Server, Lumine 2 native bridge)
 """
 
 from __future__ import annotations
 
-__version__ = "0.2.1"
+__version__ = "0.3.0"
 
 from openplaytest.types import (
     ActionChunk30Hz,

@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenPlaytest Script Recorder</title>
+<style>
+:root {
+  --font-sans: "Inter", "PingFang SC", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, monospace;
+  --bg: #0b0e14; --bg-elevated: #111622; --bg-card: #141a27; --bg-inset: #0d111a; --bg-hover: #1a2233;
+  --border: #232d42; --border-strong: #32405c;
+  --ink: #ecf2fc; --ink-secondary: #9fb0cc; --ink-muted: #6f82a3;
+  --accent: #38bdf8; --accent-soft: rgba(56, 189, 248, 0.14);
+  --ok: #10b981; --ok-soft: rgba(16, 185, 129, 0.14);
+  --rec: #f43f5e; --rec-soft: rgba(244, 63, 94, 0.16);
+  --glass: rgba(11, 14, 20, 0.86);
+  color-scheme: dark;
+}
+:root[data-theme="light"] {
+  --bg: #f4f7fb; --bg-elevated: #ffffff; --bg-card: #ffffff; --bg-inset: #f8fafd; --bg-hover: #eef3fa;
+  --border: #dde5f0; --border-strong: #c4d1e3;
+  --ink: #0f172a; --ink-secondary: #475569; --ink-muted: #64748b;
+  --accent: #0284c7; --accent-soft: rgba(2, 132, 199, 0.10);
+  --ok: #059669; --ok-soft: rgba(5, 150, 105, 0.12);
+  --rec: #e11d48; --rec-soft: rgba(225, 29, 72, 0.12);
+  --glass: rgba(244, 247, 251, 0.90);
+  color-scheme: light;
+}
+*, *::before, *::after { box-sizing: border-box; }
+body { margin: 0; font-family: var(--font-sans); font-size: 13.5px; background: var(--bg); color: var(--ink); line-height: 1.5; }
+code, pre, .mono { font-family: var(--font-mono); }
+.topbar {
+  position: sticky; top: 0; z-index: 30; background: var(--glass);
+  backdrop-filter: blur(12px); border-bottom: 1px solid var(--border);
+}
+.topbar-inner {
+  max-width: 1480px; margin: 0 auto; padding: 0.7rem 1.25rem;
+  display: flex; align-items: center; justify-content: space-between; gap: 0.8rem; flex-wrap: wrap;
+}
+.brand { display: flex; align-items: center; gap: 0.65rem; }
+.rec-pill {
+  display: inline-flex; align-items: center; gap: 0.4rem; padding: 0.22rem 0.62rem;
+  border-radius: 999px; font-size: 0.72rem; font-weight: 700; color: var(--rec);
+  background: var(--rec-soft); border: 1px solid rgba(244, 63, 94, 0.38);
+}
+.rec-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--rec); }
+.brand h1 { margin: 0; font-size: 1rem; font-weight: 700; }
+.pill {
+  display: inline-flex; align-items: center; padding: 0.2rem 0.55rem; border-radius: 999px;
+  font-size: 0.72rem; font-weight: 600; background: var(--bg-card); border: 1px solid var(--border); color: var(--ink-secondary);
+}
+.actions { display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap; }
+.btn {
+  appearance: none; border: 1px solid var(--border-strong); background: var(--bg-card); color: var(--ink);
+  font: inherit; font-size: 0.78rem; font-weight: 600; padding: 0.36rem 0.72rem; border-radius: 0.48rem; cursor: pointer;
+}
+.btn:hover { background: var(--bg-hover); border-color: var(--accent); }
+.btn.primary { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
+.btn.ok { background: var(--ok-soft); color: var(--ok); border-color: var(--ok); }
+.btn.sm { padding: 0.22rem 0.5rem; font-size: 0.72rem; }
+.layout {
+  max-width: 1480px; margin: 0 auto; padding: 1rem 1.25rem 2rem;
+  display: grid; grid-template-columns: minmax(290px, 1fr) minmax(300px, 1fr) minmax(360px, 1.15fr); gap: 1rem; align-items: start;
+}
+.panel { background: var(--bg-card); border: 1px solid var(--border); border-radius: 0.85rem; overflow: hidden; }
+.panel-head {
+  padding: 0.72rem 0.95rem; border-bottom: 1px solid var(--border); background: var(--bg-elevated);
+  display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap;
+}
+.panel-head h2 { margin: 0; font-size: 0.88rem; font-weight: 700; }
+.panel-body { padding: 0.85rem 0.95rem; }
+.el-list, .step-list { display: flex; flex-direction: column; gap: 0.4rem; max-height: 68vh; overflow-y: auto; }
+.el-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 0.5rem;
+  padding: 0.5rem 0.65rem; border-radius: 0.52rem; background: var(--bg-inset); border: 1px solid var(--border);
+}
+.el-meta { min-width: 0; }
+.el-id { font-weight: 700; font-size: 0.8rem; color: var(--ink); }
+.el-sub { font-size: 0.72rem; color: var(--ink-muted); }
+.el-btns { display: flex; gap: 0.32rem; flex-shrink: 0; }
+.quick-bar { display: flex; flex-wrap: wrap; gap: 0.42rem; margin-bottom: 0.85rem; }
+.step-item {
+  display: flex; align-items: center; justify-content: space-between; gap: 0.55rem;
+  padding: 0.48rem 0.68rem; border-radius: 0.5rem; background: var(--bg-inset); border: 1px solid var(--border);
+}
+.step-idx {
+  width: 22px; height: 22px; border-radius: 999px; display: grid; place-items: center; flex-shrink: 0;
+  font-size: 0.7rem; font-weight: 700; background: var(--accent-soft); color: var(--accent);
+}
+.step-op { font-weight: 700; color: var(--accent); font-size: 0.78rem; }
+.step-args { font-size: 0.74rem; color: var(--ink-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.toml-pre {
+  margin: 0; padding: 0.85rem; border-radius: 0.6rem; background: var(--bg-inset); border: 1px solid var(--border);
+  font-size: 0.76rem; line-height: 1.5; max-height: 68vh; overflow: auto; white-space: pre;
+}
+.toast {
+  margin-top: 0.6rem; padding: 0.45rem 0.7rem; border-radius: 0.45rem; font-size: 0.76rem;
+  background: var(--ok-soft); color: var(--ok); border: 1px solid rgba(16, 185, 129, 0.35); display: none;
+}
+@media (max-width: 1080px) { .layout { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="brand">
+      <span class="rec-pill"><span class="rec-dot"></span>REC</span>
+      <div>
+        <h1 data-zh="OpenPlaytest 交互式脚本录制台">OpenPlaytest Live Script Recorder</h1>
+        <div style="display:flex;gap:0.45rem;margin-top:0.15rem;flex-wrap:wrap">
+          <span class="pill mono" id="scene-pill">Scene: —</span>
+          <span class="pill mono" id="steps-pill">0 steps</span>
+        </div>
+      </div>
+    </div>
+    <div class="actions">
+      <button type="button" class="btn" id="refresh-btn" data-zh="同步状态">Sync</button>
+      <button type="button" class="btn" id="undo-btn" data-zh="撤销上一步">Undo</button>
+      <button type="button" class="btn" id="clear-btn" data-zh="清空">Clear</button>
+      <button type="button" class="btn ok" id="save-btn" data-zh="保存 TOML">Save TOML</button>
+      <button type="button" class="btn" id="lang-btn">中文</button>
+      <button type="button" class="btn" id="theme-btn">Light Mode</button>
+    </div>
+  </div>
+</header>
+
+<main class="layout">
+  <section class="panel">
+    <div class="panel-head">
+      <h2 data-zh="实时游戏元素（点击即录制）">Live Game Elements</h2>
+      <span class="pill mono" id="el-count">0</span>
+    </div>
+    <div class="panel-body">
+      <div class="el-list" id="el-list"></div>
+    </div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head">
+      <h2 data-zh="已录制步骤">Recorded Steps</h2>
+    </div>
+    <div class="panel-body">
+      <div class="quick-bar">
+        <button type="button" class="btn primary sm" data-quick="snapshot" data-zh="+ 截图快照">+ Snapshot</button>
+        <button type="button" class="btn sm" data-quick="wait" data-zh="+ 等待 0.5s">+ Wait 0.5s</button>
+        <button type="button" class="btn sm" data-quick="assert_scene" data-zh="+ 断言当前场景">+ Assert Scene</button>
+        <button type="button" class="btn sm" data-quick="assert_no_errors" data-zh="+ 断言无 P0 错误">+ Assert No P0</button>
+      </div>
+      <div class="step-list" id="step-list"></div>
+    </div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head">
+      <h2 data-zh="实时生成的 openplaytest.toml">Generated openplaytest.toml</h2>
+      <button type="button" class="btn sm" id="copy-toml-btn" data-zh="复制 TOML">Copy TOML</button>
+    </div>
+    <div class="panel-body">
+      <pre class="toml-pre mono" id="toml-preview"></pre>
+      <div class="toast mono" id="save-toast"></div>
+    </div>
+  </section>
+</main>
+
+<script>
+(() => {
+  const root = document.documentElement;
+  let lang = 'en';
+  let latestToml = '';
+  let lastStatus = null;
+  const $ = (id) => document.getElementById(id);
+
+  function syncLabels() {
+    const t = root.getAttribute('data-theme') || 'dark';
+    $('theme-btn').textContent = lang === 'zh' ? (t === 'light' ? '深色模式' : '浅色模式') : (t === 'light' ? 'Dark Mode' : 'Light Mode');
+    $('lang-btn').textContent = lang === 'zh' ? 'EN' : '中文';
+  }
+  function applyLang(next) {
+    lang = next === 'zh' ? 'zh' : 'en';
+    root.lang = lang === 'zh' ? 'zh-CN' : 'en';
+    document.querySelectorAll('[data-zh]').forEach((el) => {
+      if (el.dataset.en === undefined) el.dataset.en = el.textContent;
+      el.textContent = lang === 'zh' ? el.dataset.zh : el.dataset.en;
+    });
+    syncLabels();
+    if (lastStatus) renderStatus(lastStatus);
+  }
+  $('theme-btn').addEventListener('click', () => {
+    root.setAttribute('data-theme', root.getAttribute('data-theme') === 'light' ? 'dark' : 'light');
+    syncLabels();
+  });
+  $('lang-btn').addEventListener('click', () => applyLang(lang === 'zh' ? 'en' : 'zh'));
+
+  function flatten(nodes, out = []) {
+    for (const n of nodes || []) {
+      out.push(n);
+      flatten(n.children || [], out);
+    }
+    return out;
+  }
+
+  function renderStatus(data) {
+    lastStatus = data;
+    if (data.state) {
+      $('scene-pill').textContent = `Scene: ${data.state.scene || '—'}`;
+    }
+    const elements = flatten(data.elements || []);
+    $('el-count').textContent = String(elements.length);
+    const elList = $('el-list');
+    elList.innerHTML = '';
+    for (const el of elements) {
+      const target = el.id || el.name || el.text;
+      if (!target) continue;
+      const row = document.createElement('div');
+      row.className = 'el-row';
+      row.innerHTML = `<div class="el-meta"><div class="el-id mono"></div><div class="el-sub mono"></div></div><div class="el-btns"><button type="button" class="btn primary sm act-click">Click</button><button type="button" class="btn sm act-wait">Wait</button></div>`;
+      row.querySelector('.el-id').textContent = target;
+      row.querySelector('.el-sub').textContent = `[${el.role}] ${el.text || ''}`;
+      row.querySelector('.act-click').textContent = lang === 'zh' ? '点击录制' : 'Click';
+      row.querySelector('.act-wait').textContent = lang === 'zh' ? '等待' : 'Wait';
+      row.querySelector('.act-click').addEventListener('click', () => record({ op: 'click_element', target }));
+      row.querySelector('.act-wait').addEventListener('click', () => record({ op: 'wait_for_element', target, timeout_sec: 5.0 }));
+      elList.appendChild(row);
+    }
+
+    const steps = data.steps || [];
+    $('steps-pill').textContent = steps.length + (lang === 'zh' ? ' 步' : ' steps');
+    const stepList = $('step-list');
+    stepList.innerHTML = '';
+    steps.forEach((step, idx) => {
+      const item = document.createElement('div');
+      item.className = 'step-item';
+      const rest = Object.entries(step).filter(([k]) => k !== 'op').map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(' ');
+      item.innerHTML = `<div style="display:flex;align-items:center;gap:0.5rem;min-width:0"><span class="step-idx mono">${idx + 1}</span><span class="step-op mono"></span><span class="step-args mono"></span></div>`;
+      item.querySelector('.step-op').textContent = step.op || '';
+      item.querySelector('.step-args').textContent = rest;
+      stepList.appendChild(item);
+    });
+
+    latestToml = data.toml || '';
+    $('toml-preview').textContent = latestToml;
+  }
+
+  async function sync() {
+    const res = await fetch('/api/status');
+    renderStatus(await res.json());
+  }
+  async function record(payload) {
+    await fetch('/api/action', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    await sync();
+  }
+  document.querySelectorAll('[data-quick]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const q = btn.dataset.quick;
+      if (q === 'snapshot') record({ op: 'snapshot' });
+      else if (q === 'wait') record({ op: 'wait', seconds: 0.5 });
+      else if (q === 'assert_scene') record({ op: 'assert_scene' });
+      else if (q === 'assert_no_errors') record({ op: 'assert_no_errors', max_severity: 'P0' });
+    });
+  });
+  $('refresh-btn').addEventListener('click', sync);
+  $('undo-btn').addEventListener('click', async () => { await fetch('/api/undo', { method: 'POST' }); await sync(); });
+  $('clear-btn').addEventListener('click', async () => { await fetch('/api/clear', { method: 'POST' }); await sync(); });
+  $('copy-toml-btn').addEventListener('click', () => {
+    if (navigator.clipboard) navigator.clipboard.writeText(latestToml);
+    $('copy-toml-btn').textContent = lang === 'zh' ? '已复制 ✓' : 'Copied ✓';
+    setTimeout(() => { $('copy-toml-btn').textContent = lang === 'zh' ? '复制 TOML' : 'Copy TOML'; }, 1400);
+  });
+  $('save-btn').addEventListener('click', async () => {
+    const res = await fetch('/api/save', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    const d = await res.json();
+    const toast = $('save-toast');
+    toast.style.display = 'block';
+    toast.textContent = d.ok ? `Saved (${d.steps_count} steps): ${d.path}` : (d.error || 'Save failed');
+  });
+
+  const qLang = new URLSearchParams(window.location.search).get('lang');
+  applyLang(qLang === 'zh' || qLang === 'zh-CN' ? 'zh' : 'en');
+  sync();
+})();
+</script>
+</body>
+</html>

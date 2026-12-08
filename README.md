@@ -9,16 +9,18 @@
 
 **English** | [简体中文](https://github.com/heimixieb/OpenPlaytest/blob/main/README.zh-CN.md)
 
-**OpenPlaytest is an open-source, engine-independent automated QA harness for games. Start on Day 1 without a GPU.** The built-in demo, scripted CI regression, and MCP control through the semantic UI tree run without a GPU. A target game may still have its own rendering requirements.
+**OpenPlaytest is an open-source, engine-independent automated QA harness for games ("Playwright for Games"). Start on Day 1 without a GPU.** The built-in headless & 2D visual demos, Playwright-grade scripted CI regression, Visual Snapshot Diff, no-GPU LLM/VLM `agent` brain, multi-role cooperative stress, and 8-tool MCP control run out of the box with **zero core dependencies**.
 
-Optional **Lumine 2** integration adds a high-level vision agent that observes and interacts with your game.
+![OpenPlaytest v0.3.0 End-to-End Showcase](https://raw.githubusercontent.com/heimixieb/OpenPlaytest/main/docs/assets/showcase.gif)
+
+Optional **Lumine 2** integration adds a high-frequency (5 Hz vision → 30 Hz input) embodied vision agent when GPU compute is available.
 
 ## Why OpenPlaytest?
 
-- **Scripted CI Regression and MCP Control** — Run repeatable test flows in CI or use MCP to inspect game state and drive test builds through an L2 adapter.
-- **Dual-Side Blackbox and 30s Ring-Buffer Dashcam** — Correlate client and server logs and retain the footage leading up to a failure.
-- **Multi-Client Stress** — Exercise concurrent sessions in the same sandbox and group findings across clients.
-- **Regression Diff** — Compare baseline and candidate runs, review new and fixed findings, and gate CI on new regressions.
+- **Playwright-Grade Scripted DX & Live Tooling** — Auto-Wait (`wait_for_scene`, `wait_for_element`, `wait_for_panel`, `wait_for_state`), declarative assertions (`assert_no_errors`), step retries, live UI tree inspection (`openplaytest inspect --web`), and click-to-record script authoring (`openplaytest record --web` / `--from-repro`).
+- **Visual Snapshot Diff** — Zero-dependency pure-Python PNG pixel diffing (optional Pillow fast path) with dynamic HUD `--ignore-region` masks, crimson heatmaps, `--max-visual-diff` CI gate, and interactive Before/After split slider in `diff_report.html`.
+- **No-GPU `agent` Brain & Coding-Agent Repair Loop** — Autonomous 0.2–0.5 Hz exploration over OpenAI-compatible APIs (with safety keyword blocklist), one-click `openplaytest export --format agent-brief` (CLI + MCP), automated `openplaytest repro-verify`, and opt-in LLM triage strictly badged as unverified AI hypotheses.
+- **Dual-Side Blackbox, Multi-Role Cooperative Stress & 30s Dashcam** — Correlate client/server logs within ±5 s, coordinate heterogeneous multi-player roles (`host` + `guest`) via `SyncCoordinator` (`signal`/`wait_signal`), and retain 30 s ring-buffer replay clips.
 
 ---
 
@@ -27,9 +29,10 @@ Optional **Lumine 2** integration adds a high-level vision agent that observes a
 ```mermaid
 flowchart LR
     subgraph Brains["Pluggable Brains"]
-        B1["Scripted Patrol\n(5-min CI regression)"]
-        B2["MCP Server\n(Claude / Codex / Cursor)"]
-        B3["Optional Lumine 2 Driver\n(5Hz vision -> 30Hz input)"]
+        B1["Scripted Patrol v2\n(Auto-Wait + Assertions + Signals)"]
+        B2["AgentBrain (No-GPU)\n(OpenAI-Compatible LLM/VLM)"]
+        B3["MCP Server (8 Tools)\n(Claude / Codex / Cursor)"]
+        B4["Optional Lumine 2 Driver\n(5Hz vision -> 30Hz input)"]
     end
 
     subgraph Core["OpenPlaytest Harness"]
@@ -99,17 +102,34 @@ openplaytest validate my-game/openplaytest.toml
 
 Use Python 3.11+ for TOML configs or JSON on Python 3.10. `openplaytest validate` performs static **Config Validation** by default. Add `--json` for machine-readable diagnostics. For a **Plugin Runtime Check**, use `openplaytest validate --load-plugins my-game/openplaytest.toml` only with trusted configs and plugins. See the [Security Policy](https://github.com/heimixieb/OpenPlaytest/blob/main/SECURITY.md).
 
-The v0.2.1 wheel bundles `openplaytest.demos.buggy_demo`, so `openplaytest demo` and `openplaytest stress --demo` work immediately after installation. Run the demo twice to compare reports, then replay the recorded actions in dry-run mode.
+The v0.3.0 wheel bundles both the headless demo (`openplaytest.demos.buggy_demo`) and the zero-dependency `tkinter` 2D visual demo (`openplaytest.demos.visual_demo`), so every workflow works immediately after installation:
 
 ```bash
-openplaytest demo
+openplaytest demo                       # Headless synthetic L2 patrol (CI-ready)
+openplaytest demo --visual              # Zero-dep tkinter 2D visual TownSquare window
 openplaytest demo --out runs-candidate
-openplaytest diff runs runs-candidate --fail-on-new P0 --out runs/diff
+openplaytest diff runs runs-candidate --fail-on-new P0 --max-visual-diff 1.5 --out runs/diff
+openplaytest export runs --format agent-brief --out bug_brief.md
 openplaytest replay runs --dry-run
-openplaytest stress --demo --clients 3
+openplaytest record --from-repro runs --out recorded_patrol.toml
+openplaytest stress --coop-demo         # 2-role cooperative room/trade stress demo
 ```
 
-Open `runs/diff/diff_report.html` to inspect new and fixed findings. Pass a specific `repro.jsonl` to replay that clip. The demo intentionally produces findings.
+Inspect or click-record any live L2 game in a browser (zero dependencies):
+
+```bash
+openplaytest inspect --port 19731 --web
+openplaytest record --port 19731 --out openplaytest.toml --web
+```
+
+Verify a bug fix or run opt-in LLM triage (explicitly tagged as unverified AI hypotheses):
+
+```bash
+openplaytest repro-verify runs --config openplaytest.toml
+openplaytest triage runs --base-url http://127.0.0.1:11434/v1 --model qwen2.5:7b
+```
+
+Open `runs/diff/diff_report.html` to inspect new/fixed findings and drag the Visual Snapshot Diff slider. Pass a specific `repro.jsonl` to replay that clip. The demo intentionally produces findings.
 
 ### B. From a cloned repository (`git clone`)
 
@@ -182,17 +202,18 @@ Drop the reusable Action into any workflow to run playtests, enforce release gua
 
 | Target | Verification tier | Coverage and requirements |
 | :--- | :--- | :--- |
-| Built-in Demo, Multi-Client Stress, Diff, Replay, and Guardrail | **CI Verified** | Linux (`ubuntu-latest`) CI across Python 3.10–3.12 including isolated wheel installation smoke test; Windows manually verified. |
-| Godot 4.3 Headless L2 E2E | **CI Verified** | The `godot4-e2e` job exercises the L2 adapter against the headless sample project. |
+| Built-in Demo (Headless + Visual), Multi-Role Stress, Visual Diff, Inspect/Record, Export, Repro-Verify, Agent/Triage Mock Suite, and Guardrail | **CI Verified** | Linux (`ubuntu-latest`) CI across Python 3.10–3.12 including isolated wheel installation smoke test; Windows manually verified including headless Edge visual dashboard QA. |
+| Godot 4.3 Headless L2 E2E (`openplaytest-rpc/1.1`) | **CI Verified** | The `godot4-e2e` job exercises the L2 adapter against the headless sample project. |
 | Windows PrintWindow / VDD & Real 3D MMO Sandbox | **Manually Verified** | Requires the interactive `Default` desktop. GPU-rendered windows, especially DX9 clients, may return blank or unusable `PrintWindow` frames. The `ImageGrab` fallback can capture the window bounding box when the window is visible. The privacy default `allow_desktop_fallback=false` disables full-desktop fallback. |
-| Linux Xvfb + Wine + DXVK | **Manually Verified** | Benchmarked on Colab T4 + Xvfb. Install the system Xvfb, Wine, and DXVK packages for this runner. |
-| Unity L2 Adapter (`OpenPlaytestAdapter.cs`) | **Template / Best-Effort** | Full 8-method protocol template and sample controller. Headless execution is still pending in CI. |
-| Unreal Engine 5 L2 Adapter (`UOpenPlaytestAdapterSubsystem`) | **Template / Best-Effort** | Full C++ subsystem template. CI tests the Release Guardrail. A UE5 editor build is still pending in CI. |
+| Linux Xvfb + Wine + DXVK | **Manually Verified** | Benchmarked on Colab T4 + Xvfb. Live Colab L4/A100 Lumine 2 + Wine runs require paid GPU compute outside free CI. |
+| Unity L2 Adapter (`OpenPlaytestAdapter.cs`, `rpc/1.1`) | **Contract Verified / Template** | Full 8-method protocol + capability negotiation verified via static contract tests. Commercial Unity editor builds are not bundled in free CI. |
+| Unreal Engine 5 L2 Adapter (`UOpenPlaytestAdapterSubsystem`, `rpc/1.1`) | **Contract Verified / Template** | Full C++ subsystem template verified via static contract tests & Release Guardrail in CI. Commercial UE5 editor builds are not bundled in free CI. |
 
 ---
 
 ## Guides & Integration Walkthroughs
 
+- [Real 3D MMO Automated QA Case Study (Field Report)](https://github.com/heimixieb/OpenPlaytest/blob/main/docs/guides/real-3d-mmo-case-study.md)
 - [Lumine 2 integration and automated QA for autonomous game agents](https://github.com/heimixieb/OpenPlaytest/blob/main/docs/guides/lumine2-integration.md)
 - [Headless AI game testing with Python, Windows VDD, PrintWindow, and Xvfb + Wine](https://github.com/heimixieb/OpenPlaytest/blob/main/docs/guides/headless-python-game-testing.md)
 - [Godot 4 automated game testing with headless CI and a semantic UI tree](https://github.com/heimixieb/OpenPlaytest/blob/main/docs/guides/godot4-automated-testing.md)

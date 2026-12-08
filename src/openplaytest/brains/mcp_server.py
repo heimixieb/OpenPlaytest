@@ -5,10 +5,17 @@ from __future__ import annotations
 import base64
 import json
 import sys
+from pathlib import Path
 from typing import Any, TextIO
 
 from openplaytest.core.blackbox import DualSideBlackbox
 from openplaytest.core.capture import ScreenCapturer
+from openplaytest.core.exporter import (
+    EXPORT_FORMATS,
+    export_run,
+    render_agent_brief,
+    render_github_issue,
+)
 from openplaytest.types import DisplayRunner, GameAdapter, InputDriver
 
 _PROTOCOL_VERSION = "2024-11-05"
@@ -42,6 +49,25 @@ _TOOLS = [
     _tool("capture", "Capture the current game frame."),
     _tool("drain_findings", "Poll logs and return the current findings."),
     _tool("restart_client", "Restart the game client and reconnect the adapter."),
+    _tool(
+        "export_agent_brief",
+        "Export a structured Coding-Agent bug-fix brief from a completed patrol run "
+        "directory or live findings.",
+        {
+            "run_dir": {
+                "type": "string",
+                "description": (
+                    "Optional path to a patrol run directory or patrol_result.json. "
+                    "If omitted, exports live blackbox findings."
+                ),
+            },
+            "finding": {
+                "type": "string",
+                "description": "Optional finding fingerprint to filter.",
+            },
+            "format": {"type": "string", "enum": list(EXPORT_FORMATS), "default": "agent-brief"},
+        },
+    ),
 ]
 _TOOL_NAMES = {tool["name"] for tool in _TOOLS}
 
@@ -139,13 +165,28 @@ class PlaytestMCPServer:
         if name == "playtest_capture":
             return self._capture()
         if name == "playtest_drain_findings":
-            findings = []
-            if self.blackbox is not None:
-                self.blackbox.poll_logs()
-                for event in self.adapter.drain_errors():
-                    self.blackbox.ingest_event(event)
-                findings = [finding.to_dict() for finding in self.blackbox.findings()]
-            return _text_content({"findings": findings})
+            return _text_content({"findings": self._drain_findings()})
+        if name == "playtest_export_agent_brief":
+            fmt = args.get("format", "agent-brief")
+            run_dir = args.get("run_dir", "")
+            fingerprint = args.get("finding", "")
+            if fmt not in EXPORT_FORMATS:
+                raise ValueError(f"Unsupported export format: {fmt!r}")
+            if not isinstance(run_dir, str) or not isinstance(fingerprint, str):
+                raise ValueError("Expected run_dir and finding to be strings")
+            if run_dir:
+                markdown, _ = export_run(run_dir, fmt=fmt, finding_fingerprint=fingerprint or None)
+            else:
+                data = {
+                    "run_id": "live",
+                    "adapter_level": self.adapter.level.value,
+                    "brain_name": "mcp",
+                    "findings": self._drain_findings(),
+                    "live": True,
+                }
+                render = render_agent_brief if fmt == "agent-brief" else render_github_issue
+                markdown = render(data, Path("."), finding_fingerprint=fingerprint or None)
+            return _text_content({"format": fmt, "markdown": markdown})
         if name == "playtest_restart_client":
             if self.runner is None:
                 raise RuntimeError("Display runner is unavailable")
@@ -157,6 +198,14 @@ class PlaytestMCPServer:
                 result["isError"] = True
             return result
         raise ValueError(f"Unknown tool {name!r}")
+
+    def _drain_findings(self) -> list[dict[str, Any]]:
+        if self.blackbox is None:
+            return []
+        self.blackbox.poll_logs()
+        for event in self.adapter.drain_errors():
+            self.blackbox.ingest_event(event)
+        return [finding.to_dict() for finding in self.blackbox.findings()]
 
     def _capture(self) -> dict[str, Any]:
         if self.capturer is None:

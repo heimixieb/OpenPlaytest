@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from time import monotonic, sleep, time
@@ -47,6 +47,10 @@ class PatrolContext:
     output_dir: Path
     relogin_verified: bool = False
     vlm_judge: VLMVisualJudge | None = None
+    snapshots: dict[str, str] = field(default_factory=dict)
+    sync_coordinator: object | None = None
+    role_name: str = "default"
+    client_label: str = ""
 
     def drain_logs(self) -> None:
         self.blackbox.poll_logs()
@@ -68,6 +72,7 @@ class PatrolContext:
                 label = re.sub(r"[^a-zA-Z0-9_-]+", "_", save_label)
                 screenshot = self.output_dir / f"{label}.{frame.image_format}"
                 screenshot.write_bytes(frame.image_bytes)
+                self.snapshots[save_label] = screenshot.name
                 frame.meta["screenshot_path"] = str(screenshot)
 
         findings = self.sentinels.observe(frame=frame, state=state, active_input=active_input)
@@ -204,6 +209,7 @@ class PatrolOrchestrator:
         self.vlm_judge = vlm_judge
 
     def run(self) -> PatrolResult:
+        from openplaytest.brains.agent import AgentBrain
         from openplaytest.brains.lumine2 import Lumine2Brain
         from openplaytest.brains.scripted import ScriptedPatrolBrain
 
@@ -214,7 +220,12 @@ class PatrolOrchestrator:
         output_dir.mkdir(parents=True)
         brain = self.brain
         if brain is None:
-            brain = Lumine2Brain() if config.brain.kind == "lumine2" else ScriptedPatrolBrain()
+            if config.brain.kind == "lumine2":
+                brain = Lumine2Brain()
+            elif config.brain.kind == "agent":
+                brain = AgentBrain()
+            else:
+                brain = ScriptedPatrolBrain()
         runner = self.runner if self.runner is not None else build_runner(config.runner, full_config=config)
         adapter = self.adapter
         if adapter is None:
@@ -282,7 +293,18 @@ class PatrolOrchestrator:
                 steps=steps,
                 findings=list(context.blackbox.findings()),
                 telemetry=context.sentinels.telemetry_summary(),
+                snapshots=dict(context.snapshots),
             )
+            if config.triage.enabled and result.findings:
+                from openplaytest.core.triage import triage_findings
+
+                triage_items = triage_findings(
+                    result.findings, cfg=config.triage, base_dir=output_dir
+                )
+                by_fp = {item.fingerprint: item.to_dict() for item in triage_items}
+                for finding in result.findings:
+                    if finding.fingerprint in by_fp:
+                        finding.meta["triage"] = by_fp[finding.fingerprint]
             result.ok = result.p0_count == 0 and all(step.ok for step in steps)
             result.report_paths = ReportGenerator(config.report).generate(result, output_dir)
             return result

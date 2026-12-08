@@ -64,6 +64,12 @@ public sealed class OpenPlaytestAdapter : MonoBehaviour
     private sealed class Ping
     {
         public bool pong = true;
+        public string protocol_version = "1.1";
+        public string[] capabilities =
+        {
+            "get_state", "dump_ui", "invoke_action", "drain_errors",
+            "get_frame_stats", "reload_or_relogin", "shutdown",
+        };
         public int pid;
         public string engine = "unity";
         public double ts;

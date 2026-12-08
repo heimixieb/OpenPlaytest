@@ -3,23 +3,104 @@
 from __future__ import annotations
 
 import math
+import operator
+import re
+from collections.abc import Iterator
 from time import monotonic, sleep
 from typing import Any
 
 from openplaytest.brains.base import PatrolContext
-from openplaytest.types import ActionChunk30Hz, GameStateSnapshot, Severity, StepResult, UIElement
+from openplaytest.types import (
+    ActionChunk30Hz,
+    FindingCategory,
+    GameStateSnapshot,
+    Severity,
+    StepResult,
+    UIElement,
+)
+
+_ASSERTIONS = {"assert_scene", "assert_element_visible", "assert_no_errors"}
+_SEVERITIES = (Severity.P0, Severity.P1, Severity.P2, Severity.INFO)
+_MISSING = object()
+_LAST_RESULT_TEMPLATE = re.compile(r"\{last_result\.([^{}]+)\}")
+_SYNC_OPS = {"signal", "wait_signal"}
+_COMPARATORS = {
+    "eq": operator.eq,
+    "ne": operator.ne,
+    "gt": operator.gt,
+    "gte": operator.ge,
+    "lt": operator.lt,
+    "lte": operator.le,
+    "contains": operator.contains,
+}
 
 
-def _find_element(elements: list[UIElement], target: str) -> UIElement | None:
+def _find_element(
+    elements: list[UIElement], target: str, *, role: str | None = None, require_enabled: bool = True
+) -> UIElement | None:
     for element in elements:
         if not element.visible:
             continue
-        if element.enabled and target in (element.id, element.name, element.text):
+        if (
+            (element.enabled or not require_enabled)
+            and (role is None or element.role == role)
+            and target in (element.id, element.name, element.text)
+        ):
             return element
-        match = _find_element(element.children, target)
+        match = _find_element(element.children, target, role=role, require_enabled=require_enabled)
         if match is not None:
             return match
     return None
+
+
+def _poll(step: dict[str, Any], timeout: float = 5.0) -> Iterator[None]:
+    if step.get("timeout_sec") is not None:
+        timeout = float(step["timeout_sec"])
+    interval = float(step.get("poll_interval_sec", 0.1))
+    if not math.isfinite(timeout) or timeout < 0:
+        raise ValueError("timeout_sec must be finite and nonnegative")
+    if not math.isfinite(interval) or interval <= 0:
+        raise ValueError("poll_interval_sec must be finite and positive")
+    deadline = monotonic() + timeout
+    yield
+    while (remaining := deadline - monotonic()) > 0:
+        sleep(min(interval, remaining))
+        yield
+
+
+def _state_value(state: dict[str, Any], path: str) -> Any:
+    value: Any = state
+    for part in path.split("."):
+        if isinstance(value, dict) and part in value:
+            value = value[part]
+        elif isinstance(value, (list, tuple)) and part.isascii() and part.isdecimal():
+            index = int(part)
+            if index >= len(value):
+                return _MISSING
+            value = value[index]
+        else:
+            return _MISSING
+    return value
+
+
+def _resolve_last_result(value: Any, last_data: dict[str, Any]) -> Any:
+    if isinstance(value, dict):
+        return {key: _resolve_last_result(item, last_data) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_resolve_last_result(item, last_data) for item in value]
+    if not isinstance(value, str):
+        return value
+
+    whole = _LAST_RESULT_TEMPLATE.fullmatch(value)
+    if whole is not None:
+        resolved = _state_value(last_data, whole[1])
+        return value if resolved is _MISSING else resolved
+
+    def substitute(match: re.Match[str]) -> str:
+        resolved = _state_value(last_data, match[1])
+        return match[0] if resolved is _MISSING else str(resolved)
+
+    return _LAST_RESULT_TEMPLATE.sub(substitute, value)
 
 
 class ScriptedPatrolBrain:
@@ -27,25 +108,97 @@ class ScriptedPatrolBrain:
 
     def run(self, context: PatrolContext) -> list[StepResult]:
         results = []
-        for index, step in enumerate(context.config.brain.script_steps, start=1):
-            op = str(step.get("op") or step.get("kind") or "")
-            if op == "invoke_action":
-                op = "invoke"
-            label = step.get("label") or step.get("step_name")
-            if not label and (op != "click_element" or any(k in step for k in ("target", "id", "text"))):
-                label = step.get("name")
-            if not label and op == "invoke" and step.get("action"):
-                label = f"invoke:{step['action']}"
-            step_name = str(label or op)
+        last_data: dict[str, Any] = {}
+        for index, original in enumerate(context.config.brain.script_steps, start=1):
             started = monotonic()
-            context.recorder.record_action(op, dict(step))
+            step_name = str(original.get("op") or original.get("kind") or "")
             try:
-                outcome = self._execute(context, step, op, index, step_name)
+                coordinator = getattr(context, "sync_coordinator", None)
+                step = original
+                if coordinator is not None:
+                    step = coordinator.resolve_templates(original)
+                op = str(step.get("op") or step.get("kind") or "")
+                if op == "invoke_action":
+                    op = "invoke"
+                step_name = self._step_name(step, op)
+                if op == "signal" and coordinator is not None:
+                    step = dict(step)
+                    payload = _resolve_last_result(step.get("payload", {}), last_data)
+                    if not isinstance(payload, dict):
+                        raise ValueError("signal payload must be a dictionary")
+                    for key, path in step.get("from_last_data", {}).items():
+                        template = path if "{" in path else f"{{last_result.{path}}}"
+                        payload[key] = _resolve_last_result(template, last_data)
+                    step["payload"] = payload
+                context.recorder.record_action(op, dict(step))
+                outcome = self._run_step(context, step, op, index, step_name)
             except Exception as exc:
                 outcome = StepResult(step_name, False, 0.0, str(exc))
             outcome.elapsed_sec = monotonic() - started
             results.append(outcome)
+            last_data = outcome.data
         return results
+
+    @staticmethod
+    def _step_name(step: dict[str, Any], op: str) -> str:
+        label = step.get("label") or step.get("step_name")
+        target_keys = ("target", "id", "text")
+        if op == "wait_for_panel":
+            target_keys = ("panel", "target")
+        target_ops = {"click_element", "wait_for_element", "assert_element_visible", "wait_for_panel"}
+        name_is_target = op in target_ops and not any(key in step for key in target_keys)
+        if not label and not name_is_target and op not in _SYNC_OPS:
+            label = step.get("name")
+        suffix = None
+        if op == "invoke":
+            suffix = step.get("action") or None
+        elif op in {"wait_for_scene", "assert_scene"}:
+            suffix = step.get("scene")
+            if suffix is None:
+                suffix = step.get("pattern")
+        elif op in {"wait_for_element", "assert_element_visible"}:
+            suffix = step.get("target") or step.get("id") or step.get("name") or step.get("text")
+        elif op == "wait_for_panel":
+            suffix = step.get("panel") or step.get("target") or step.get("name")
+        elif op == "wait_for_state":
+            suffix = step.get("path")
+        elif op in _SYNC_OPS:
+            suffix = step.get("name") or step.get("signal")
+        return str(label or (f"{op}:{suffix}" if suffix is not None else op))
+
+    def _run_step(
+        self, context: PatrolContext, step: dict[str, Any], op: str, index: int, step_name: str
+    ) -> StepResult:
+        retries = int(step.get("retries", 0))
+        if retries < 0:
+            raise ValueError("retries must be nonnegative")
+        for attempt in range(1, retries + 2):
+            try:
+                outcome = self._execute(context, step, op, index, step_name)
+            except Exception as exc:
+                outcome = StepResult(step_name, False, 0.0, str(exc))
+            if outcome.ok or attempt > retries:
+                break
+            sleep(float(step.get("retry_delay_sec", 0.2)))
+
+        if retries:
+            outcome.data["attempts"] = attempt
+        if not outcome.ok and op in _ASSERTIONS and step.get("record_finding", False):
+            recorder = getattr(context.blackbox, "record_finding", None)
+            if callable(recorder):
+                recorder(
+                    Severity.P1,
+                    FindingCategory.ASSERTION_FAILED,
+                    step_name,
+                    "scripted",
+                    outcome.detail or f"Assertion failed: {step_name}",
+                    screenshot_path=outcome.screenshot_path,
+                )
+        if not outcome.ok and step.get("continue_on_error", False):
+            outcome.data.update(continued_on_error=True, error=outcome.detail)
+            outcome.ok = True
+            outcome.detail = f"Soft failure: {outcome.detail}"
+        return outcome
 
     def _execute(
         self, context: PatrolContext, step: dict[str, Any], op: str, index: int, step_name: str
@@ -56,9 +209,38 @@ class ScriptedPatrolBrain:
         state: GameStateSnapshot | None = None
         save_label = None
 
+        if op in _SYNC_OPS:
+            coordinator = getattr(context, "sync_coordinator", None)
+            if coordinator is None:
+                return StepResult(step_name, False, 0.0, "No SyncCoordinator attached to context")
+            name = step.get("name") or step.get("signal")
+            if not isinstance(name, str) or not name:
+                return StepResult(step_name, False, 0.0, f"{op} requires a signal name")
+            if op == "signal":
+                event = coordinator.emit(
+                    name,
+                    step.get("payload", {}),
+                    sender=getattr(context, "client_label", ""),
+                    role=getattr(context, "role_name", ""),
+                )
+            else:
+                timeout = float(step.get("timeout_sec", 30.0))
+                event = coordinator.wait(name, timeout_sec=timeout)
+                if event is None:
+                    detail = f"Timed out waiting for signal {name!r} after {timeout:.2f}s"
+                    return StepResult(step_name, False, 0.0, detail)
+            data = {
+                "signal": name,
+                "payload": event.payload,
+                "sender": event.sender,
+                "role": event.role,
+            }
+            return StepResult(step_name, True, 0.0, data=data)
         if op == "wait_ready":
-            timeout = float(step.get("timeout_sec", context.config.runner.ready_timeout_sec))
-            ok = context.adapter.connect(timeout_sec=timeout)
+            timeout = step.get("timeout_sec")
+            if timeout is None:
+                timeout = context.config.runner.ready_timeout_sec
+            ok = context.adapter.connect(timeout_sec=float(timeout))
             detail = "" if ok else "Adapter did not become ready"
         elif op == "get_state":
             state = context.adapter.get_state()
@@ -67,6 +249,14 @@ class ScriptedPatrolBrain:
             data = {"elements": [element.to_dict() for element in context.adapter.dump_ui()]}
         elif op == "click_element":
             data = self._click_element(context, step)
+        elif op in {"wait_for_scene", "assert_scene"}:
+            ok, detail, state = self._check_scene(context, step, wait=op == "wait_for_scene")
+        elif op in {"wait_for_element", "assert_element_visible"}:
+            ok, detail, data = self._check_element(context, step, wait=op == "wait_for_element")
+        elif op == "wait_for_panel":
+            ok, detail, state = self._wait_for_panel(context, step)
+        elif op == "wait_for_state":
+            ok, detail, state, data = self._wait_for_state(context, step)
         elif op == "invoke":
             data = context.adapter.invoke_action(str(step["action"]), step.get("params", {}))
         elif op == "move_keys":
@@ -78,7 +268,7 @@ class ScriptedPatrolBrain:
         elif op == "restart_client_and_verify":
             result = context.verify_relogin()
             ok, detail, data = result.ok, result.detail, result.data
-        elif op != "assert_no_p0":
+        elif op not in {"assert_no_p0", "assert_no_errors"}:
             return StepResult(step_name, False, 0.0, f"Unknown scripted operation {op!r}")
 
         if data.get("ok") is False:
@@ -90,20 +280,142 @@ class ScriptedPatrolBrain:
         if op == "assert_no_p0":
             ok = all(finding.severity != Severity.P0 for finding in context.blackbox.findings())
             detail = "" if ok else "P0 finding detected"
+        elif op == "assert_no_errors":
+            ok, detail = self._assert_no_errors(context, step)
         screenshot = (frame.meta.get("screenshot_path") if frame is not None else None) or (
-            str(data["screenshot_path"]) if isinstance(data, dict) and data.get("screenshot_path") else None
+            str(data["screenshot_path"])
+            if isinstance(data, dict) and data.get("screenshot_path")
+            else None
         )
         if op == "snapshot" and screenshot is None:
             ok, detail = False, "No frame captured"
         return StepResult(step_name, ok, 0.0, detail, screenshot_path=screenshot, data=data)
 
+    @staticmethod
+    def _check_scene(
+        context: PatrolContext, step: dict[str, Any], *, wait: bool
+    ) -> tuple[bool, str, GameStateSnapshot]:
+        scene, pattern = step.get("scene"), step.get("pattern")
+        if scene is None and pattern is None:
+            raise ValueError("A scene or pattern is required")
+        regex = re.compile(pattern) if pattern is not None else None
+        for _ in _poll(step) if wait else (None,):
+            state = context.adapter.get_state()
+            if (scene is not None and state.scene == scene) or (
+                regex is not None and regex.search(state.scene) is not None
+            ):
+                return True, "", state
+        expected = []
+        if scene is not None:
+            expected.append(repr(scene))
+        if pattern is not None:
+            expected.append(f"pattern {pattern!r}")
+        prefix = "Timed out waiting for scene" if wait else "Expected scene"
+        return False, f"{prefix} {' or '.join(expected)}; last observed {state.scene!r}", state
+
+    @staticmethod
+    def _check_element(
+        context: PatrolContext, step: dict[str, Any], *, wait: bool
+    ) -> tuple[bool, str, dict[str, Any]]:
+        target = step.get("target") or step.get("id") or step.get("name") or step.get("text")
+        if not target:
+            raise ValueError("A UI element target is required")
+        if wait:
+            desired = step.get("state", "visible")
+        else:
+            desired = "visible" if step.get("visible", True) else "hidden"
+        if desired not in {"visible", "hidden"}:
+            raise ValueError("Element state must be 'visible' or 'hidden'")
+        role = step.get("role")
+        visible = desired == "visible"
+        require_enabled = visible and step.get("require_enabled", False)
+        for _ in _poll(step) if wait else (None,):
+            element = _find_element(
+                context.adapter.dump_ui(), str(target), role=role, require_enabled=require_enabled
+            )
+            if (element is not None) == visible:
+                return True, "", {"element": element.to_dict()} if element is not None else {}
+        prefix = "Timed out waiting for" if wait else "Expected"
+        role_detail = f" with role {role!r}" if role is not None else ""
+        enabled_detail = " and enabled" if require_enabled else ""
+        detail = f"{prefix} element {target!r}{role_detail} to be {desired}{enabled_detail}"
+        return False, detail, {}
+
+    @staticmethod
+    def _wait_for_panel(
+        context: PatrolContext, step: dict[str, Any]
+    ) -> tuple[bool, str, GameStateSnapshot]:
+        panel = step.get("panel") or step.get("target") or step.get("name")
+        if not panel:
+            raise ValueError("wait_for_panel requires a panel")
+        open_panel = bool(step.get("open", True))
+        for _ in _poll(step):
+            state = context.adapter.get_state()
+            if (panel in state.active_panels) == open_panel:
+                return True, "", state
+        desired = "open" if open_panel else "closed"
+        detail = f"Timed out waiting for panel {panel!r} to be {desired}; "
+        return False, f"{detail}last active panels: {state.active_panels!r}", state
+
+    @staticmethod
+    def _wait_for_state(
+        context: PatrolContext, step: dict[str, Any]
+    ) -> tuple[bool, str, GameStateSnapshot, dict[str, Any]]:
+        path = step.get("path")
+        if not isinstance(path, str) or not path:
+            raise ValueError("wait_for_state requires a state path")
+        keys = [key for key in (*_COMPARATORS, "exists", "equals") if key in step]
+        if len(keys) != 1:
+            raise ValueError("wait_for_state requires exactly one comparator")
+        key = keys[0]
+        expected = step[key]
+        compare = _COMPARATORS.get("eq" if key == "equals" else key)
+        if key == "exists" and not isinstance(expected, bool):
+            raise ValueError("The exists comparator requires a boolean")
+        for _ in _poll(step):
+            state = context.adapter.get_state()
+            actual = _state_value(state.to_dict(), path)
+            data = {"path": path, "value": None if actual is _MISSING else actual}
+            if compare is None:
+                matches = (actual is not _MISSING) == expected
+            else:
+                try:
+                    matches = actual is not _MISSING and compare(actual, expected)
+                except TypeError:
+                    matches = False
+            if matches:
+                return True, "", state, data
+        observed = "<missing>" if actual is _MISSING else repr(actual)
+        detail = f"Timed out waiting for {path!r} {key} {expected!r}; last value: {observed}"
+        return False, detail, state, data
+
+    @staticmethod
+    def _assert_no_errors(context: PatrolContext, step: dict[str, Any]) -> tuple[bool, str]:
+        max_severity = step.get("max_severity", "P0")
+        threshold = Severity[max_severity]
+        context.drain_logs()
+        severities = _SEVERITIES[: _SEVERITIES.index(threshold) + 1]
+        titles = [
+            finding.title for finding in context.blackbox.findings() if finding.severity in severities
+        ]
+        if titles:
+            detail = f"{len(titles)} finding(s) at {max_severity} or higher: {', '.join(titles)}"
+            return False, detail
+        return True, ""
+
     def _click_element(self, context: PatrolContext, step: dict[str, Any]) -> dict[str, Any]:
         target = step.get("target") or step.get("id") or step.get("name") or step.get("text")
         if not target:
             raise ValueError("click_element requires a target")
-        element = _find_element(context.adapter.dump_ui(), str(target))
+        timeout = step.get("timeout_sec")
+        auto_wait = timeout is not None and float(timeout) > 0
+        for _ in _poll(step) if auto_wait else (None,):
+            element = _find_element(context.adapter.dump_ui(), str(target))
+            if element is not None:
+                break
         if element is None:
-            raise ValueError(f"No visible, enabled UI element matches {target!r}")
+            detail = f"No visible, enabled UI element matches {target!r}"
+            raise ValueError(f"Timed out: {detail}" if auto_wait else detail)
         if element.id:
             try:
                 result = context.adapter.invoke_action("click", {"target_id": element.id})

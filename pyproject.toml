@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "openplaytest"
-version = "0.2.1"
+version = "0.3.0"
 description = "Playwright for Games: virtual-display & headless AI playtesting harness with semantic UI tree, dual-side blackbox, ring-buffer replay, MCP, and Lumine 2."
 readme = "README.md"
 license = { text = "Apache-2.0" }
@@ -56,6 +56,7 @@ where = ["src"]
 [tool.setuptools.package-data]
 openplaytest = [
     "py.typed",
+    "core/report_assets/*",
     "adapters/godot4/*",
     "adapters/unity/*",
     "adapters/unreal5/*",

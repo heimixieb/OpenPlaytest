@@ -4,6 +4,22 @@ All notable changes to **OpenPlaytest** will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-08
+
+### Added
+
+- **Visual Snapshot Diff (`core/visual_diff.py`, `openplaytest diff --max-visual-diff --ignore-region`)**: Zero-dependency pure-Python PNG decoder/encoder (with optional Pillow fast path), `changed_pct` / RMSE / dynamic HUD `ignore_regions` masking, crimson diff heatmap generation (`visual_diffs/*_diff.png`), CI visual regression gate, and interactive **Before / After Split Slider**, **Diff Heatmap**, and **Side-by-Side** comparison views inside `diff_report.html`.
+- **No-GPU Autonomous Exploration Brain (`brains/agent.py`, `brain.kind = "agent"`)**: Shares a new zero-dependency stdlib OpenAI-compatible client (`core/llm_client.py`) with `core/vlm_judge.py`. Explores games at 0.2–0.5 Hz via `get_state` + `dump_ui` + optional keyframes, maintains visited memory, enforces `max_llm_calls` budgets, and blocks dangerous keywords (`delete`, `logout`, `purchase`, `pay`, `充值`, `注销`) by default.
+- **Playwright-Grade Scripted Patrol v2 (`brains/scripted.py`)**: Auto-Wait (`wait_for_scene`, `wait_for_element`, `wait_for_panel`, `wait_for_state` with dot-path comparators), declarative assertions (`assert_scene`, `assert_element_visible`, `assert_no_errors`), step-level `retries` / `retry_delay_sec` / `timeout_sec` / `continue_on_error`, and cross-client `signal` / `wait_signal` primitives.
+- **Developer Probe & Recorder Tooling (`openplaytest inspect`, `openplaytest record`)**: Live terminal semantic UI tree inspection, filtering, TOML locator snippet generation, live `invoke_action` testing, repro-trace-to-TOML extraction (`--from-repro`), and zero-dependency local Web UIs (`--web`) for both visual inspection and click-to-record authoring.
+- **Coding-Agent Repair Loop (`openplaytest export`, `playtest_export_agent_brief`, `openplaytest repro-verify`)**: Export deduplicated findings with ordered reproduction steps, client stacks, ±5s correlated server logs, and verification commands as `agent-brief` or `github-issue` Markdown (CLI + 8th MCP tool); replay recorded traces against candidate builds to produce explicit `VERIFIED_FIXED` / `STILL_REPRODUCING` / `INCONCLUSIVE` verdicts.
+- **Multi-Role Cooperative Stress (`core/sync.py`, `MultiClientOrchestrator v2`, `openplaytest stress --coop-demo`)**: Process-local `SyncCoordinator` (`signal` / `wait_signal` + `{signals.<name>.<key>}` payload templating), heterogeneous `[[multi_client.roles]]` supporting both scripted and `agent` roles, shared-room actions in `buggy_demo.py`, and Role Matrix + Cross-Client Sync Signal Timeline in `stress_report.html`.
+- **Opt-In Pluggable LLM Defect Triage (`core/triage.py`, `openplaytest triage`, `[triage]`)**: Default-off (`enabled = false`) defect triage producing structured suspected root causes and fix suggestions strictly badged `AI Hypothesis — Requires Developer Verification` in JSON, Markdown, and collapsible `report.html` cards.
+- **`openplaytest-rpc/1.1` Capability Negotiation**: `ping` returns `protocol_version: "1.1"` and `capabilities: [...]` across Python, Godot 4, Unity, and Unreal Engine 5 adapters with `L2AdapterClient.supports(...)` and 100% backward compatibility with `1.0` servers.
+- **Zero-Dep 2D Visual Demo (`openplaytest demo --visual`, `openplaytest.demos.visual_demo`)**: Bundled `tkinter` 2D TownSquare RPG demo showing live AI clicks, visual grey-screen glitches, wall-stuck states, and FPS/memory HUD over `openplaytest-rpc/1.1` (with automatic `--headless` fallback).
+- **Modular Report Asset Architecture (`core/report_assets/`)**: Extracted shared Observatory Dark/Light tokens, CSS, JS, and Web UI assets out of `report.py` / `stress_report.py` / `diff_report.py` into `package-data` while preserving 100% offline single-file HTML outputs.
+- **Documentation & Showcase Media**: Embedded end-to-end showcase animation (`docs/assets/showcase.gif`), added bilingual [Real 3D MMO QA Case Study](docs/guides/real-3d-mmo-case-study.md), and published all four Simplified Chinese engine guides (`docs/zh-CN/guides/*.md`) with mutual EN/ZH links.
+
 ## [0.2.1] - 2026-12-08
 
 ### Added

@@ -124,6 +124,11 @@ func _dispatch(line: String) -> Dictionary:
 		"ping":
 			return _reply(id, {
 				"pong": true, "pid": OS.get_process_id(), "engine": "godot4",
+				"protocol_version": "1.1",
+				"capabilities": [
+					"get_state", "dump_ui", "invoke_action", "drain_errors",
+					"get_frame_stats", "reload_or_relogin", "shutdown",
+				],
 				"ts": Time.get_unix_time_from_system(),
 			})
 		"get_state":

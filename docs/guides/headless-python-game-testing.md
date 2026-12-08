@@ -1,5 +1,7 @@
 # Headless AI Game Testing with Python (Windows VDD, PrintWindow, Xvfb+Wine & Custom Plugins)
 
+**English** | [简体中文](../zh-CN/guides/headless-python-game-testing.md)
+
 OpenPlaytest can launch a test build, capture frames, and collect failure evidence from a Python-driven patrol. Use Python 3.11+ for the TOML examples. The capture and plugin settings below require the v0.2.0 implementation.
 
 ```bash

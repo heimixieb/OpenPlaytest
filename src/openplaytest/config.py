@@ -90,7 +90,7 @@ class AdapterConfig:
 
 @dataclass(slots=True)
 class BrainConfig:
-    kind: str = "scripted"  # "scripted" | "mcp" | "lumine2"
+    kind: str = "scripted"  # "scripted" | "mcp" | "lumine2" | "agent"
     script_steps: list[dict[str, Any]] = field(default_factory=list)
     lumine2_base_url: str = "http://127.0.0.1:8000"
     lumine2_model: str = "Lumine2"
@@ -119,6 +119,37 @@ class VLMConfig:
 
 
 @dataclass(slots=True)
+class AgentConfig:
+    base_url: str = "http://127.0.0.1:11434/v1"
+    model: str = "gpt-4o-mini"
+    api_key: str = ""
+    api_key_env: str = "OPENAI_API_KEY"
+    goal: str = (
+        "Explore scenes, interact with UI elements, and uncover crashes or gameplay bugs."
+    )
+    hz: float = 0.3
+    max_steps: int = 40
+    max_llm_calls: int = 30
+    timeout_sec: float = 30.0
+    send_screenshot: bool = True
+    forbidden_keywords: list[str] = field(
+        default_factory=lambda: ["delete", "logout", "purchase", "buy", "pay", "充值", "注销"]
+    )
+
+
+@dataclass(slots=True)
+class TriageConfig:
+    enabled: bool = False
+    base_url: str = "http://127.0.0.1:11434/v1"
+    model: str = "gpt-4o-mini"
+    api_key: str = ""
+    api_key_env: str = "OPENAI_API_KEY"
+    timeout_sec: float = 30.0
+    max_calls: int = 10
+    send_screenshot: bool = False
+
+
+@dataclass(slots=True)
 class PlaytestConfig:
     project_name: str = "UntitledGame"
     runner: RunnerConfig = field(default_factory=RunnerConfig)
@@ -129,6 +160,8 @@ class PlaytestConfig:
     report: ReportConfig = field(default_factory=ReportConfig)
     vlm_judge: VLMConfig = field(default_factory=VLMConfig)
     capture: CaptureConfig = field(default_factory=CaptureConfig)
+    agent: AgentConfig = field(default_factory=AgentConfig)
+    triage: TriageConfig = field(default_factory=TriageConfig)
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> PlaytestConfig:
@@ -154,6 +187,8 @@ class PlaytestConfig:
             brain=BrainConfig(**brain_raw),
             report=ReportConfig(**report_raw),
             vlm_judge=VLMConfig(**vlm_judge_raw),
+            agent=AgentConfig(**dict(raw.get("agent", {}))),
+            triage=TriageConfig(**dict(raw.get("triage", {}))),
         )
 
 
@@ -190,4 +225,21 @@ def load_config(path: str | Path) -> PlaytestConfig:
         cfg.vlm_judge.enabled = True
     elif vlm_enabled in {"0", "false", "no", "off"}:
         cfg.vlm_judge.enabled = False
+    if (agent_base_url := os.environ.get("OPENPLAYTEST_AGENT_BASE_URL")) is not None:
+        cfg.agent.base_url = agent_base_url
+    if (agent_model := os.environ.get("OPENPLAYTEST_AGENT_MODEL")) is not None:
+        cfg.agent.model = agent_model
+    if (agent_api_key := os.environ.get("OPENPLAYTEST_AGENT_API_KEY")) is not None:
+        cfg.agent.api_key = agent_api_key
+    if (triage_base_url := os.environ.get("OPENPLAYTEST_TRIAGE_BASE_URL")) is not None:
+        cfg.triage.base_url = triage_base_url
+    if (triage_model := os.environ.get("OPENPLAYTEST_TRIAGE_MODEL")) is not None:
+        cfg.triage.model = triage_model
+    if (triage_api_key := os.environ.get("OPENPLAYTEST_TRIAGE_API_KEY")) is not None:
+        cfg.triage.api_key = triage_api_key
+    triage_enabled = os.environ.get("OPENPLAYTEST_TRIAGE_ENABLED", "").strip().lower()
+    if triage_enabled in {"1", "true", "yes", "on"}:
+        cfg.triage.enabled = True
+    elif triage_enabled in {"0", "false", "no", "off"}:
+        cfg.triage.enabled = False
     return cfg

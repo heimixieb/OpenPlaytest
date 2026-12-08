@@ -1,5 +1,7 @@
 # Unreal Engine 5 Automated QA & Release Guardrail
 
+**English** | [简体中文](../zh-CN/guides/unreal5-automated-qa.md)
+
 Use the Unreal Engine 5 L2 adapter to inspect UMG widget trees, invoke game actions, and collect errors from test builds. Use Python 3.11+ for the generated TOML config.
 
 ## Scaffold and compile the test plugin

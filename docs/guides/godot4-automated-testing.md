@@ -1,5 +1,7 @@
 # Automated Game Testing for Godot 4 (Headless CI & Semantic UI Tree)
 
+**English** | [简体中文](../zh-CN/guides/godot4-automated-testing.md)
+
 Run deterministic UI patrols against a Godot 4 project through the L2 semantic adapter. The bundled TownSquare sample runs with Godot 4.3 available as `godot4` on PATH. Use Python 3.11+ for TOML.
 
 ## Run the Godot 4 headless sample

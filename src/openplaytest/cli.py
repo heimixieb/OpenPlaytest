@@ -104,15 +104,17 @@ def _demo(args: argparse.Namespace) -> int:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
     token = secrets.token_urlsafe(24)
+    demo_module = "openplaytest.demos.visual_demo" if getattr(args, "visual", False) else "openplaytest.demos.buggy_demo"
+    step_pause = 0.65 if getattr(args, "visual", False) else 0.2
     cfg = PlaytestConfig.from_dict(
         {
-            "project_name": "TownSquare Demo",
+            "project_name": "TownSquare Visual Demo" if getattr(args, "visual", False) else "TownSquare Demo",
             "runner": {
                 "cwd": str(output_dir),
                 "client_cmd": [
                     sys.executable,
                     "-m",
-                    "openplaytest.demos.buggy_demo",
+                    demo_module,
                     "--port",
                     str(port),
                     "--client-log",
@@ -135,15 +137,17 @@ def _demo(args: argparse.Namespace) -> int:
             "sentinels": {"stuck_seconds": 1.0},
             "brain": {
                 "script_steps": [
-                    {"op": "wait", "seconds": 0.2},
+                    {"op": "wait", "seconds": step_pause},
+                    {"op": "invoke", "action": "open_bag"},
+                    {"op": "wait", "seconds": step_pause},
                     {"op": "invoke", "action": "open_buggy_panel"},
                     {"op": "invoke", "action": "send_unknown_rpc"},
-                    {"op": "wait", "seconds": 0.2},
+                    {"op": "wait", "seconds": step_pause},
                     {"op": "invoke", "action": "reset_scene"},
                     {"op": "invoke", "action": "walk_into_wall"},
                     {"op": "move_keys", "keys": ["w"], "seconds": 1.4},
                     {"op": "invoke", "action": "leak_memory"},
-                    {"op": "wait", "seconds": 0.2},
+                    {"op": "wait", "seconds": step_pause},
                 ],
             },
             "report": {"output_dir": str(output_dir)},
@@ -291,11 +295,35 @@ def _summarize(args: argparse.Namespace) -> int:
     return 0 if passed else 1
 
 
+def _export(args: argparse.Namespace) -> int:
+    from openplaytest.core.exporter import export_run
+
+    markdown, out = export_run(
+        args.target,
+        fmt=args.format,
+        finding_fingerprint=args.finding,
+        out_path=args.out,
+        config_hint=args.config,
+    )
+    if out is None:
+        print(markdown, end="")
+    else:
+        print(f"Exported          {out}")
+    return 0
+
+
 def _diff(args: argparse.Namespace) -> int:
     from openplaytest.ci_summary import append_github_step_summary
     from openplaytest.core.diff import compare_runs, render_diff_markdown, write_diff_bundle
 
-    diff = compare_runs(args.baseline, args.candidate, fail_on_new=args.fail_on_new)
+    diff = compare_runs(
+        args.baseline,
+        args.candidate,
+        fail_on_new=args.fail_on_new,
+        max_visual_diff_pct=args.max_visual_diff,
+        ignore_regions=args.ignore_region or None,
+        heatmap_dir=(args.out / "visual_diffs") if args.out is not None else None,
+    )
     paths = {}
     if args.out is not None:
         paths = write_diff_bundle(diff, args.out, title=args.title)
@@ -318,6 +346,153 @@ def _diff(args: argparse.Namespace) -> int:
                 handle.write(f"diff-json={paths['json']}\n")
     print(f"Gate              {diff.verdict}")
     return 0 if diff.passed else 1
+
+
+def _inspect(args: argparse.Namespace) -> int:
+    from openplaytest.core.inspector import InspectorWebServer, format_ui_tree, inspect_snapshot
+    from openplaytest.types import UIElement
+
+    adapter = L2AdapterClient(args.host, args.port, args.token)
+    if not adapter.connect():
+        print(f"Could not connect to the adapter on {args.host}:{args.port}", file=sys.stderr)
+        return 1
+    try:
+        if args.web:
+            server = InspectorWebServer(adapter, host="127.0.0.1", port=args.web_port)
+            server.start()
+            print(f"Inspector Web UI  {server.url}", flush=True)
+            try:
+                server.serve_forever()
+            finally:
+                server.stop()
+            return 0
+
+        invoke_params = json.loads(args.params) if args.params else {}
+        if not isinstance(invoke_params, dict):
+            raise ValueError("--params must decode to a JSON object")
+        snapshot = inspect_snapshot(
+            adapter,
+            filter_keyword=args.filter,
+            role=args.role,
+            visible_only=args.visible_only,
+            max_depth=args.max_depth,
+            invoke_action=args.invoke,
+            invoke_params=invoke_params,
+        )
+        if args.json:
+            print(json.dumps(snapshot, indent=2, ensure_ascii=False))
+            return 0
+        state = snapshot["state"]
+        print(f"Scene             {state.get('scene') or '—'}")
+        print(
+            f"Protocol          v{snapshot.get('protocol_version', '1.0')} "
+            f"({len(snapshot.get('capabilities', []))} capabilities)"
+        )
+        print(f"Elements          {snapshot['matched_elements']}/{snapshot['total_elements']}")
+        elements = [UIElement.from_dict(node) for node in snapshot["filtered_elements"]]
+        tree = format_ui_tree(elements, color=args.color)
+        if tree:
+            print(tree)
+        if args.invoke and snapshot.get("invoke_result") is not None:
+            print(f"Invoke result     {json.dumps(snapshot['invoke_result'], ensure_ascii=False)}")
+        if args.locators and snapshot.get("locators"):
+            print("\n# Suggested TOML locators")
+            for target, snippets in snapshot["locators"].items():
+                print(f"# --- {target} ---")
+                print(snippets["click_element"])
+        return 0
+    finally:
+        adapter.close()
+
+
+def _record(args: argparse.Namespace) -> int:
+    from openplaytest.core.recorder import (
+        LiveRecorderSession,
+        RecorderWebServer,
+        record_from_repro,
+    )
+
+    if args.from_repro is not None:
+        _, steps, source = record_from_repro(
+            args.from_repro,
+            out_path=args.out,
+            project_name=args.project_name,
+            port=args.port,
+        )
+        print(f"Source            {source}")
+        print(f"Steps             {len(steps)}")
+        print(f"Saved             {args.out}")
+        return 0
+
+    adapter = L2AdapterClient(args.host, args.port, args.token)
+    if not adapter.connect():
+        print(f"Could not connect to the adapter on {args.host}:{args.port}", file=sys.stderr)
+        return 1
+    session = LiveRecorderSession(
+        adapter,
+        project_name=args.project_name,
+        host=args.host,
+        port=args.port,
+        out_path=args.out,
+    )
+    try:
+        if args.web:
+            server = RecorderWebServer(session, host="127.0.0.1", port=args.web_port)
+            server.start()
+            print(f"Recorder Web UI   {server.url}", flush=True)
+            try:
+                server.serve_forever()
+            finally:
+                server.stop()
+            return 0
+
+        status = session.poll_state()
+        print(f"Connected         {args.host}:{args.port} (scene={status['state'].get('scene') or '—'})")
+        print("Commands: click <target> | invoke <action> [json] | snap [label] | wait <sec> | assert_scene | undo | save | quit")
+        while True:
+            try:
+                raw = input("record> ").strip()
+            except EOFError:
+                break
+            if not raw:
+                continue
+            parts = raw.split(maxsplit=2)
+            cmd = parts[0].lower()
+            if cmd in {"quit", "exit", "q"}:
+                break
+            if cmd == "save":
+                saved = session.save()
+                print(f"Saved ({len(session.steps)} steps): {saved}")
+            elif cmd == "undo":
+                res = session.undo()
+                print(f"Undo -> {len(res['steps'])} step(s)")
+            elif cmd == "click" and len(parts) >= 2:
+                res = session.record_action({"op": "click_element", "target": parts[1]})
+                print(f"click_element -> ok={res['ok']} ({len(res['steps'])} steps)")
+            elif cmd == "invoke" and len(parts) >= 2:
+                params = json.loads(parts[2]) if len(parts) >= 3 else {}
+                res = session.record_action({"op": "invoke", "action": parts[1], "params": params})
+                print(f"invoke -> ok={res['ok']} ({len(res['steps'])} steps)")
+            elif cmd in {"snap", "snapshot"}:
+                payload = {"op": "snapshot"}
+                if len(parts) >= 2:
+                    payload["label"] = parts[1]
+                res = session.record_action(payload)
+                print(f"snapshot -> {len(res['steps'])} steps")
+            elif cmd == "wait":
+                sec = float(parts[1]) if len(parts) >= 2 else 1.0
+                res = session.record_action({"op": "wait", "seconds": sec})
+                print(f"wait {sec}s -> {len(res['steps'])} steps")
+            elif cmd == "assert_scene":
+                res = session.record_action({"op": "assert_scene"})
+                print(f"assert_scene -> {len(res['steps'])} steps")
+            else:
+                print(f"Unknown command: {raw}")
+        saved = session.save()
+        print(f"Saved             {saved} ({len(session.steps)} steps)")
+        return 0
+    finally:
+        adapter.close()
 
 
 def _replay(args: argparse.Namespace) -> int:
@@ -381,10 +556,15 @@ def _stress(args: argparse.Namespace) -> int:
     from openplaytest.core.multi_client import (
         MultiClientConfig,
         MultiClientOrchestrator,
+        build_coop_demo_stress_config,
         build_demo_stress_config,
     )
 
-    if args.demo or args.config_path is None:
+    if args.coop_demo:
+        base_cfg, multi_cfg = build_coop_demo_stress_config(
+            output_dir=args.out or Path("runs/coop-stress")
+        )
+    elif args.demo or args.config_path is None:
         base_cfg, multi_cfg = build_demo_stress_config(
             output_dir=args.out or Path("runs/stress"),
             clients=args.clients or 3,
@@ -448,7 +628,59 @@ def _guardrail(args: argparse.Namespace) -> int:
     return 0 if clean else 1
 
 
+def _repro_verify(args: argparse.Namespace) -> int:
+    from openplaytest.core.repro_verify import (
+        STATUS_STILL_REPRODUCING,
+        STATUS_VERIFIED_FIXED,
+        verify_reproduction,
+    )
+
+    result = verify_reproduction(
+        args.baseline,
+        args.config,
+        finding_fingerprint=args.finding,
+        out_dir=args.out,
+    )
+    rows = [
+        ("Verdict", result.status),
+        ("Finding", f"[{result.finding_severity}] {result.finding_title} ({result.finding_fingerprint})"),
+        ("Steps replayed", result.steps_replayed),
+        ("Elapsed", f"{result.elapsed_sec:.2f}s"),
+        ("Detail", result.detail),
+    ]
+    for label, value in rows:
+        print(f"{label:<17} {value}")
+    for name, path in sorted(result.report_paths.items()):
+        print(f"{name:<17} {path}")
+    if result.status == STATUS_VERIFIED_FIXED:
+        return 0
+    if result.status == STATUS_STILL_REPRODUCING:
+        return 1
+    return 2
+
+
+def _triage(args: argparse.Namespace) -> int:
+    from openplaytest.config import TriageConfig
+    from openplaytest.core.triage import triage_run
+
+    cfg = TriageConfig(
+        enabled=True,
+        base_url=args.base_url,
+        model=args.model,
+        api_key=args.api_key,
+        max_calls=args.max_calls,
+        send_screenshot=args.send_screenshot,
+    )
+    payload = triage_run(args.target, cfg=cfg, out_dir=args.out)
+    print(f"Disclaimer        {payload['disclaimer']}")
+    print(f"Triaged           {len(payload['items'])} finding(s)")
+    for name, path in sorted((payload.get("report_paths") or {}).items()):
+        print(f"{name:<17} {path}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
+    from openplaytest.core.exporter import EXPORT_FORMATS
     from openplaytest.scaffold import SUPPORTED_ENGINES
 
     parser = argparse.ArgumentParser(prog="openplaytest", description=__doc__)
@@ -457,6 +689,11 @@ def main(argv: list[str] | None = None) -> int:
 
     demo = commands.add_parser("demo", help="Run the synthetic L2 patrol")
     demo.add_argument("--out", type=Path, default=Path("runs"))
+    demo.add_argument(
+        "--visual",
+        action="store_true",
+        help="Launch the zero-dependency tkinter 2D visual TownSquare window",
+    )
     demo.set_defaults(handler=_demo)
 
     run = commands.add_parser("run", help="Run a patrol from a TOML or JSON config")
@@ -510,6 +747,16 @@ def main(argv: list[str] | None = None) -> int:
     summarize.add_argument("--append-step-summary", action="store_true")
     summarize.set_defaults(handler=_summarize)
 
+    export = commands.add_parser("export", help="Export a patrol run as Markdown")
+    export.add_argument("target", type=Path, help="Path to patrol_result.json or a runs directory")
+    export.add_argument("--format", choices=EXPORT_FORMATS, default="agent-brief")
+    export.add_argument("--finding", default=None, help="Optional finding fingerprint to export")
+    export.add_argument("--out", type=Path, default=None, help="Optional output Markdown file")
+    export.add_argument(
+        "--config", default="openplaytest.toml", help="Config path hint for verification command"
+    )
+    export.set_defaults(handler=_export)
+
     diff = commands.add_parser("diff", help="Compare two runs and evaluate a regression gate")
     diff.add_argument(
         "baseline", type=Path, help="Baseline patrol_result.json, stress_result.json, or runs dir"
@@ -527,8 +774,55 @@ def main(argv: list[str] | None = None) -> int:
         help="Output directory for diff_report.html, diff_summary.md, diff_result.json",
     )
     diff.add_argument("--title", default="OpenPlaytest Regression Diff")
+    diff.add_argument(
+        "--max-visual-diff",
+        type=float,
+        default=None,
+        help="Optional visual regression threshold (max allowed changed pixel percentage)",
+    )
+    diff.add_argument(
+        "--ignore-region",
+        action="append",
+        default=[],
+        help="Dynamic HUD ignore box as x,y,w,h (pixels or 0..1 normalized); repeatable",
+    )
     diff.add_argument("--append-step-summary", action="store_true")
     diff.set_defaults(handler=_diff)
+
+    inspect_cmd = commands.add_parser("inspect", help="Inspect a live L2 game's semantic UI tree")
+    inspect_cmd.add_argument("--host", default="127.0.0.1")
+    inspect_cmd.add_argument("--port", type=int, default=19731)
+    inspect_cmd.add_argument("--token", default="")
+    inspect_cmd.add_argument("--filter", default="", help="Substring filter for id/name/text/role")
+    inspect_cmd.add_argument("--role", default="", help="Filter by UI role (e.g. button, panel)")
+    inspect_cmd.add_argument("--visible-only", action="store_true")
+    inspect_cmd.add_argument("--max-depth", type=int, default=6)
+    inspect_cmd.add_argument("--invoke", default=None, help="Optional action to invoke live")
+    inspect_cmd.add_argument("--params", default="{}", help="JSON params for --invoke")
+    inspect_cmd.add_argument("--locators", action="store_true", help="Print TOML locator snippets")
+    inspect_cmd.add_argument("--color", action="store_true", help="Enable ANSI color output")
+    inspect_cmd.add_argument("--json", action="store_true")
+    inspect_cmd.add_argument("--web", action="store_true", help="Launch local zero-dep Web probe UI")
+    inspect_cmd.add_argument("--web-port", type=int, default=0, help="Local Web UI port (0 = auto)")
+    inspect_cmd.set_defaults(handler=_inspect)
+
+    record_cmd = commands.add_parser(
+        "record", help="Record or extract a runnable openplaytest.toml script"
+    )
+    record_cmd.add_argument(
+        "--from-repro",
+        type=Path,
+        default=None,
+        help="Extract script steps from a repro.jsonl file or run directory",
+    )
+    record_cmd.add_argument("--out", type=Path, default=Path("openplaytest.toml"))
+    record_cmd.add_argument("--project-name", default="Recorded Playtest")
+    record_cmd.add_argument("--host", default="127.0.0.1")
+    record_cmd.add_argument("--port", type=int, default=19731)
+    record_cmd.add_argument("--token", default="")
+    record_cmd.add_argument("--web", action="store_true", help="Launch local Web click recorder UI")
+    record_cmd.add_argument("--web-port", type=int, default=0, help="Local Web UI port (0 = auto)")
+    record_cmd.set_defaults(handler=_record)
 
     replay = commands.add_parser("replay", help="Replay actions from a reproduction trace")
     replay.add_argument("target", type=Path, help="Path to repro.jsonl or clip/runs directory")
@@ -547,12 +841,44 @@ def main(argv: list[str] | None = None) -> int:
     )
     stress.add_argument("config_path", nargs="?", type=Path, default=None)
     stress.add_argument("--demo", action="store_true", help="Run against the bundled demo game")
+    stress.add_argument(
+        "--coop-demo",
+        action="store_true",
+        help="Run the 2-role cooperative room/trade demo (host + guest)",
+    )
     stress.add_argument("--clients", type=int, default=None, help="Number of concurrent clients")
     stress.add_argument("--out", type=Path, default=None, help="Output directory")
     stress.add_argument("--stagger", type=float, default=None, help="Launch stagger in seconds")
     stress.add_argument("--no-barrier", action="store_true", help="Disable start sync barrier")
     stress.add_argument("--base-port", type=int, default=None, help="Fixed starting loopback port")
     stress.set_defaults(handler=_stress)
+
+    repro_verify = commands.add_parser(
+        "repro-verify",
+        help="Replay a recorded defect trace and verify whether it is fixed or still reproducing",
+    )
+    repro_verify.add_argument(
+        "baseline", type=Path, help="Baseline patrol_result.json or runs directory"
+    )
+    repro_verify.add_argument(
+        "--config", type=Path, required=True, help="Patrol config to run against the candidate build"
+    )
+    repro_verify.add_argument("--finding", default=None, help="Target finding fingerprint")
+    repro_verify.add_argument("--out", type=Path, default=None, help="Output directory")
+    repro_verify.set_defaults(handler=_repro_verify)
+
+    triage = commands.add_parser(
+        "triage",
+        help="Run pluggable LLM defect triage (outputs AI Hypotheses requiring verification)",
+    )
+    triage.add_argument("target", type=Path, help="Patrol run directory or patrol_result.json")
+    triage.add_argument("--out", type=Path, default=None, help="Optional output directory")
+    triage.add_argument("--base-url", default="http://127.0.0.1:11434/v1")
+    triage.add_argument("--model", default="gpt-4o-mini")
+    triage.add_argument("--api-key", default="")
+    triage.add_argument("--max-calls", type=int, default=10)
+    triage.add_argument("--send-screenshot", action="store_true")
+    triage.set_defaults(handler=_triage)
 
     args = parser.parse_args(argv)
     try:

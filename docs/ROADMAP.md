@@ -56,13 +56,19 @@
 - [x] Add timeout and error checks to `verify_relogin`.
 - [x] Add `openplaytest validate --load-plugins` for opt-in plugin runtime checks.
 
-## Phase 5 — Visual Regression, No-GPU Exploration & Multi-Agent Playtesting (`v0.3.0+`)
+## Phase 5 — Visual Regression, No-GPU Exploration & Multi-Agent Playtesting (`v0.3.0`, Completed ✅)
 
-- [ ] **Visual Snapshot Diff** — Highlight pixel differences between baseline and candidate screenshots and add a side-by-side comparison slider to `diff_report.html`.
-- [ ] **Lightweight No-GPU LLM/VLM Exploration Brain** — Add an `agent` brain that explores using the L2 UI tree and keyframes without requiring a GPU.
-- [ ] **Multi-Agent Cooperative Playtesting** — Use multiple AI players to test party, trade, combat, and reconnect flows together.
-- [ ] **Playwright-grade DX** — Add auto-wait and declarative assertions (`wait_for_scene`, `wait_for_element`, `assert_no_errors`), plus `openplaytest inspect`, `openplaytest record`, and `openplaytest export --format agent-brief`.
-- [ ] Negotiate `openplaytest-rpc` capabilities via `capabilities` in the `ping` response.
-- [ ] Split the report templates currently in `core/report.py`.
-- [ ] Publish Chinese engine integration guides.
-- [ ] Produce a 30–60 second showcase video or GIF using footage from a real rendered game.
+- [x] **Visual Snapshot Diff** — Highlight pixel differences between baseline and candidate screenshots (`core/visual_diff.py` pure-Python + optional Pillow fast path, `--ignore-region`, `--max-visual-diff`) and add interactive Before/After split slider, diff heatmap, and side-by-side comparison views to `diff_report.html`.
+- [x] **Lightweight No-GPU LLM/VLM Exploration Brain** — Add `AgentBrain` (`brain.kind = "agent"`) sharing a zero-dep OpenAI-compatible client (`core/llm_client.py`), exploring via L2 UI tree + keyframes with visited memory and safety blocklist.
+- [x] **Multi-Agent & Multi-Role Cooperative Playtesting** — Add `SyncCoordinator` (`signal`/`wait_signal` + payload templating), heterogeneous `[[multi_client.roles]]`, `openplaytest stress --coop-demo`, and Role/Sync Timeline in `stress_report.html`.
+- [x] **Playwright-grade DX** — Add auto-wait and declarative assertions (`wait_for_scene`, `wait_for_element`, `wait_for_panel`, `wait_for_state`, `assert_scene`, `assert_element_visible`, `assert_no_errors`, retries), `openplaytest inspect [--web]`, `openplaytest record [--from-repro|--web]`, `openplaytest export --format agent-brief|github-issue` (+ MCP `playtest_export_agent_brief`), `openplaytest repro-verify`, and opt-in `openplaytest triage`.
+- [x] Negotiate `openplaytest-rpc/1.1` capabilities via `capabilities` in the `ping` response across Python, Godot 4, Unity, and Unreal Engine 5.
+- [x] Split report templates out of `core/report.py` / `stress_report.py` / `diff_report.py` into `core/report_assets/`.
+- [x] Publish bilingual [Real 3D MMO QA Case Study](guides/real-3d-mmo-case-study.md) and all four Chinese engine integration guides.
+- [x] Bundle a zero-dep `tkinter` 2D visual demo (`openplaytest demo --visual`) and produce the end-to-end showcase animation (`docs/assets/showcase.gif`).
+
+## Phase 6 — Future Ecosystem & Cloud Runners (`v0.4.0+`)
+
+- [ ] Self-hosted Windows/GPU CI runners for Unity/UE5 editor builds and live Lumine 2 + Wine + DXVK benchmarks.
+- [ ] Optional perceptual SSIM / layout-tree structural diffing alongside pixel diffs.
+- [ ] Community adapter packages (Cocos Creator, Bevy, Love2D, HTML5/WebGL canvas).

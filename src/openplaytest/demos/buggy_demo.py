@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -22,10 +25,30 @@ _CLICK_ACTIONS = {
 }
 
 
+@contextmanager
+def _room_file_lock(path: Path) -> Iterator[None]:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.with_suffix(path.suffix + ".lock").open("a+b") as stream:
+        if os.name == "nt":
+            import msvcrt
+
+            stream.seek(0)
+            msvcrt.locking(stream.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(stream.fileno(), fcntl.LOCK_EX)
+        yield
+
+
 class TownSquare:
-    def __init__(self, client_log: Path, server_log: Path) -> None:
+    def __init__(
+        self, client_log: Path, server_log: Path, shared_room_file: Path | None = None
+    ) -> None:
         self.client_log = client_log
         self.server_log = server_log
+        self.shared_room_file = shared_room_file
+        self.room: dict[str, Any] = {}
         self.lock = threading.Lock()
         self.done = threading.Event()
         self.errors: list[LogEvent] = []
@@ -97,6 +120,8 @@ class TownSquare:
         if action == "click":
             action = _CLICK_ACTIONS.get(str(params.get("target_id", "")))
         with self.lock:
+            if action in ("create_room", "join_room", "trade_item"):
+                return self._room_action(action, params)
             if action == "open_buggy_panel":
                 self.active_panels = ["BuggyJournal"]
                 self.synthetic_rgb = (130, 130, 130)
@@ -125,6 +150,39 @@ class TownSquare:
                 return {"ok": False, "detail": "Unknown action or click target"}
             return {"ok": True, "detail": str(action)}
 
+    def _room_action(self, action: str, params: dict[str, Any]) -> dict[str, Any]:
+        path = self.shared_room_file
+        if path is None:
+            return self._update_room(action, params)
+
+        with _room_file_lock(path):
+            if action != "create_room":
+                self.room = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+            result = self._update_room(action, params)
+            if result["ok"]:
+                pending = path.with_suffix(path.suffix + ".tmp")
+                pending.write_text(json.dumps(self.room), encoding="utf-8")
+                pending.replace(path)
+            return result
+
+    def _update_room(self, action: str, params: dict[str, Any]) -> dict[str, Any]:
+        if action == "create_room":
+            room_id = params.get("room_id") or "room-101"
+            self.room = {"room_id": room_id, "host_ready": True, "members": ["host"], "trades": []}
+            return {"ok": True, "detail": action, "room_id": room_id}
+
+        room_id = self.room.get("room_id")
+        requested_room = params.get("room_id", room_id if action == "trade_item" else None)
+        if room_id is None or room_id != requested_room:
+            return {"ok": False, "detail": "Room not found"}
+        if action == "join_room":
+            members = self.room["members"]
+            members.append(params.get("player", "guest"))
+            return {"ok": True, "detail": action, "room_id": room_id, "members": list(members)}
+        trades = self.room["trades"]
+        trades.append(params.get("item", "sword"))
+        return {"ok": True, "detail": action, "room_id": room_id, "trades": list(trades)}
+
     def drain_errors(self, _params: dict[str, Any]) -> dict[str, Any]:
         with self.lock:
             errors, self.errors = self.errors, []
@@ -144,12 +202,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--token", default=os.environ.get("OPENPLAYTEST_ADAPTER_TOKEN", ""))
     parser.add_argument("--client-log", type=Path, default=Path("runs/demo-client.log"))
     parser.add_argument("--server-log", type=Path, default=Path("runs/demo-server.log"))
+    parser.add_argument("--shared-room-file", type=Path, default=None)
     args = parser.parse_args(argv)
     for log in (args.client_log, args.server_log):
         log.parent.mkdir(parents=True, exist_ok=True)
         log.touch()
 
-    game = TownSquare(args.client_log, args.server_log)
+    game = TownSquare(args.client_log, args.server_log, shared_room_file=args.shared_room_file)
     server = L2AdapterServer(
         port=args.port,
         token=args.token,

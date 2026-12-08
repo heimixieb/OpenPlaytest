@@ -104,7 +104,7 @@ class AdapterTests(unittest.TestCase):
 
 
 class MCPServerTests(unittest.TestCase):
-    def test_initialize_lists_seven_tools_and_handles_read_calls(self) -> None:
+    def test_initialize_lists_eight_tools_and_handles_read_calls(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             server_log = Path(directory) / "server.log"
             server_log.write_text("[ERROR] rpc ignored\n", encoding="utf-8")
@@ -133,7 +133,7 @@ class MCPServerTests(unittest.TestCase):
             self.assertEqual(initialized["serverInfo"]["name"], "openplaytest")
             self.assertIn("tools", initialized["capabilities"])
             tools = request("tools/list")["tools"]
-            self.assertEqual(len(tools), 7)
+            self.assertEqual(len(tools), 8)
             self.assertEqual(
                 {tool["name"] for tool in tools},
                 {
@@ -144,6 +144,7 @@ class MCPServerTests(unittest.TestCase):
                     "playtest_capture",
                     "playtest_drain_findings",
                     "playtest_restart_client",
+                    "playtest_export_agent_brief",
                 },
             )
             self.assertEqual(call("playtest_get_state")["scene"], "l0_blackbox")
