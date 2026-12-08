@@ -1,41 +1,48 @@
 # Contributing to OpenPlaytest
 
-Thank you for helping build **OpenPlaytest** (*Playwright for Games*)!
+Thank you for your interest in contributing to **OpenPlaytest**! We welcome bug reports, engine adapters, sentinel improvements, documentation fixes, and pull requests.
 
 ## Development Setup
 
-OpenPlaytest's core has **zero mandatory runtime dependencies** and supports **Python 3.10+**.
+OpenPlaytest has a **zero-dependency Python 3.10+ core**. Development tooling (`pytest`, `ruff`) is installed via the `dev` extra:
 
 ```bash
-git clone https://github.com/<your-org>/OpenPlaytest.git
+git clone https://github.com/heimixieb/OpenPlaytest.git
 cd OpenPlaytest
 python -m pip install -e ".[dev]"
 ```
 
-## Local Quality Gate
+## Verification Checklist Before Opening a PR
 
-Before opening a Pull Request, please ensure all checks pass:
+Run these checks locally before pushing:
 
 ```bash
-# 1. Lint
+# 1. Lint & style (Ruff)
 ruff check src tests examples deploy
 
-# 2. Full unit + integration test suite
+# 2. Full test suite (pytest & stdlib unittest)
+python -m pytest -v
 python -m unittest discover -s tests -v
 
-# 3. End-to-end demo & HTML dashboard generation
-python -m openplaytest.cli demo --out runs
+# 3. End-to-end synthetic demo & multi-client stress smoke
+openplaytest demo --out runs/local-demo
+openplaytest stress --demo --clients 2 --out runs/local-stress
 
-# 4. Environment check
-python -m openplaytest.cli doctor
+# 4. Release guardrail check
+openplaytest guardrail src/openplaytest/adapters/godot4   # expected exit 1 (adapter detected)
 ```
 
-## Architecture Boundaries
+If you modify any interactive HTML dashboard (`core/report.py`, `core/stress_report.py`, `core/diff_report.py`), visually verify the generated HTML in a real browser across both **Dark** and **Light** themes and include screenshots in your PR.
 
-- **Core must stay zero-dependency**: Optional packages (`Pillow`, `mss`, `mcp`, `httpx`, `ffmpeg`) must always be lazily imported with clean stdlib fallbacks.
-- **Zero proprietary game assets**: Never commit commercial game binaries, private RPC tables, or copyrighted scripts. Keep all adapters generic (`L0`, Godot 4, Unity, Unreal, Pygame, etc.).
-- **HTML Dashboard UI (`src/openplaytest/core/report.py`)**: Keep the report single-file, self-contained, accessible, XSS-safe (`html.escape`), and visually verified in both Dark and Light themes.
+## Architecture & Core Principles
 
-## Adding a New Engine Adapter (L2)
+1. **Zero mandatory third-party dependencies in core**: Optional integrations (`pillow`, `mss`, `mcp`, `httpx`, `imageio`) must degrade gracefully when absent.
+2. **Engine adapters must remain shipping-safe**: Every L2 adapter template (`godot4`, `unity`, `unreal5`) must bind strictly to `127.0.0.1`, require a shared token, compile out of release/shipping builds, and have matching detection rules in `src/openplaytest/guardrail.py`.
+3. **Protocol parity**: New engine adapters should implement all 8 `openplaytest-rpc/1.0` methods documented in [docs/PROTOCOL.md](docs/PROTOCOL.md).
+4. **Intended use**: Contributions must stay focused on automated game QA, CI regression testing, and developer-owned or authorized sandboxes.
 
-See [docs/PROTOCOL.md](docs/PROTOCOL.md) for the 8 minimal JSON-RPC primitives (`ping`, `get_state`, `dump_ui`, `invoke_action`, `drain_errors`, etc.). Place new engine templates under `src/openplaytest/adapters/<engine>/` with a `README.md` and release-build guard (`#if DEVELOPMENT_BUILD` / `OS.has_feature("debug")`).
+## Pull Request Process
+
+- Keep PRs focused and well-scoped with unit/integration tests for new behavior.
+- Update `CHANGELOG.md` under `## [Unreleased]` for user-visible features or fixes.
+- Use the repository PR template when submitting your change.

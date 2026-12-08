@@ -1,20 +1,24 @@
-# Security & Responsible Use Policy
+# Security Policy
 
-## Intended Use
+## Supported Versions
 
-**OpenPlaytest** is strictly intended for:
-- Game developers and QA engineers testing their own games or authorized sandboxes
-- Automated CI/CD regression pipelines and local/cloud playtest harnesses
-- Academic and open-source game AI research
+Security fixes are applied to the latest `main` branch and the newest release tag.
 
-OpenPlaytest must **not** be used to automate, bot, cheat, or violate the Terms of Service of live third-party multiplayer games.
+## Security Model & Guardrails
 
-## Guardrails
+OpenPlaytest is designed strictly for **developer-owned game QA, CI regression pipelines, and authorized local/sandbox environments**:
 
-- **Loopback + Ephemeral Token**: L2 Semantic UI Tree adapters bind only to `127.0.0.1` and authenticate requests with an ephemeral token.
-- **Release Guardrail**: Run `openplaytest guardrail <shipping_build_dir>` in CI to verify no debug hooks or playtest adapters leak into production releases.
-- **OS-Level Input Isolation**: When running OS-level input drivers (such as Lumine 2 on Windows), always run inside a dedicated Virtual Display, VM, or headless Linux container (`Xvfb + Wine + DXVK`).
+- **Loopback-only RPC**: All L2 engine adapters (`godot4`, `unity`, `unreal5`) bind exclusively to `127.0.0.1` (never `0.0.0.0`) and require a per-run shared secret (`OPENPLAYTEST_ADAPTER_TOKEN`).
+- **Compile-out Shipping Protection**: Adapters are gated behind debug/non-shipping flags (`#if !UE_BUILD_SHIPPING`, `DEVELOPMENT_BUILD`, `OS.is_debug_build()`) and require an explicit opt-in environment variable (`OPENPLAYTEST_ADAPTER_ENABLED=1`).
+- **Release Guardrail (`openplaytest guardrail`)**: Built-in static scanner to block accidental inclusion of test adapters, debug ports, or harness tokens in release/shipping artifacts before distribution.
+- **No Anti-Cheat Bypass or Unauthorized Automation**: OpenPlaytest must never be used to automate, scrape, or violate the Terms of Service of third-party live online games.
 
 ## Reporting a Vulnerability
 
-Please report security issues privately via GitHub Security Advisories instead of opening a public issue.
+If you discover a security vulnerability (for example, an accidental network exposure in an adapter template, command injection in a runner, or a Release Guardrail bypass):
+
+1. **Do not** open a public GitHub issue with exploit details.
+2. Report it privately using GitHub Security Advisories: `https://github.com/heimixieb/OpenPlaytest/security/advisories/new`.
+3. Include affected files, reproduction steps, and potential impact.
+
+We aim to acknowledge reports within 72 hours and publish a fix promptly once verified.

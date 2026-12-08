@@ -662,6 +662,27 @@ details.finding[open] > summary .chevron { transform: rotate(90deg); }
   padding: 0.2rem 0.45rem;
   text-align: center;
 }
+.dashcam-video-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  flex-shrink: 0;
+}
+.dashcam-video {
+  display: block;
+  width: 220px;
+  max-width: 100%;
+  height: 124px;
+  background: #000;
+  border: 1px solid var(--border-strong);
+  border-radius: 0.5rem;
+  object-fit: cover;
+}
+.dashcam-video-cap {
+  font-size: 0.69rem;
+  color: var(--ink-muted);
+  font-weight: 600;
+}
 .artifact-links {
   display: flex;
   flex-direction: column;
@@ -1204,11 +1225,14 @@ def _render_evidence(finding: Finding, output: Path) -> str:
         return ""
 
     thumb_html = ""
+    video_html = ""
+    poster_attr = ""
     links = []
     if shot:
         href = escape(_artifact_href(shot, output), quote=True)
         shot_name = escape(Path(shot).name)
         if Path(shot).suffix.lower() in {".png", ".jpg", ".jpeg", ".webp", ".gif"}:
+            poster_attr = f' poster="{href}"'
             thumb_html = (
                 f'<button type="button" class="thumb-btn" data-lightbox-src="{href}" '
                 f'data-lightbox-title="{escape(finding.title, quote=True)} · {shot_name}">'
@@ -1228,13 +1252,22 @@ def _render_evidence(finding: Finding, output: Path) -> str:
         )
     if video:
         href = escape(_artifact_href(str(video), output), quote=True)
+        video_name = escape(Path(str(video)).name)
+        video_html = (
+            '<div class="dashcam-video-wrap">'
+            f'<video class="dashcam-video" controls preload="metadata" playsinline{poster_attr}>'
+            f'<source src="{href}" type="video/mp4">'
+            "</video>"
+            f'<span class="dashcam-video-cap">Inline Dashcam · {video_name}</span>'
+            "</div>"
+        )
         links.append(
             f'<a class="artifact-link" href="{href}" target="_blank" rel="noopener">'
-            f"Dashcam Video (replay.mp4)</a>"
+            f"Dashcam Video ({video_name})</a>"
         )
 
     return (
-        f'<div class="evidence-row">{thumb_html}'
+        f'<div class="evidence-row">{thumb_html}{video_html}'
         f'<div class="artifact-links">'
         f'<span class="repro-title">Dashcam Evidence &amp; Artifacts</span>'
         f'<div class="artifact-links-row">{"".join(links)}</div>'

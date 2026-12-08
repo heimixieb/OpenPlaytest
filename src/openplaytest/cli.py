@@ -46,6 +46,45 @@ def _run(args: argparse.Namespace) -> int:
     return 0 if result.ok else 1
 
 
+def _init(args: argparse.Namespace) -> int:
+    from openplaytest.scaffold import init_project
+
+    result = init_project(
+        args.engine,
+        args.dir,
+        project_name=args.project_name,
+        with_ci=args.with_ci,
+        force=args.force,
+    )
+    for status in ("created", "overwritten", "skipped"):
+        for path in result[status]:
+            print(f"{status.capitalize():<17} {path}")
+    print("Next steps")
+    for step in result["next_steps"]:
+        print(f"  - {step}")
+    return 0
+
+
+def _validate(args: argparse.Namespace) -> int:
+    from openplaytest.scaffold import validate_config_file
+
+    result = validate_config_file(args.config_path)
+    if args.json:
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+    else:
+        print(f"Config            {result['path']}")
+        print(f"Status            {'passed' if result['ok'] else 'failed'}")
+        for key, value in result["summary"].items():
+            if value is not None:
+                label = key.replace("_", " ").capitalize()
+                print(f"{label:<17} {value}")
+        for warning in result["warnings"]:
+            print(f"Warning           {warning}")
+        for error in result["errors"]:
+            print(f"Error             {error}")
+    return 0 if result["ok"] else 1
+
+
 def _demo(args: argparse.Namespace) -> int:
     from openplaytest.brains.base import PatrolOrchestrator
 
@@ -229,6 +268,74 @@ def _summarize(args: argparse.Namespace) -> int:
     return 0 if passed else 1
 
 
+def _diff(args: argparse.Namespace) -> int:
+    from openplaytest.ci_summary import append_github_step_summary
+    from openplaytest.core.diff import compare_runs, render_diff_markdown, write_diff_bundle
+
+    diff = compare_runs(args.baseline, args.candidate, fail_on_new=args.fail_on_new)
+    paths = {}
+    if args.out is not None:
+        paths = write_diff_bundle(diff, args.out, title=args.title)
+        for key, label in (("html", "HTML"), ("markdown", "Summary"), ("json", "JSON")):
+            print(f"{label:<17} {paths[key]}")
+    if args.out is None or args.append_step_summary:
+        markdown = render_diff_markdown(diff, title=args.title)
+        if args.out is None:
+            print(markdown)
+        if args.append_step_summary:
+            append_github_step_summary(markdown)
+    if output := os.environ.get("GITHUB_OUTPUT"):
+        with Path(output).open("a", encoding="utf-8") as handle:
+            handle.write(f"passed={str(diff.passed).lower()}\n")
+            handle.write(f"new-findings={len(diff.new_findings)}\n")
+            handle.write(f"fixed-findings={len(diff.fixed_findings)}\n")
+            if args.out is not None:
+                handle.write(f"diff-html={paths['html']}\n")
+                handle.write(f"diff-summary={paths['markdown']}\n")
+                handle.write(f"diff-json={paths['json']}\n")
+    print(f"Gate              {diff.verdict}")
+    return 0 if diff.passed else 1
+
+
+def _replay(args: argparse.Namespace) -> int:
+    from openplaytest.core.replay import replay_repro_trace
+
+    adapter = None
+    try:
+        if args.port is not None and not args.dry_run:
+            host = args.host or "127.0.0.1"
+            adapter = L2AdapterClient(host, args.port, args.token)
+            if not adapter.connect():
+                print(f"Could not connect to the adapter on {host}:{args.port}", file=sys.stderr)
+                return 1
+        result = replay_repro_trace(
+            args.target,
+            adapter=adapter,
+            input_backend=args.input_backend,
+            display=args.display,
+            speed=args.speed,
+            max_delay_sec=args.max_delay,
+            dry_run=args.dry_run,
+        )
+    finally:
+        if adapter is not None:
+            adapter.close()
+
+    rows = [
+        ("Source", result.source_path),
+        ("Actions", result.total_actions),
+        ("Executed", result.executed),
+        ("Skipped", result.skipped),
+        ("Errors", len(result.errors)),
+        ("Elapsed", f"{result.elapsed_sec:.2f}s"),
+    ]
+    for label, value in rows:
+        print(f"{label:<17} {value}")
+    for error in result.errors:
+        print(f"  - {error}")
+    return 0 if result.ok else 1
+
+
 def _load_multi_client_section(config_path: Path) -> dict[str, object]:
     text = config_path.read_text(encoding="utf-8")
     if config_path.suffix.lower() == ".json":
@@ -313,6 +420,8 @@ def _guardrail(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    from openplaytest.scaffold import SUPPORTED_ENGINES
+
     parser = argparse.ArgumentParser(prog="openplaytest", description=__doc__)
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -324,6 +433,19 @@ def main(argv: list[str] | None = None) -> int:
     run = commands.add_parser("run", help="Run a patrol from a TOML or JSON config")
     run.add_argument("config_path", type=Path)
     run.set_defaults(handler=_run)
+
+    init = commands.add_parser("init", help="Create an engine-specific starter project")
+    init.add_argument("--engine", required=True, choices=SUPPORTED_ENGINES)
+    init.add_argument("--dir", type=Path, default=Path("."))
+    init.add_argument("--project-name", default=None)
+    init.add_argument("--with-ci", action="store_true")
+    init.add_argument("--force", action="store_true")
+    init.set_defaults(handler=_init)
+
+    validate = commands.add_parser("validate", help="Validate a TOML or JSON config")
+    validate.add_argument("config_path", type=Path)
+    validate.add_argument("--json", action="store_true")
+    validate.set_defaults(handler=_validate)
 
     doctor = commands.add_parser("doctor", help="Show environment and optional dependencies")
     doctor.set_defaults(handler=_doctor)
@@ -353,6 +475,38 @@ def main(argv: list[str] | None = None) -> int:
     summarize.add_argument("--title", default="OpenPlaytest Report")
     summarize.add_argument("--append-step-summary", action="store_true")
     summarize.set_defaults(handler=_summarize)
+
+    diff = commands.add_parser("diff", help="Compare two runs and evaluate a regression gate")
+    diff.add_argument(
+        "baseline", type=Path, help="Baseline patrol_result.json, stress_result.json, or runs dir"
+    )
+    diff.add_argument(
+        "candidate", type=Path, help="Candidate patrol_result.json, stress_result.json, or runs dir"
+    )
+    diff.add_argument(
+        "--fail-on-new", default="P0", help="Fail on new findings at or above P0, P1, P2, or none"
+    )
+    diff.add_argument(
+        "--out",
+        type=Path,
+        default=None,
+        help="Output directory for diff_report.html, diff_summary.md, diff_result.json",
+    )
+    diff.add_argument("--title", default="OpenPlaytest Regression Diff")
+    diff.add_argument("--append-step-summary", action="store_true")
+    diff.set_defaults(handler=_diff)
+
+    replay = commands.add_parser("replay", help="Replay actions from a reproduction trace")
+    replay.add_argument("target", type=Path, help="Path to repro.jsonl or clip/runs directory")
+    replay.add_argument("--speed", type=float, default=1.0)
+    replay.add_argument("--max-delay", type=float, default=2.0)
+    replay.add_argument("--input-backend", default="dry_run")
+    replay.add_argument("--display", default=":99")
+    replay.add_argument("--dry-run", action="store_true")
+    replay.add_argument("--host", default=None)
+    replay.add_argument("--port", type=int, default=None)
+    replay.add_argument("--token", default="")
+    replay.set_defaults(handler=_replay)
 
     stress = commands.add_parser(
         "stress", help="Run a multi-client concurrency stress patrol"

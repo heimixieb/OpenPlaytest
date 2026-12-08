@@ -70,6 +70,26 @@ jobs:
         run: |
           python -m openplaytest.cli stress --demo --clients 2 --out runs/stress
           python -m openplaytest.ci_summary runs/stress --fail-on none --out runs/STRESS_PR_SUMMARY.md
+      - name: CLI and Colab smoke test
+        if: ${{ !cancelled() && steps.demo.outcome == 'success' }}
+        run: |
+          if [[ "${{ matrix.python-version }}" != '3.10' ]]; then
+            openplaytest validate examples/configs/l2_demo_patrol.toml
+          fi
+          openplaytest init --engine godot4 --dir "$RUNNER_TEMP/init-smoke" --with-ci
+          openplaytest diff runs runs --fail-on-new P0 --out runs/diff
+          test -s runs/diff/diff_report.html
+          openplaytest replay runs --dry-run
+          python deploy/colab/run_colab_playtest.py --probe-only --benchmark-json runs/colab_probe.json
+          python -m json.tool deploy/colab/OpenPlaytest_Colab_GPU.ipynb > /dev/null
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          diff = json.loads(Path("runs/diff/diff_result.json").read_text(encoding="utf-8"))
+          if diff["new_findings"]:
+              raise SystemExit("Comparing a run against itself produced new findings")
+          PY
       - name: Upload demo reports
         if: ${{ !cancelled() && matrix.python-version == '3.12' && steps.demo.outcome == 'success' }}
         uses: actions/upload-artifact@v4

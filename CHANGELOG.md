@@ -2,6 +2,19 @@
 
 All notable changes to **OpenPlaytest** will be documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- `openplaytest init` scaffolds engine projects with optional GitHub Actions setup. `openplaytest validate` reports config diagnostics as text or JSON.
+- `openplaytest diff` compares patrol or stress runs, applies a regression gate, and produces HTML, Markdown, and JSON reports with GitHub Actions integration.
+- `openplaytest replay` replays recorded Dashcam actions, with dry-run support and optional L2 adapter dispatch. HTML reports play exported MP4 clips inline.
+- Colab GPU notebook and benchmark harness with probe-only mode. CI smoke coverage for the new CLI commands and Colab files.
+
+### Fixed
+
+- Mouse movement replay accepts `dx`/`dy` and falls back to `x`/`y` for older traces.
+
 ## [0.1.0-alpha.2] - 2026-12-08
 
 ### Added

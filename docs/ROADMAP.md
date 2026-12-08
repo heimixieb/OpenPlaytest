@@ -11,17 +11,22 @@
 
 ## Phase 2 — Real-World 3D & Cloud GPU Hardening (In Progress)
 - [x] Pure-Python zero-dependency PNG encoding & optional `ffmpeg` MP4 dashcam clip export
+- [x] Inline HTML5 Dashcam video player for exported MP4 clips
+- [x] Deterministic repro trace replay with `openplaytest replay`
 - [x] FPS & Memory time-series telemetry + SVG threshold charts
 - [x] Windows monitor / VDD preflight detection (`core/vdd.py` + `openplaytest doctor`)
 - [x] Optional OpenAI-compatible VLM Visual Glitch Judge (`core/vlm_judge.py`) with pHash dedup
 - [x] GitHub Actions CI pipeline (`.github/workflows/ci.yml`)
 - [x] Reusable GitHub Action (`action.yml`) + `openplaytest summarize` posting PR summary comments & enforcing severity gates
 - [x] Optional VLM Visual Glitch Judge wired into `PlaytestConfig` (`[vlm_judge]` / `OPENPLAYTEST_VLM_*`) and `PatrolOrchestrator`
+- [x] Colab GPU notebook and benchmark harness (`deploy/colab/`)
 - [ ] Live cloud Colab L4/A100 benchmark running `Lumine 2 Server + Xvfb + Wine + DXVK`
 
 ## Phase 3 — Engine Ecosystem & Community Launch (In Progress)
 - [x] Unreal Engine 5 lightweight L2 adapter plugin (`adapters/unreal5/`, compiled out of `UE_BUILD_SHIPPING`)
 - [x] Multi-client concurrency stress orchestrator (`MultiClientOrchestrator`, interactive HTML dashboard, `openplaytest stress`, and PR summary support)
+- [x] Regression diffing and HTML dashboard with `openplaytest diff`
+- [x] Engine project scaffolding and config validation with `openplaytest init` and `openplaytest validate`
 - [x] Full 8-method `openplaytest-rpc/1.0` parity & `OPENPLAYTEST_ADAPTER_PORT` across Godot 4, Unity, and Unreal Engine 5
 - [x] Godot 4 headless sample project running live in CI (`godot4-e2e`) + Unity sample controller & configs
 - [x] PyPI Trusted Publishing & GitHub Release automation (`.github/workflows/release.yml` + CI wheel verification)

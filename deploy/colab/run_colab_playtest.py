@@ -3,16 +3,54 @@
 from __future__ import annotations
 
 import argparse
+import csv
+import json
 import os
+import platform
 import shutil
 import subprocess
 import sys
+import time
+from datetime import datetime, timezone
 from pathlib import Path
+
+
+def _probe_gpu() -> list[dict[str, str]]:
+    try:
+        probe = subprocess.run(
+            [
+                "nvidia-smi",
+                "--query-gpu=name,memory.total,driver_version",
+                "--format=csv,noheader",
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return [
+        {"name": row[0], "memory_total": row[1], "driver_version": row[2]}
+        for row in csv.reader(probe.stdout.splitlines(), skipinitialspace=True)
+        if len(row) == 3
+    ]
+
+
+def _load_patrol_summary(out: Path) -> object:
+    path = out / "patrol_result.json"
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as exc:
+        print(f"Could not read patrol summary at {path}: {exc}", file=sys.stderr)
+        return None
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("config", type=Path)
+    parser.add_argument("config", type=Path, nargs="?")
     parser.add_argument("--out", type=Path, default=Path("runs/colab"))
     parser.add_argument("--lumine2-url", help="Model endpoint reachable from this runtime")
     parser.add_argument(
@@ -20,35 +58,70 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Start Xvfb for a local runner when DISPLAY is unset",
     )
+    parser.add_argument("--probe-only", action="store_true", help="Report the GPU and runtime tools")
+    parser.add_argument("--benchmark-json", type=Path, help="Write the benchmark report to this path")
     args = parser.parse_args(argv)
 
-    config = args.config.resolve()
-    if not config.is_file():
-        parser.error(f"Config file missing: {config}")
-    os.environ.setdefault("PYTHONUNBUFFERED", "1")
-    env = dict(os.environ, OPENPLAYTEST_OUTPUT_DIR=str(args.out.resolve()))
-    if args.lumine2_url:
-        env["OPENPLAYTEST_LUMINE2_URL"] = args.lumine2_url
+    config = args.config.resolve() if args.config is not None else None
+    if not args.probe_only:
+        if config is None:
+            parser.error("config is required unless --probe-only is used")
+        if not config.is_file():
+            parser.error(f"Config file missing: {config}")
 
-    if nvidia_smi := shutil.which("nvidia-smi"):
-        gpu = subprocess.run(
-            [nvidia_smi, "--query-gpu=name", "--format=csv,noheader"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        names = ", ".join(gpu.stdout.splitlines()) if gpu.returncode == 0 else ""
-        print(f"GPU: {names or 'unavailable'}", flush=True)
+    timestamp = datetime.now(timezone.utc).isoformat()
+    started = time.perf_counter()
+    gpu = _probe_gpu()
+    tools = {
+        name: shutil.which(name) for name in ("xvfb-run", "wine", "ffmpeg", "xdotool", "scrot")
+    }
+    python_version = platform.python_version()
+    gpu_details = ", ".join(
+        f"{device['name']} ({device['memory_total']}, driver {device['driver_version']})"
+        for device in gpu
+    )
+    print(f"GPU: {gpu_details or 'unavailable'}", flush=True)
+    if args.probe_only:
+        print(f"Python: {python_version}")
+        for name, executable in tools.items():
+            print(f"{name}: {executable or 'unavailable'}")
+        returncode = 0
     else:
-        print("GPU: nvidia-smi unavailable; choose an L4 or T4 runtime for GPU jobs.", flush=True)
+        os.environ.setdefault("PYTHONUNBUFFERED", "1")
+        env = dict(os.environ, OPENPLAYTEST_OUTPUT_DIR=str(args.out.resolve()))
+        if args.lumine2_url:
+            env["OPENPLAYTEST_LUMINE2_URL"] = args.lumine2_url
 
-    command = [sys.executable, "-m", "openplaytest.cli", "run", str(config)]
-    if args.wrap_xvfb and not env.get("DISPLAY"):
-        xvfb_run = shutil.which("xvfb-run")
-        if not xvfb_run:
-            parser.error("Install xvfb and xauth in the runtime before using --wrap-xvfb")
-        command = [xvfb_run, "-a", "-s", "-screen 0 1280x720x24", *command]
-    return subprocess.run(command, env=env, check=False).returncode
+        command = [sys.executable, "-m", "openplaytest.cli", "run", str(config)]
+        if args.wrap_xvfb and not env.get("DISPLAY"):
+            xvfb_run = tools["xvfb-run"]
+            if not xvfb_run:
+                parser.error("Install xvfb and xauth in the runtime before using --wrap-xvfb")
+            command = [xvfb_run, "-a", "-s", "-screen 0 1280x720x24", *command]
+        started = time.perf_counter()
+        try:
+            returncode = subprocess.run(command, env=env, check=False).returncode
+        except OSError as exc:
+            print(f"Could not launch OpenPlaytest: {exc}", file=sys.stderr)
+            returncode = 1
+
+    wall_elapsed_sec = time.perf_counter() - started
+    if args.benchmark_json is not None:
+        report = {
+            "timestamp": timestamp,
+            "gpu": gpu,
+            "tools": tools,
+            "python_version": python_version,
+            "config": str(config) if config is not None else None,
+            "returncode": returncode,
+            "wall_elapsed_sec": wall_elapsed_sec,
+            "patrol_summary": None if args.probe_only else _load_patrol_summary(args.out),
+        }
+        args.benchmark_json.parent.mkdir(parents=True, exist_ok=True)
+        args.benchmark_json.write_text(
+            json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+    return returncode
 
 
 if __name__ == "__main__":
