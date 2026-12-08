@@ -25,7 +25,10 @@ class L0BlackboxAdapter:
         return []
 
     def invoke_action(self, action: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
-        return {"ok": False, "detail": "L0 mode does not support in-game semantic invoke"}
+        return {
+            "ok": False,
+            "detail": f"{self.level.value} blackbox mode does not support in-game semantic invoke",
+        }
 
     def drain_errors(self) -> list[LogEvent]:
         return []

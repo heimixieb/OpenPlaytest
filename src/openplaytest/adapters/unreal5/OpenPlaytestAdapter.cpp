@@ -54,8 +54,18 @@ namespace
 {
 constexpr int32 DefaultPort = 19731;
 constexpr int32 DefaultDepth = 6;
+constexpr double MaxDepth = 64.0;
 constexpr int32 MaxLineBytes = 4 * 1024 * 1024;
 constexpr int32 MaxClients = 8;
+constexpr int32 PreAuthLineBytes = 64 * 1024;
+constexpr int32 MaxCaptureSide = 960;
+constexpr int64 MaxSourcePixels = 16 * 1024 * 1024;
+constexpr int32 MaxLogFieldBytes = 4096;
+constexpr int32 MaxLogBytes = 2 * 1024 * 1024;
+constexpr int32 LogBatchBytes = 512 * 1024;
+constexpr double PreAuthTimeout = 3.0;
+constexpr ANSICHAR OversizedReply[] =
+    "{\"id\":null,\"ok\":false,\"error\":\"Response exceeds max message size\"}\n";
 constexpr int32 MaxLogEvents = 256;
 constexpr double IdleTimeout = 10.0;
 
@@ -97,6 +107,46 @@ bool TokensMatch(const FString& Expected, const FString& Received)
     return Difference == 0;
 }
 
+FString EncodeObject(const TSharedRef<FJsonObject>& Object)
+{
+    FString Line;
+    const auto Writer = TJsonWriterFactory<TCHAR, TCondensedJsonPrintPolicy<TCHAR>>::Create(&Line);
+    FJsonSerializer::Serialize(Object, Writer);
+    return Line;
+}
+
+FString EncodeReply(const TSharedPtr<FJsonValue>& Id, const TSharedPtr<FJsonObject>& Result, const FString& Error);
+
+FString BoundLogField(const FString& Value)
+{
+    const FString Prefix = Value.Left(MaxLogFieldBytes);
+    const FTCHARToUTF8 Bytes(*Prefix, Prefix.Len());
+    if (Bytes.Length() <= MaxLogFieldBytes)
+    {
+        return Prefix;
+    }
+    int32 End = MaxLogFieldBytes;
+    while ((static_cast<uint8>(Bytes.Get()[End]) & 0xc0) == 0x80)
+    {
+        --End;
+    }
+    const FUTF8ToTCHAR Decoded(Bytes.Get(), End);
+    return FString(Decoded.Length(), Decoded.Get());
+}
+
+bool ReadFiniteNumber(const FJsonObject& Params, const TCHAR* Key, double& Number)
+{
+    const TSharedPtr<FJsonValue> Value = Params.TryGetField(Key);
+    return Value.IsValid() && Value->Type == EJson::Number &&
+        Value->TryGetNumber(Number) && FMath::IsFinite(Number);
+}
+
+bool ReadString(const FJsonObject& Object, const TCHAR* Key, FString& Text)
+{
+    const TSharedPtr<FJsonValue> Value = Object.TryGetField(Key);
+    return Value.IsValid() && Value->Type == EJson::String && Value->TryGetString(Text);
+}
+
 class FAdapterLog final : public FOutputDevice
 {
 public:
@@ -111,32 +161,58 @@ public:
         }
 
         const FScopeLock Lock(&Mutex);
-        if (Events.Num() == MaxLogEvents)
-        {
-            Events.RemoveAt(0);
-        }
         const TSharedRef<FJsonObject> Event = MakeShared<FJsonObject>();
         Event->SetNumberField(TEXT("ts"), UnixTime());
         Event->SetStringField(TEXT("source"), TEXT("client"));
         Event->SetStringField(TEXT("level"), Level == ELogVerbosity::Warning ? TEXT("WARN") : TEXT("ERROR"));
-        const FString Text = FString(Message).Left(2048);
+        const FString Text = BoundLogField(FString(Message));
         Event->SetStringField(TEXT("message"), Text);
         Event->SetStringField(TEXT("stack"), FString());
-        Event->SetStringField(TEXT("raw_line"), Category.ToString() + TEXT(": ") + Text);
-        Events.Add(MakeShared<FJsonValueObject>(Event));
+        Event->SetStringField(TEXT("raw_line"), BoundLogField(Category.ToString() + TEXT(": ") + Text));
+        const int32 Bytes = FTCHARToUTF8(*EncodeObject(Event)).Length() + 1;
+        while (Events.Num() >= MaxLogEvents || TotalBytes + Bytes > MaxLogBytes)
+        {
+            TotalBytes -= Events[0].Bytes;
+            Events.RemoveAt(0);
+        }
+        Events.Add(FEntry{MakeShared<FJsonValueObject>(Event), Bytes});
+        TotalBytes += Bytes;
     }
 
-    FJsonValues Drain()
+    bool DrainBatch(const TSharedPtr<FJsonValue>& Id, const TSharedRef<FJsonObject>& Result)
     {
         const FScopeLock Lock(&Mutex);
-        FJsonValues Pending = MoveTemp(Events);
-        Events.Reset();
-        return Pending;
+        FJsonValues Batch;
+        int32 Bytes = 0;
+        for (const FEntry& Entry : Events)
+        {
+            if (Bytes + Entry.Bytes > LogBatchBytes)
+            {
+                break;
+            }
+            Bytes += Entry.Bytes;
+            Batch.Add(Entry.Value);
+        }
+        const int32 Count = Batch.Num();
+        Result->SetArrayField(TEXT("errors"), MoveTemp(Batch));
+        if (FTCHARToUTF8(*EncodeReply(Id, Result, FString())).Length() > MaxLineBytes)
+        {
+            return false;
+        }
+        Events.RemoveAt(0, Count);
+        TotalBytes -= Bytes;
+        return true;
     }
 
 private:
+    struct FEntry
+    {
+        TSharedPtr<FJsonValue> Value;
+        int32 Bytes;
+    };
     FCriticalSection Mutex;
-    FJsonValues Events;
+    TArray<FEntry> Events;
+    int32 TotalBytes = 0;
 };
 
 void GetWidgetChildren(UWidget* Widget, TArray<UWidget*>& Children)
@@ -339,6 +415,9 @@ struct FPeer
 {
     FSocket* Socket;
     double LastActivity;
+    double ConnectedAt;
+    double OutputStartedAt = 0.0;
+    bool bAuthenticated = false;
     TArray<uint8> Input;
     TArray<uint8> Output;
     int32 Scanned = 0;
@@ -361,11 +440,7 @@ FString EncodeReply(const TSharedPtr<FJsonValue>& Id, const TSharedPtr<FJsonObje
         Reply->SetField(TEXT("result"), MakeShared<FJsonValueNull>());
         Reply->SetStringField(TEXT("error"), Error);
     }
-    FString Line;
-    const auto Writer = TJsonWriterFactory<TCHAR, TCondensedJsonPrintPolicy<TCHAR>>::Create(&Line);
-    FJsonSerializer::Serialize(Reply, Writer);
-    Line.AppendChar(TEXT('\n'));
-    return Line;
+    return EncodeObject(Reply) + TEXT("\n");
 }
 }
 
@@ -452,25 +527,28 @@ private:
                 Sockets->DestroySocket(Client);
                 break;
             }
-            Peers.Add(FPeer{Client, Now});
+            Peers.Add(FPeer{Client, Now, Now});
         }
 
         for (int32 Index = Peers.Num() - 1; Index >= 0; --Index)
         {
             FPeer& Peer = Peers[Index];
-            const bool bKeep = Now - Peer.LastActivity < IdleTimeout && PollPeer(Peer, Now);
+            EAfterReply SentCommand = EAfterReply::None;
+            const bool bKeep = Now - Peer.LastActivity < IdleTimeout &&
+                (Peer.bAuthenticated || Now - Peer.ConnectedAt < PreAuthTimeout) &&
+                (Peer.Output.IsEmpty() || Now - Peer.OutputStartedAt < IdleTimeout) &&
+                PollPeer(Peer, Now, SentCommand);
             if (!Listener)
             {
                 return false;
             }
             if (!bKeep)
             {
-                const EAfterReply Command = Peer.AfterReply;
                 Sockets->DestroySocket(Peer.Socket);
                 Peers.RemoveAtSwap(Index);
-                if (Command != EAfterReply::None)
+                if (SentCommand != EAfterReply::None)
                 {
-                    RunCommand(Command);
+                    RunCommand(SentCommand);
                     return Listener != nullptr;
                 }
             }
@@ -478,7 +556,7 @@ private:
         return true;
     }
 
-    bool PollPeer(FPeer& Peer, double Now)
+    bool PollPeer(FPeer& Peer, double Now, EAfterReply& SentCommand)
     {
         if (Peer.Output.IsEmpty())
         {
@@ -505,13 +583,15 @@ private:
         {
             Peer.Output.Reset();
             Peer.Sent = 0;
-            return Peer.AfterReply == EAfterReply::None;
+            SentCommand = Peer.AfterReply;
+            return SentCommand == EAfterReply::None;
         }
         return true;
     }
 
     bool ReadRequest(FPeer& Peer, double Now)
     {
+        const int32 Limit = Peer.bAuthenticated ? MaxLineBytes : PreAuthLineBytes;
         if (Peer.Scanned == Peer.Input.Num())
         {
             if (!Peer.Socket->Wait(ESocketWaitConditions::WaitForRead, FTimespan::Zero()))
@@ -520,13 +600,18 @@ private:
             }
             uint8 Buffer[16 * 1024];
             int32 Read = 0;
-            if (!Peer.Socket->Recv(Buffer, sizeof(Buffer), Read))
+            const int32 Capacity = FMath::Min(static_cast<int32>(sizeof(Buffer)), Limit - Peer.Input.Num());
+            if (Capacity <= 0)
             {
                 return false;
             }
+            if (!Peer.Socket->Recv(Buffer, Capacity, Read))
+            {
+                return Sockets->GetLastErrorCode() == SE_EWOULDBLOCK;
+            }
             if (Read <= 0)
             {
-                return true;
+                return false;
             }
             Peer.LastActivity = Now;
             Peer.Input.Append(Buffer, Read);
@@ -536,7 +621,7 @@ private:
         {
             ++Peer.Scanned;
         }
-        if (Peer.Scanned >= MaxLineBytes)
+        if (Peer.Scanned >= Limit)
         {
             return false;
         }
@@ -566,53 +651,61 @@ private:
             FString SuppliedToken;
             FString Method;
             const TSharedPtr<FJsonObject>* Params = nullptr;
-            if (!Id.IsValid() || (Id->Type != EJson::String &&
-                (Id->Type != EJson::Number || FMath::FloorToDouble(Id->AsNumber()) != Id->AsNumber())))
+            if (!Id.IsValid() || Id->Type != EJson::String)
             {
                 Id.Reset();
                 Error = TEXT("Invalid request ID");
             }
-            else if (Token.IsEmpty() || !Request->TryGetStringField(TEXT("token"), SuppliedToken) ||
-                !TokensMatch(Token, SuppliedToken))
-            {
-                Error = TEXT("Invalid token");
-            }
-            else if (!Request->TryGetStringField(TEXT("method"), Method) ||
-                (Request->HasField(TEXT("params")) && !Request->TryGetObjectField(TEXT("params"), Params)))
-            {
-                Error = TEXT("Expected a method and parameter object");
-            }
             else
             {
-                const FJsonObject EmptyParams;
-                Error = Dispatch(Method, Params ? *Params->Get() : EmptyParams, *Result, Peer.AfterReply);
+                const FString RequestId = Id->AsString();
+                if (FTCHARToUTF8(*RequestId, RequestId.Len()).Length() > 128)
+                {
+                    Id.Reset();
+                    Error = TEXT("Invalid request ID");
+                }
+                else if (!ReadString(*Request, TEXT("token"), SuppliedToken) ||
+                    !TokensMatch(Token, SuppliedToken))
+                {
+                    Error = TEXT("Invalid token");
+                }
+                else
+                {
+                    Peer.bAuthenticated = true;
+                    if (!ReadString(*Request, TEXT("method"), Method) ||
+                        (Request->HasField(TEXT("params")) &&
+                            (!Request->TryGetObjectField(TEXT("params"), Params) || !Params->IsValid())))
+                    {
+                        Error = TEXT("Expected a method and parameter object");
+                    }
+                    else
+                    {
+                        const FJsonObject EmptyParams;
+                        Error = Dispatch(Method, Params ? **Params : EmptyParams, Id, Result, Peer.AfterReply);
+                    }
+                }
             }
         }
 
         const FString Reply = EncodeReply(Id, Result, Error);
         const FTCHARToUTF8 Encoded(*Reply);
-        if (Encoded.Length() <= MaxLineBytes)
+        const uint8* Bytes = reinterpret_cast<const uint8*>(Encoded.Get());
+        int32 Length = Encoded.Length();
+        if (Length > MaxLineBytes)
         {
-            Peer.Output.Append(reinterpret_cast<const uint8*>(Encoded.Get()), Encoded.Length());
+            Bytes = reinterpret_cast<const uint8*>(OversizedReply);
+            Length = static_cast<int32>(sizeof(OversizedReply)) - 1;
+            Peer.AfterReply = EAfterReply::None;
         }
-        else
+        if (Length <= MaxLineBytes)
         {
-            const FString Fallback = EncodeReply(Id, nullptr, TEXT("Result too large"));
-            const FTCHARToUTF8 FallbackBytes(*Fallback);
-            if (FallbackBytes.Length() <= MaxLineBytes)
-            {
-                Peer.Output.Append(reinterpret_cast<const uint8*>(FallbackBytes.Get()), FallbackBytes.Length());
-            }
-            else
-            {
-                const FString ShortReply = EncodeReply(nullptr, nullptr, TEXT("Result too large"));
-                const FTCHARToUTF8 ShortBytes(*ShortReply);
-                Peer.Output.Append(reinterpret_cast<const uint8*>(ShortBytes.Get()), ShortBytes.Length());
-            }
+            Peer.Output.Append(Bytes, Length);
+            Peer.OutputStartedAt = FPlatformTime::Seconds();
         }
     }
 
-    FString Dispatch(const FString& Method, const FJsonObject& Params, FJsonObject& Result, EAfterReply& AfterReply)
+    FString Dispatch(const FString& Method, const FJsonObject& Params, const TSharedPtr<FJsonValue>& Id,
+        const TSharedRef<FJsonObject>& ReplyResult, EAfterReply& AfterReply)
     {
         UOpenPlaytestAdapterSubsystem* Context = Owner.Get();
         if (!Context)
@@ -620,6 +713,7 @@ private:
             return TEXT("Game instance unavailable");
         }
         UWorld* World = Context->GetWorld();
+        FJsonObject& Result = *ReplyResult;
         if (Method.Equals(TEXT("ping"), ESearchCase::CaseSensitive))
         {
             Result.SetBoolField(TEXT("pong"), true);
@@ -646,19 +740,18 @@ private:
         else if (Method.Equals(TEXT("dump_ui"), ESearchCase::CaseSensitive))
         {
             double Depth = DefaultDepth;
-            if (Params.HasField(TEXT("max_depth")) &&
-                (!Params.TryGetNumberField(TEXT("max_depth"), Depth) || !FMath::IsFinite(Depth)))
+            if (Params.HasField(TEXT("max_depth")) && !ReadFiniteNumber(Params, TEXT("max_depth"), Depth))
             {
-                return TEXT("Expected a numeric max_depth");
+                return TEXT("Expected a finite numeric max_depth");
             }
             const auto Roots = World ? ViewportWidgets(Context) : TArray<UUserWidget*>();
-            const int32 MaxDepth = static_cast<int32>(FMath::Clamp(Depth, 0.0, 128.0));
-            Result.SetArrayField(TEXT("elements"), DescribeUI(Context, Roots, MaxDepth));
+            const int32 BoundedDepth = static_cast<int32>(FMath::Clamp(Depth, 0.0, MaxDepth));
+            Result.SetArrayField(TEXT("elements"), DescribeUI(Context, Roots, BoundedDepth));
         }
         else if (Method.Equals(TEXT("invoke_action"), ESearchCase::CaseSensitive))
         {
             FString Action;
-            Params.TryGetStringField(TEXT("action"), Action);
+            ReadString(Params, TEXT("action"), Action);
             const FOpenPlaytestActionHandler* Registered = Actions.Find(Action);
             FOpenPlaytestActionResult Outcome{false, FString::Printf(TEXT("Unknown action: %s"), *Action)};
             if (Registered && Registered->IsBound())
@@ -670,7 +763,7 @@ private:
             else if (Action.Equals(TEXT("click"), ESearchCase::CaseSensitive) && World)
             {
                 FString Target;
-                Params.TryGetStringField(TEXT("target_id"), Target);
+                ReadString(Params, TEXT("target_id"), Target);
                 Outcome = ClickButton(Context, Target);
             }
             Result.SetBoolField(TEXT("ok"), Outcome.bOk);
@@ -678,7 +771,10 @@ private:
         }
         else if (Method.Equals(TEXT("drain_errors"), ESearchCase::CaseSensitive))
         {
-            Result.SetArrayField(TEXT("errors"), Log.Drain());
+            if (!Log.DrainBatch(Id, ReplyResult))
+            {
+                return TEXT("Response exceeds max message size");
+            }
         }
         else if (Method.Equals(TEXT("get_frame_stats"), ESearchCase::CaseSensitive))
         {
@@ -690,12 +786,19 @@ private:
         }
         else if (Method.Equals(TEXT("capture_frame"), ESearchCase::CaseSensitive))
         {
-            return CaptureFrame(World, Params, Result);
+            if (bCapturing)
+            {
+                return TEXT("Capture already in progress");
+            }
+            bCapturing = true;
+            const FString Error = CaptureFrame(World, Params, Result);
+            bCapturing = false;
+            return Error;
         }
         else if (Method.Equals(TEXT("set_time_scale"), ESearchCase::CaseSensitive))
         {
             double Scale = 0.0;
-            if (!Params.TryGetNumberField(TEXT("scale"), Scale) || !FMath::IsFinite(Scale))
+            if (!ReadFiniteNumber(Params, TEXT("scale"), Scale))
             {
                 return TEXT("Expected a finite scale");
             }
@@ -705,7 +808,7 @@ private:
                 return TEXT("World settings unavailable");
             }
             const float Applied = WorldSettings->SetTimeDilation(
-                static_cast<float>(FMath::Clamp(Scale, 0.1, 10.0)));
+                static_cast<float>(FMath::Clamp(Scale, 0.05, 20.0)));
             Result.SetBoolField(TEXT("ok"), true);
             Result.SetNumberField(TEXT("scale"), Applied);
         }
@@ -736,12 +839,12 @@ private:
         double MaxWidth = 960.0;
         FString Format = TEXT("png");
         if ((Params.HasField(TEXT("max_width")) &&
-             !Params.TryGetNumberField(TEXT("max_width"), MaxWidth)) ||
-            !FMath::IsFinite(MaxWidth) || MaxWidth < 1.0 ||
-            (Params.HasField(TEXT("format")) && !Params.TryGetStringField(TEXT("format"), Format)) ||
+             !ReadFiniteNumber(Params, TEXT("max_width"), MaxWidth)) ||
+            MaxWidth < 1.0 || FMath::FloorToDouble(MaxWidth) != MaxWidth ||
+            (Params.HasField(TEXT("format")) && !ReadString(Params, TEXT("format"), Format)) ||
             Format != TEXT("png"))
         {
-            return TEXT("Expected PNG format and a positive max_width");
+            return TEXT("Expected PNG format and a positive integer max_width");
         }
         UGameViewportClient* Client = World ? World->GetGameViewport() : nullptr;
         FViewport* Viewport = Client ? Client->Viewport : nullptr;
@@ -750,14 +853,21 @@ private:
             return TEXT("Viewport capture unavailable");
         }
         const FIntPoint Size = Viewport->GetSizeXY();
+        if (static_cast<int64>(Size.X) * Size.Y > MaxSourcePixels)
+        {
+            return TEXT("Viewport exceeds capture pixel budget");
+        }
         TArray<FColor> Pixels;
         if (Size.X <= 0 || Size.Y <= 0 || !Viewport->ReadPixels(Pixels) ||
             static_cast<int64>(Pixels.Num()) != static_cast<int64>(Size.X) * Size.Y)
         {
             return TEXT("Viewport capture unavailable");
         }
-        const int32 Width = FMath::Min(Size.X, static_cast<int32>(FMath::Clamp(MaxWidth, 1.0, 960.0)));
-        const int32 Height = FMath::Max(1, FMath::RoundToInt(static_cast<double>(Size.Y) * Width / Size.X));
+        const double Factor = FMath::Min(1.0, FMath::Min(
+            FMath::Min(MaxWidth, static_cast<double>(MaxCaptureSide)) / Size.X,
+            static_cast<double>(MaxCaptureSide) / Size.Y));
+        const int32 Width = FMath::Max(1, FMath::FloorToInt(Size.X * Factor));
+        const int32 Height = FMath::Max(1, FMath::FloorToInt(Size.Y * Factor));
         TArray<FColor> Resized;
         Resized.SetNumUninitialized(Width * Height);
         for (int32 Y = 0; Y < Height; ++Y)
@@ -843,6 +953,7 @@ private:
     TArray<FPeer> Peers;
     FAdapterLog Log;
     bool bLogRegistered = false;
+    bool bCapturing = false;
 };
 
 #endif // !UE_BUILD_SHIPPING
@@ -865,11 +976,28 @@ void UOpenPlaytestAdapterSubsystem::Initialize(FSubsystemCollectionBase& Collect
     }
     int32 Port = DefaultPort;
     const FString PortOverride = FPlatformMisc::GetEnvironmentVariable(TEXT("OPENPLAYTEST_ADAPTER_PORT"));
-    if (!PortOverride.IsEmpty() &&
-        (!LexTryParseString(Port, *PortOverride) || Port < 1 || Port > 65535))
+    if (!PortOverride.IsEmpty())
     {
-        UE_LOG(LogTemp, Warning, TEXT("Invalid OPENPLAYTEST_ADAPTER_PORT"));
-        return;
+        Port = 0;
+        for (int32 Index = 0; Index < PortOverride.Len(); ++Index)
+        {
+            const TCHAR Digit = PortOverride[Index];
+            if (Digit < TEXT('0') || Digit > TEXT('9'))
+            {
+                Port = 0;
+                break;
+            }
+            Port = Port * 10 + Digit - TEXT('0');
+            if (Port > 65535)
+            {
+                break;
+            }
+        }
+        if (Port < 1 || Port > 65535)
+        {
+            UE_LOG(LogTemp, Error, TEXT("Invalid OPENPLAYTEST_ADAPTER_PORT; expected a port from 1 to 65535"));
+            return;
+        }
     }
 
     Runtime = MakeShared<FOpenPlaytestAdapterRuntime>(this, MoveTemp(Token));
