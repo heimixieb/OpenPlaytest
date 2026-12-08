@@ -2,7 +2,20 @@
 
 All notable changes to **OpenPlaytest** will be documented in this file.
 
-## [Unreleased]
+## [0.4.1] - 2026-12-08
+
+### Security
+
+- **Shared Path, Image & Network Safety (`core/path_safety.py`)**: Enforces root-containment symlink checks, magic-byte & byte-capped image/file reads, loopback/HTTPS remote URL guards, and safe `GITHUB_OUTPUT` encoding across CLI, triage, diff reports, LLM/Lumine 2 clients, and local web workbenches.
+- **Cross-Engine Adapter & Protocol Parity**: Enforces loopback-only client/peer checks, bounded frame/connection/pre-auth budgets, idle reaping, constant-time token comparison, 128-byte ID and 4 MiB final reply limits, and dynamic capability negotiation across Python, Godot 4, Unity, and Unreal Engine 5 adapters.
+- **Local Web API & Frontend Hardening**: Eliminates `innerHTML` XSS sinks in `inspector_web.html`, enforces strict POST `Origin` + `X-OpenPlaytest-Token` CSRF protection and bounded payloads/concurrency in `local_http.py` / `inspector.py` / `recorder.py`, and pins all GitHub Actions in CI/Release workflows to verified commit SHAs with minimal `contents: read` permissions and Godot archive checksum verification.
+
+### Fixed
+
+- **CLI, Config, Guardrail & 4-State Gate**: Enforces canonical 4-state `RunStatus` priority so flaky quarantine never masks `ABORTED`/`INCONCLUSIVE`, rejects empty/corrupt JSON in `ci_summary`, validates config types/bounds strictly, keeps plugin imports isolated from `sys.path`, and adds streaming/zero-coverage checks to `guardrail`.
+- **Brains, Runtime, Multi-Client & Analysis**: Isolates `replay(dry_run=True)` from real OS drivers, hardens Win32/X11 window targeting and `allow_desktop_fallback=False`, adds Job Object / process-group cleanup, fixes linear-time blackbox log parsing & monotonic retention, verifies actual executed steps in `repro_verify`, fails visual gates on zero pairs/missing snapshots, and enforces dual char + UTF-8 byte budgets in issue exports.
+- **Offline HTML Reports & Interactive Web Workbenches**: Unifies theme/language persistence (`openplaytest-theme`/`openplaytest-lang`), fixes 320px narrow-screen overflow, `.toast` path wrapping, `QUARANTINED` badge wrapping, `.rate-fill` block rendering, clipboard feedback, keyboard accessibility, and shared Base64 snapshot mirroring across Patrol, Diff, Stress, Trend, Inspector, and Recorder UIs.
+- **Demos, Docs & Tests**: Aligns `buggy_demo` / `visual_demo` RGB buffers and actions, updates all 25 bilingual EN/ZH docs for adapter activation/privacy/protocol accuracy, and hardens all 31 test suites against timing, port-race, and boundary regressions.
 
 ## [0.4.0] - 2026-12-08
 
@@ -12,6 +25,8 @@ All notable changes to **OpenPlaytest** will be documented in this file.
 
 ### Changed
 
+- `RunStatus` reports `PASS`, `FAIL`, `INCONCLUSIVE`, or `ABORTED`.
+- `AgentBrain` supports an `allowed_actions` allowlist and defaults to `send_screenshot=False` for LLM requests.
 - **Real-World Scale Hardening** — Bounds client and server log context through `max_context_lines` and enforces a strict byte budget for agent briefs and GitHub issue exports. The 32.9 GB MMO workload with 2,268 startup log lines and 64 findings brought `report.html` from 28.84 MB to under 1.2 MB and Markdown exports from 11.12 MB to under 60 KB.
 - **Real-World Scale Hardening** — Reduces `diff_report.html` from 29.28 MB to under 1.5 MB for three 1600×900 snapshots. The Pillow C fast path brings a single 1600×900 visual diff from 2.42 s to under 0.06 s. Long patrols emit live step progress and a 20-second heartbeat.
 - **Protocol & Core Upgrades** — Extends capability-aware adapter integration for semantic UI data and in-game frame capture. `prefer_in_game_capture` allows a configured harness to prefer adapter-supplied frames for visual evidence.
@@ -19,6 +34,8 @@ All notable changes to **OpenPlaytest** will be documented in this file.
 
 ### Added
 
+- MCP supports stateless `server/discover` in `2026-07-28` and the legacy protocol flow, with 11 tools.
+- `openplaytest-rpc/1.1` adds optional `capture_frame` and `set_time_scale` capabilities.
 - **QA Moat Features: Visual Diff v2 and UI Tree Diff** — Adds SSIM for structural image comparison alongside pixel-level metrics, and semantic UI tree comparisons for inspecting changes in adapter-provided UI data.
 - **QA Moat Features: Invariant Sentinel** — Declares expected game-state properties in `[[sentinels.invariants]]` and surfaces violations as patrol findings.
 - **QA Moat Features: Trend Dashboard and Flaky Quarantine** — Tracks results across runs and supports quarantining known flaky findings in regression workflows.
