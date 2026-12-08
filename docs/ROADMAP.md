@@ -30,4 +30,4 @@
 - [x] Full 8-method `openplaytest-rpc/1.0` parity & `OPENPLAYTEST_ADAPTER_PORT` across Godot 4, Unity, and Unreal Engine 5
 - [x] Godot 4 headless sample project running live in CI (`godot4-e2e`) + Unity sample controller & configs
 - [x] PyPI Trusted Publishing & GitHub Release automation (`.github/workflows/release.yml` + CI wheel verification)
-- [ ] First PyPI publish (`pip install openplaytest`) & v0.1.0 public launch
+- [x] First PyPI publish (`pip install openplaytest`) & `v0.1.0` public launch
