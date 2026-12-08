@@ -398,7 +398,11 @@ details.finding {
 details.finding[data-status="new"] { border-left: 3px solid var(--p0); }
 details.finding[data-status="fixed"] { border-left: 3px solid var(--ok); }
 details.finding[data-status="persisting"] { border-left: 3px solid var(--p1); }
-details.finding[open] { border-color: var(--border-strong); }
+details.finding[open] {
+  border-top-color: var(--border-strong);
+  border-right-color: var(--border-strong);
+  border-bottom-color: var(--border-strong);
+}
 details.finding summary {
   list-style: none;
   cursor: pointer;

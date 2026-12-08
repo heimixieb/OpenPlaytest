@@ -32,6 +32,8 @@ ASSET_FILES: tuple[str, ...] = (
     "stress_report.js",
     "diff_report.css",
     "diff_report.js",
+    "trend_report.css",
+    "trend_report.js",
     "inspector_web.html",
     "recorder_web.html",
 )
@@ -40,6 +42,8 @@ ASSET_FILES: tuple[str, ...] = (
 @lru_cache(maxsize=16)
 def load_asset(name: str) -> str:
     """Load a bundled text asset from the report_assets package."""
+    if name not in ASSET_FILES:
+        raise ValueError(f"Unknown report asset: {name!r}")
     return files(__package__).joinpath(name).read_text(encoding="utf-8")
 
 

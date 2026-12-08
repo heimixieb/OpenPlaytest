@@ -6,7 +6,8 @@
   const mdSource = document.getElementById('md-source');
 
   let currentLang = 'en';
-  let copySuccessActive = false;
+  let copyFeedbackState = null; // null | "ok" | "fail"
+  let copyFeedbackTimer = null;
 
   const detectInitialLang = () => {
     try {
@@ -35,14 +36,22 @@
         currentLang === 'zh' ? 'Switch to English' : '切换为简体中文'
       );
     }
-    if (copyBtn && !copySuccessActive) {
-      copyBtn.textContent = currentLang === 'zh' ? '复制 Markdown' : 'Copy Markdown';
+    if (copyBtn) {
+      if (copyFeedbackState === 'ok') {
+        copyBtn.textContent = currentLang === 'zh' ? '已复制 Markdown' : 'Copied Markdown';
+      } else if (copyFeedbackState === 'fail') {
+        copyBtn.textContent = currentLang === 'zh' ? '复制失败' : 'Copy Failed';
+      } else {
+        copyBtn.textContent = currentLang === 'zh' ? '复制 Markdown' : 'Copy Markdown';
+      }
     }
   };
 
-  const setTheme = (theme) => {
+  const setTheme = (theme, persist) => {
     root.setAttribute('data-theme', theme);
-    try { localStorage.setItem('openplaytest-theme', theme); } catch (_) {}
+    if (persist) {
+      try { localStorage.setItem('openplaytest-theme', theme); } catch (_) {}
+    }
     syncDynamicLabels();
   };
   let initial = 'dark';
@@ -50,24 +59,31 @@
     const saved = localStorage.getItem('openplaytest-theme');
     if (saved === 'light' || saved === 'dark') initial = saved;
   } catch (_) {}
-  setTheme(initial);
+  setTheme(initial, false);
   if (themeBtn) {
     themeBtn.addEventListener('click', () => {
-      setTheme(root.getAttribute('data-theme') === 'light' ? 'dark' : 'light');
+      setTheme(root.getAttribute('data-theme') === 'light' ? 'dark' : 'light', true);
     });
   }
 
   if (copyBtn && mdSource) {
     copyBtn.addEventListener('click', async () => {
+      if (copyFeedbackTimer) clearTimeout(copyFeedbackTimer);
       try {
+        if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') {
+          throw new Error('Clipboard API unavailable');
+        }
         await navigator.clipboard.writeText(mdSource.textContent || '');
-        copySuccessActive = true;
-        copyBtn.textContent = currentLang === 'zh' ? '已复制 Markdown' : 'Copied Markdown';
-        setTimeout(() => {
-          copySuccessActive = false;
-          syncDynamicLabels();
-        }, 1600);
-      } catch (_) {}
+        copyFeedbackState = 'ok';
+      } catch (_) {
+        copyFeedbackState = 'fail';
+      }
+      syncDynamicLabels();
+      copyFeedbackTimer = setTimeout(() => {
+        copyFeedbackState = null;
+        copyFeedbackTimer = null;
+        syncDynamicLabels();
+      }, 1800);
     });
   }
 

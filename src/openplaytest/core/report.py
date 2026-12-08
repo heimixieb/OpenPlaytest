@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 import os
 import re
 from html import escape
@@ -50,6 +51,52 @@ def _artifact_href(value: str, output: Path) -> str:
     return quote(relative, safe="/")
 
 
+def _safe_float(value: Any) -> float | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return None
+    return num if math.isfinite(num) else None
+
+
+def _safe_nonneg_int(value: Any) -> int | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        num = int(value)
+    except (TypeError, ValueError):
+        return None
+    return num if num >= 0 else None
+
+
+def _resolve_verdict(result: PatrolResult) -> tuple[str, str, str, str]:
+    raw_status = str(getattr(result, "status", "") or ("PASS" if result.ok else "FAIL")).strip().upper()
+    verdict_map = {
+        "PASS": ("PASS", "pass", "Passed", "通过"),
+        "FAIL": ("FAIL", "fail", "Failed", "失败"),
+        "INCONCLUSIVE": ("INCONCLUSIVE", "inconclusive", "Inconclusive", "结果未定"),
+        "ABORTED": ("ABORTED", "aborted", "Aborted", "已中止"),
+    }
+    return verdict_map.get(
+        raw_status,
+        ("PASS", "pass", "Passed", "通过") if result.ok else ("FAIL", "fail", "Failed", "失败"),
+    )
+
+
+def _step_status_info(step: Any) -> tuple[str, str, str]:
+    is_soft_fail = bool(
+        getattr(step, "soft_failed", False)
+        or (isinstance(step.data, dict) and step.data.get("soft_failed"))
+    )
+    if is_soft_fail:
+        return "soft-fail", "SOFT FAIL", "容错跳过"
+    if step.ok:
+        return "pass", "Passed", "通过"
+    return "fail", "Failed", "失败"
+
+
 def _render_svg_series_chart(
     series: list[dict[str, Any]],
     value_key: str,
@@ -64,7 +111,16 @@ def _render_svg_series_chart(
     title_zh: str = "",
 ) -> str:
     zh_attr = f' data-zh="{escape(title_zh, quote=True)}"' if title_zh else ""
-    if not series:
+    points: list[tuple[float, float]] = []
+    for idx, item in enumerate(series or []):
+        if not isinstance(item, dict) or value_key not in item:
+            continue
+        t_val = _safe_float(item.get("t", idx))
+        v_val = _safe_float(item.get(value_key))
+        if t_val is not None and v_val is not None:
+            points.append((t_val, v_val))
+
+    if not points:
         return (
             f'<div class="chart-box">'
             f'<div class="chart-header"><span class="chart-title"{zh_attr}>{escape(title)}</span>'
@@ -74,13 +130,18 @@ def _render_svg_series_chart(
             f"</div>"
         )
 
-    points = [
-        (float(item.get("t", idx)), float(item[value_key]))
-        for idx, item in enumerate(series)
-        if value_key in item and item[value_key] is not None
-    ]
-    if not points:
-        return ""
+    # Downsample very long series while preserving endpoints and anomalous points.
+    if len(points) > 400:
+        stride = max(1, len(points) // 240)
+        sampled: list[tuple[float, float]] = []
+        for idx, pt in enumerate(points):
+            v = pt[1]
+            is_anom = False
+            if threshold is not None:
+                is_anom = (v < threshold) if threshold_mode == "below" else (v >= threshold)
+            if idx == 0 or idx == len(points) - 1 or idx % stride == 0 or is_anom:
+                sampled.append(pt)
+        points = sampled
 
     vals = [v for _, v in points]
     v_min = min(vals)
@@ -235,7 +296,11 @@ def _format_repro_timeline(actions: list[dict[str, Any]], started_ts: float) -> 
             f'<span class="repro-op">{escape(kind)}</span>'
             f"{desc_html}{escape(rep_badge)}</span>"
         )
-    raw = escape(_json(actions))
+    raw_subset = actions[-200:]
+    raw_json = _json(raw_subset)
+    if len(actions) > 200:
+        raw_json = f"// Showing last 200 of {len(actions)} events (full trace in patrol_result.json)\n" + raw_json
+    raw = escape(raw_json)
     return (
         f'<div class="repro-box">'
         f'<div class="repro-title" data-zh="复现操作时间线（共 {len(actions)} 步）">'
@@ -439,8 +504,9 @@ def _finding_card(
 def _html_report(result: PatrolResult, output: Path, markdown_summary: str) -> str:
     passed = sum(step.ok for step in result.steps)
     total_steps = len(result.steps)
-    pass_pct = (passed / total_steps * 100.0) if total_steps else 100.0
-    fail_pct = 100.0 - pass_pct if total_steps else 0.0
+    has_steps = total_steps > 0
+    pass_pct = (passed / total_steps * 100.0) if has_steps else 0.0
+    fail_pct = (100.0 - pass_pct) if has_steps else 0.0
 
     p0 = result.p0_count
     p1 = result.p1_count
@@ -448,20 +514,22 @@ def _html_report(result: PatrolResult, output: Path, markdown_summary: str) -> s
     info_cnt = sum(1 for f in result.findings if f.severity == Severity.INFO)
     total_occurrences = sum(f.count for f in result.findings)
 
-    tel = result.telemetry or {}
-    fps_min = tel.get("fps_min")
-    fps_avg = tel.get("fps_avg")
-    fps_max = tel.get("fps_max")
-    min_fps_thresh = tel.get("min_fps_threshold")
-    mem_base = tel.get("memory_baseline_mb")
-    mem_peak = tel.get("memory_peak_mb")
-    mem_growth_thresh = tel.get("memory_growth_threshold_mb")
+    tel = result.telemetry if isinstance(result.telemetry, dict) else {}
+    fps_min = _safe_float(tel.get("fps_min"))
+    fps_avg = _safe_float(tel.get("fps_avg"))
+    fps_max = _safe_float(tel.get("fps_max"))
+    min_fps_thresh = _safe_float(tel.get("min_fps_threshold"))
+    mem_base = _safe_float(tel.get("memory_baseline_mb"))
+    mem_peak = _safe_float(tel.get("memory_peak_mb"))
+    mem_growth_thresh = _safe_float(tel.get("memory_growth_threshold_mb"))
+    frame_count_int = _safe_nonneg_int(tel.get("frame_count", 0))
+    frame_count_display = str(frame_count_int) if frame_count_int is not None else "—"
 
     if fps_min is not None:
         fps_main = f"{fps_avg:.1f} FPS" if fps_avg is not None else f"{fps_min:.1f} FPS"
         fps_sub = f"min {fps_min:.1f} · max {fps_max:.1f}" if fps_max is not None else ""
         fps_sub_zh = f"最低 {fps_min:.1f} · 最高 {fps_max:.1f}" if fps_max is not None else ""
-        fps_warn = min_fps_thresh is not None and fps_min < float(min_fps_thresh)
+        fps_warn = min_fps_thresh is not None and fps_min < min_fps_thresh
         fps_badge = (
             '<span class="sev-chip p1" data-zh="帧率骤降">FPS Dip</span>'
             if fps_warn
@@ -471,11 +539,11 @@ def _html_report(result: PatrolResult, output: Path, markdown_summary: str) -> s
         fps_main, fps_sub, fps_sub_zh, fps_badge = "—", "No FPS samples", "无帧率采样", ""
 
     if mem_base is not None and mem_peak is not None:
-        delta = float(mem_peak) - float(mem_base)
+        delta = mem_peak - mem_base
         mem_main = f"{mem_peak:.0f} MB"
         mem_sub = f"baseline {mem_base:.0f} MB · +{delta:.0f} MB peak delta"
         mem_sub_zh = f"基线 {mem_base:.0f} MB · 峰值增量 +{delta:.0f} MB"
-        mem_warn = mem_growth_thresh is not None and delta >= float(mem_growth_thresh)
+        mem_warn = mem_growth_thresh is not None and delta >= mem_growth_thresh
         mem_badge = (
             f'<span class="sev-chip p1">+{delta:.0f} MB</span>'
             if mem_warn
@@ -491,14 +559,14 @@ def _html_report(result: PatrolResult, output: Path, markdown_summary: str) -> s
         "FPS",
         "var(--accent)",
         "grad-fps",
-        threshold=float(min_fps_thresh) if min_fps_thresh is not None else None,
+        threshold=min_fps_thresh,
         threshold_mode="below",
         threshold_label=f"min {min_fps_thresh:.0f} FPS" if min_fps_thresh is not None else "",
         threshold_label_zh=f"下限 {min_fps_thresh:.0f} FPS" if min_fps_thresh is not None else "",
         title_zh="帧率曲线 (FPS)",
     )
     mem_thresh_abs = (
-        float(mem_base) + float(mem_growth_thresh)
+        mem_base + mem_growth_thresh
         if mem_base is not None and mem_growth_thresh is not None
         else None
     )
@@ -519,11 +587,8 @@ def _html_report(result: PatrolResult, output: Path, markdown_summary: str) -> s
     max_step_sec = max((s.elapsed_sec for s in result.steps), default=0.001)
     step_rows = []
     for idx, step in enumerate(result.steps, start=1):
-        is_soft_fail = bool(
-            getattr(step, "soft_failed", False)
-            or (isinstance(step.data, dict) and step.data.get("soft_failed"))
-        )
-        st_cls = "soft-fail" if is_soft_fail else ("pass" if step.ok else "fail")
+        st_cls, _st_en, _st_zh = _step_status_info(step)
+        is_soft_fail = st_cls == "soft-fail"
         pct = max(4.0, min(100.0, (step.elapsed_sec / max(max_step_sec, 0.001)) * 100.0))
         sub = step.detail or str(step.data.get("detail", "")) if isinstance(step.data, dict) else step.detail
         sub_html = f'<div class="step-detail mono">{escape(sub)}</div>' if sub else ""
@@ -570,6 +635,8 @@ def _html_report(result: PatrolResult, output: Path, markdown_summary: str) -> s
         for idx, f in enumerate(result.findings)
     )
 
+    canonical_status, verdict_cls, verdict_label, verdict_label_zh = _resolve_verdict(result)
+
     if result.findings:
         findings_section_body = (
             f'<div class="finding-list">{findings_html}</div>'
@@ -580,25 +647,26 @@ def _html_report(result: PatrolResult, output: Path, markdown_summary: str) -> s
             '<button type="button" id="reset-filters" class="btn" data-zh="重置筛选">Reset Filters</button>'
             "</div>"
         )
-    else:
+    elif canonical_status == "PASS":
         findings_section_body = (
             f'<div class="empty-state">{_SHIELD_OK_SVG}'
-            '<h3 data-zh="全部通过 — 零缺陷检出">All Clear — Zero Findings Detected</h3>'
-            '<p data-zh="本次巡检期间，客户端日志、服务端日志、视觉异常哨兵、卡死检测及性能基线均保持正常。">'
-            "Client logs, server logs, visual glitch sentinels, stuck detector, and "
-            "performance baselines stayed clean throughout this patrol run.</p></div>"
+            '<h3 data-zh="零缺陷记录">Zero Findings Recorded</h3>'
+            '<p data-zh="本次通过的巡检未记录任何客户端日志、服务端日志、视觉异常或性能缺陷。">'
+            "No client log, server log, visual glitch, stuck, or performance findings were recorded in this passing run.</p></div>"
+        )
+    else:
+        findings_section_body = (
+            '<div class="empty-state">'
+            f'<h3 data-zh="已记录 0 项缺陷（运行状态：{escape(verdict_label_zh)}）">'
+            f"Zero Findings Recorded (Run Status: {escape(verdict_label)})</h3>"
+            '<p data-zh="当前未记录黑匣子或哨兵缺陷，但本次运行未达到 PASS，请结合上方运行状态与步骤执行链路排查原因。">'
+            "No blackbox or sentinel findings were recorded, but the run did not finish with PASS; "
+            "inspect the run status and step execution trace above.</p></div>"
         )
 
-    raw_status = str(getattr(result, "status", "") or ("PASS" if result.ok else "FAIL")).upper()
-    verdict_map = {
-        "PASS": ("pass", "Passed", "通过"),
-        "FAIL": ("fail", "Failed", "失败"),
-        "INCONCLUSIVE": ("inconclusive", "Inconclusive", "结果未定"),
-        "ABORTED": ("aborted", "Aborted", "已中止"),
-    }
-    verdict_cls, verdict_label, verdict_label_zh = verdict_map.get(
-        raw_status, ("pass", "Passed", "通过") if result.ok else ("fail", "Failed", "失败")
-    )
+    steps_chip_cls = "ok" if (has_steps and passed == total_steps) else ("p0" if has_steps else "p2")
+    steps_chip_text = f"{pass_pct:.0f}%" if has_steps else "—"
+    steps_chip_zh = f"{pass_pct:.0f}%" if has_steps else "无数据"
     summary_b64 = base64.b64encode(markdown_summary.encode("utf-8")).decode("ascii")
     run_id = escape(result.run_id)
     adapter = escape(result.adapter_level.value)
@@ -653,7 +721,7 @@ def _html_report(result: PatrolResult, output: Path, markdown_summary: str) -> s
       <span class="kpi-label" data-zh="执行步骤">Steps Executed</span>
       <div class="kpi-value-row">
         <span class="kpi-value num">{passed}/{total_steps}</span>
-        <span class="sev-chip {'ok' if passed == total_steps else 'p0'} num">{pass_pct:.0f}%</span>
+        <span class="sev-chip {steps_chip_cls} num" data-zh="{steps_chip_zh}">{steps_chip_text}</span>
       </div>
       <div class="progress-track">
         <div class="progress-pass" style="width:{pass_pct:.1f}%"></div>
@@ -698,7 +766,7 @@ def _html_report(result: PatrolResult, output: Path, markdown_summary: str) -> s
     <div class="panel">
       <div class="panel-head">
         <h2 class="panel-title" data-zh="实时遥测时序">Live Telemetry Timeline</h2>
-        <span class="panel-meta mono num" data-zh="已采样 {tel.get('frame_count', 0)} 帧">{tel.get('frame_count', 0)} frames sampled</span>
+        <span class="panel-meta mono num" data-zh="已采样 {escape(frame_count_display, quote=True)} 帧">{escape(frame_count_display)} frames sampled</span>
       </div>
       <div class="charts-stack">
         {fps_chart}
@@ -768,12 +836,12 @@ def _markdown_text(value: str) -> str:
 
 
 def _markdown_report(result: PatrolResult) -> str:
-    status = "Passed" if result.ok else "Failed"
+    canonical_status, _cls, status_label, _zh = _resolve_verdict(result)
     passed = sum(step.ok for step in result.steps)
     lines = [
         f"# Patrol report — {_markdown_text(result.run_id)}",
         "",
-        f"**{status}** · {result.elapsed_sec:.2f} s · {passed}/{len(result.steps)} steps passed",
+        f"**{status_label} ({canonical_status})** · {result.elapsed_sec:.2f} s · {passed}/{len(result.steps)} steps passed",
         "",
         "## Steps",
         "",
@@ -781,7 +849,7 @@ def _markdown_report(result: PatrolResult) -> str:
         "| --- | --- | --- | --- |",
     ]
     for step in result.steps:
-        step_status = "Passed" if step.ok else "Failed"
+        _st_cls, step_status, _st_zh = _step_status_info(step)
         name, detail = _markdown_text(step.name), _markdown_text(step.detail)
         lines.append(f"| {name} | {step_status} | {step.elapsed_sec:.2f} s | {detail} |")
     lines.extend(("", "## Findings", ""))

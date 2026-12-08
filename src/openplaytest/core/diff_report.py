@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import base64
 import io
+import math
 import os
 from html import escape
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
+from openplaytest.core.path_safety import safe_read_image_bytes
 from openplaytest.core.report_assets import (
     LOGO_SVG as _LOGO_SVG,
 )
@@ -92,13 +94,45 @@ def _render_severity_svg(diff: RunDiffResult) -> str:
     return "".join(parts)
 
 
-def _fmt_num(val: float | None, *, signed: bool = False, unit: str = "") -> str:
-    if val is None:
+_METRIC_ZH_MAP = {
+    "Elapsed": "总耗时",
+    "FPS avg": "平均帧率 (FPS)",
+    "FPS min": "最低帧率 (FPS)",
+    "FPS max": "最高帧率 (FPS)",
+    "Memory peak": "峰值内存",
+    "Memory baseline": "基线内存",
+    "Steps passed": "通过步骤",
+    "Clients passed": "通过客户端",
+}
+_UNIT_ZH_MAP = {"steps": "步骤", "clients": "客户端"}
+_INTEGER_UNITS = frozenset({"steps", "clients"})
+
+
+def _safe_finite(val: Any) -> float | None:
+    if isinstance(val, bool) or val is None:
+        return None
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
+
+
+def _fmt_num(
+    val: float | None,
+    *,
+    signed: bool = False,
+    unit: str = "",
+    as_int: bool | None = None,
+) -> str:
+    num = _safe_finite(val)
+    if num is None:
         return "—"
     suffix = f" {unit}" if unit else ""
-    if abs(val - round(val)) < 1e-6 and unit in {"steps", "clients"}:
-        return f"{int(round(val)):+d}{suffix}" if signed else f"{int(round(val))}{suffix}"
-    return (f"{val:+.2f}" if signed else f"{val:.2f}") + suffix
+    want_int = (unit in _INTEGER_UNITS) if as_int is None else as_int
+    if want_int and abs(num - round(num)) < 1e-6:
+        return f"{int(round(num)):+d}{suffix}" if signed else f"{int(round(num))}{suffix}"
+    return (f"{num:+.2f}" if signed else f"{num:.2f}") + suffix
 
 
 def _render_telemetry_table(deltas: list[TelemetryDelta]) -> str:
@@ -110,39 +144,32 @@ def _render_telemetry_table(deltas: list[TelemetryDelta]) -> str:
             "</div>"
         )
     dir_zh_map = {"improved": "改善", "regressed": "退化", "neutral": "持平"}
-    metric_zh_map = {
-        "Elapsed": "总耗时",
-        "FPS avg": "平均帧率 (FPS)",
-        "FPS min": "最低帧率 (FPS)",
-        "FPS max": "最高帧率 (FPS)",
-        "Memory peak": "峰值内存",
-        "Memory baseline": "基线内存",
-        "Steps passed": "通过步骤",
-        "Clients passed": "通过客户端",
-    }
-    unit_zh_map = {"steps": "步骤", "clients": "客户端"}
     rows: list[str] = []
     for d in deltas:
-        pct_str = f"{d.pct_change:+.1f}%" if d.pct_change is not None else "—"
-        bar_pct = min(100.0, abs(d.pct_change)) if d.pct_change is not None else 0.0
-        if bar_pct == 0.0 and d.delta:
+        pct_num = _safe_finite(d.pct_change)
+        pct_str = f"{pct_num:+.1f}%" if pct_num is not None else "—"
+        bar_pct = min(100.0, abs(pct_num)) if pct_num is not None else 0.0
+        delta_num = _safe_finite(d.delta)
+        if bar_pct == 0.0 and delta_num:
             bar_pct = 18.0
         bar_cls = d.direction if d.direction in {"improved", "regressed"} else ""
         dir_zh = dir_zh_map.get(d.direction, d.direction)
-        label_zh = metric_zh_map.get(d.label, d.label)
+        label_zh = _METRIC_ZH_MAP.get(d.label, d.label)
         label_zh_attr = f' data-zh="{escape(label_zh, quote=True)}"' if label_zh != d.label else ""
-        unit_zh = unit_zh_map.get(d.unit, d.unit)
+        unit_zh = _UNIT_ZH_MAP.get(d.unit, d.unit)
+        is_int_unit = d.unit in _INTEGER_UNITS
 
         def _val_cell(
             val: float | None,
             *,
             unit: str = d.unit,
             zh_unit: str = unit_zh,
+            as_int: bool = is_int_unit,
             signed: bool = False,
         ) -> str:
-            en_text = _fmt_num(val, signed=signed, unit=unit)
-            if zh_unit != unit and val is not None:
-                zh_text = _fmt_num(val, signed=signed, unit=zh_unit)
+            en_text = _fmt_num(val, signed=signed, unit=unit, as_int=as_int)
+            if zh_unit != unit and _safe_finite(val) is not None:
+                zh_text = _fmt_num(val, signed=signed, unit=zh_unit, as_int=as_int)
                 return f'<td class="num mono" data-zh="{escape(zh_text, quote=True)}">{escape(en_text)}</td>'
             return f'<td class="num mono">{escape(en_text)}</td>'
 
@@ -175,9 +202,10 @@ def _render_telemetry_table(deltas: list[TelemetryDelta]) -> str:
 
 
 def _render_diff_finding_card(finding: DiffFinding, open_default: bool = False) -> str:
-    status = finding.status
-    badge_label = {"new": "+NEW", "fixed": "FIXED", "persisting": "PERSISTING"}.get(status, status.upper())
-    badge_label_zh = {"new": "+新增", "fixed": "已修复", "persisting": "持续存在"}.get(status, badge_label)
+    raw_status = str(finding.status or "").strip().lower()
+    status = raw_status if raw_status in {"new", "fixed", "persisting"} else "unknown"
+    badge_label = {"new": "+NEW", "fixed": "FIXED", "persisting": "PERSISTING"}.get(status, "UNKNOWN")
+    badge_label_zh = {"new": "+新增", "fixed": "已修复", "persisting": "持续存在"}.get(status, "未知")
     sev = (finding.severity or "P2").upper()
     sev_cls = sev.lower() if sev in {"P0", "P1", "P2"} else "p2"
     delta_sign = f"{finding.count_delta:+d}" if finding.count_delta != 0 else "±0"
@@ -207,7 +235,7 @@ def _render_diff_finding_card(finding: DiffFinding, open_default: bool = False) 
         '<svg class="chevron" viewBox="0 0 16 16" fill="none" aria-hidden="true">'
         '<path d="M6 3.5L10.5 8L6 12.5" stroke="currentColor" stroke-width="1.8" '
         'stroke-linecap="round" stroke-linejoin="round"/></svg>'
-        f'<span class="diff-chip {escape(status)}" data-zh="{escape(badge_label_zh, quote=True)}">{badge_label}</span>'
+        f'<span class="diff-chip {escape(status, quote=True)}" data-zh="{escape(badge_label_zh, quote=True)}">{escape(badge_label)}</span>'
         f'<span class="sev-chip {sev_cls}">{escape(sev)}</span>'
         f'<span class="finding-title">{escape(finding.title or "Untitled finding")}</span>'
         f'<span class="tag">{escape(finding.category or "unknown")}</span>'
@@ -232,47 +260,117 @@ def _render_diff_finding_card(finding: DiffFinding, open_default: bool = False) 
     )
 
 
+_MAX_EMBED_IMAGE_BYTES = 16 * 1024 * 1024
+_MAX_TOTAL_EMBED_BYTES = 32 * 1024 * 1024
+
+
 def _image_data_uri(
     path_str: str,
     *,
     max_width: int = 960,
     external_dir: Path | None = None,
+    allowed_roots: tuple[Path, ...] | None = None,
+    cache: dict[tuple[str, int, str], str] | None = None,
+    budget_state: list[int] | None = None,
 ) -> str:
     if not path_str:
         return ""
-    path = Path(path_str)
-    if not path.is_file():
-        return ""
+    candidate = Path(path_str)
+    cache_key = (str(candidate), int(max_width), str(external_dir or ""))
+    if cache is not None and cache_key in cache:
+        return cache[cache_key]
+
+    matched_root: Path | None = None
+    if allowed_roots:
+        for root in allowed_roots:
+            try:
+                raw, mime, resolved = safe_read_image_bytes(
+                    candidate,
+                    root=root,
+                    max_bytes=_MAX_EMBED_IMAGE_BYTES,
+                    allow_external=False,
+                    reject_symlinks=True,
+                )
+                matched_root = root
+                break
+            except (ValueError, OSError):
+                continue
+        if matched_root is None:
+            if cache is not None:
+                cache[cache_key] = ""
+            return ""
+    else:
+        try:
+            raw, mime, resolved = safe_read_image_bytes(
+                candidate,
+                root=None,
+                max_bytes=_MAX_EMBED_IMAGE_BYTES,
+                allow_external=True,
+                reject_symlinks=True,
+            )
+        except (ValueError, OSError):
+            if cache is not None:
+                cache[cache_key] = ""
+            return ""
+
     if external_dir is not None:
         try:
-            rel = Path(os.path.relpath(path.resolve(), external_dir.resolve())).as_posix()
-            return quote(rel, safe="/")
+            rel = Path(os.path.relpath(resolved, external_dir.resolve())).as_posix()
+            result = quote(rel, safe="/")
         except ValueError:
-            return path.resolve().as_uri()
-    try:
-        raw = path.read_bytes()
-    except OSError:
-        return ""
-    suffix = path.suffix.lower().lstrip(".")
-    mime = "jpeg" if suffix in {"jpg", "jpeg"} else (suffix or "png")
-    if max_width > 0 and (len(raw) > 120_000 or suffix == "png"):
-        try:
-            from PIL import Image
+            result = resolved.as_uri()
+        if cache is not None:
+            cache[cache_key] = result
+        return result
 
+    # Validate & optionally resize/compress via Pillow when available.
+    try:
+        from PIL import Image
+    except ImportError:
+        Image = None  # type: ignore[assignment]
+
+    if Image is not None:
+        try:
             with Image.open(io.BytesIO(raw)) as img:
-                rgb = img.convert("RGB")
-                if rgb.width > max_width:
-                    new_h = max(1, int(round(rgb.height * (max_width / rgb.width))))
-                    rgb = rgb.resize((max_width, new_h), Image.Resampling.LANCZOS)
-                buf = io.BytesIO()
-                rgb.save(buf, format="JPEG", quality=82, optimize=True)
-                compressed = buf.getvalue()
-                if len(compressed) < len(raw):
-                    raw = compressed
-                    mime = "jpeg"
+                img.load()
+                needs_resize = max_width > 0 and img.width > max_width
+                wants_compress = max_width > 0 and (len(raw) > 120_000 or mime == "png")
+                if needs_resize or wants_compress:
+                    rgb = img.convert("RGB")
+                    resized = None
+                    try:
+                        target_img = rgb
+                        if needs_resize:
+                            new_h = max(1, int(round(rgb.height * (max_width / rgb.width))))
+                            resized = rgb.resize((max_width, new_h), Image.Resampling.LANCZOS)
+                            target_img = resized
+                        with io.BytesIO() as buf:
+                            target_img.save(buf, format="JPEG", quality=82, optimize=True)
+                            compressed = buf.getvalue()
+                        if needs_resize or len(compressed) < len(raw):
+                            raw = compressed
+                            mime = "jpeg"
+                    finally:
+                        if resized is not None:
+                            resized.close()
+                        rgb.close()
         except Exception:
-            pass
-    return f"data:image/{mime};base64,{base64.b64encode(raw).decode('ascii')}"
+            # Reject undecodable/corrupted images rather than embedding raw bytes.
+            if cache is not None:
+                cache[cache_key] = ""
+            return ""
+
+    if budget_state is not None:
+        if budget_state[0] + len(raw) > _MAX_TOTAL_EMBED_BYTES:
+            if cache is not None:
+                cache[cache_key] = ""
+            return ""
+        budget_state[0] += len(raw)
+
+    result = f"data:image/{mime};base64,{base64.b64encode(raw).decode('ascii')}"
+    if cache is not None:
+        cache[cache_key] = result
+    return result
 
 
 def _render_warnings_banner(diff: RunDiffResult) -> str:
@@ -426,39 +524,54 @@ def _render_visual_diff_section(
     )
     regressed_n = sum(1 for it in items if getattr(it, "status", "") in {"regressed", "size_mismatch"})
     cards: list[str] = []
+    image_cache: dict[tuple[str, int, str], str] = {}
+    budget_state = [0]
 
     for idx, item in enumerate(items):
         status = str(getattr(item, "status", "changed"))
         label = str(getattr(item, "label", f"snapshot_{idx + 1}"))
-        changed_pct = float(getattr(item, "changed_pct", 0.0))
-        rmse = float(getattr(item, "rmse", 0.0))
-        ssim = getattr(item, "ssim", None)
-        width = int(getattr(item, "width", 0))
-        height = int(getattr(item, "height", 0))
-        ignored_px = int(getattr(item, "ignored_pixels", 0))
+        changed_pct = _safe_finite(getattr(item, "changed_pct", 0.0)) or 0.0
+        rmse = _safe_finite(getattr(item, "rmse", 0.0)) or 0.0
+        ssim = _safe_finite(getattr(item, "ssim", None))
+        width = int(getattr(item, "width", 0) or 0)
+        height = int(getattr(item, "height", 0) or 0)
+        ignored_px = int(getattr(item, "ignored_pixels", 0) or 0)
         base_uri = _image_data_uri(
             str(getattr(item, "baseline_path", "")),
             max_width=embed_max_width,
             external_dir=external_dir,
+            cache=image_cache,
+            budget_state=budget_state,
         )
         cand_uri = _image_data_uri(
             str(getattr(item, "candidate_path", "")),
             max_width=embed_max_width,
             external_dir=external_dir,
+            cache=image_cache,
+            budget_state=budget_state,
         )
         heat_uri = _image_data_uri(
             str(getattr(item, "heatmap_path", "")),
             max_width=embed_max_width,
             external_dir=external_dir,
+            cache=image_cache,
+            budget_state=budget_state,
         )
+        base_src = escape(base_uri, quote=True)
+        cand_src = escape(cand_uri, quote=True)
+        heat_src = escape(heat_uri, quote=True)
         ssim_html = (
-            f'<span>SSIM: <strong>{float(ssim):.4f}</strong></span>'
+            f'<span>SSIM: <strong>{ssim:.4f}</strong></span>'
             if ssim is not None
             else ""
         )
 
         can_split = bool(base_uri and cand_uri and status != "size_mismatch")
-        default_view = "split" if can_split else ("side-by-side" if (base_uri or cand_uri) else "heatmap")
+        default_view = (
+            "split"
+            if can_split
+            else ("heatmap" if (heat_uri and not base_uri and not cand_uri) else "side-by-side")
+        )
         dims = f"{width}×{height}" if width and height else "—"
         ignored_html = (
             f'<span class="tag mono" data-zh="忽略 {ignored_px} px">Ignored {ignored_px} px</span>'
@@ -488,8 +601,8 @@ def _render_visual_diff_section(
                 f'<div class="vdiff-view" data-view="split"{"" if default_view == "split" else " hidden"}>'
                 '<div class="split-wrap">'
                 '<div class="split-stage" tabindex="0" role="group" aria-label="Before and after visual comparison">'
-                f'<img src="{base_uri}" alt="Baseline {escape(label, quote=True)}">'
-                f'<div class="split-after"><img src="{cand_uri}" alt="Candidate {escape(label, quote=True)}"></div>'
+                f'<img class="vdiff-base-img" src="{base_src}" alt="Baseline {escape(label, quote=True)}">'
+                f'<div class="split-after"><img class="vdiff-cand-img" src="{cand_src}" alt="Candidate {escape(label, quote=True)}"></div>'
                 '<div class="split-divider"><div class="split-handle" aria-hidden="true">⇄</div></div>'
                 '<span class="split-tag before" data-zh="基线 Before">Before</span>'
                 '<span class="split-tag after" data-zh="候选 After">After</span>'
@@ -506,20 +619,24 @@ def _render_visual_diff_section(
         if heat_uri:
             views_html.append(
                 f'<div class="vdiff-view" data-view="heatmap"{"" if default_view == "heatmap" else " hidden"}>'
-                f'<div class="heatmap-stage"><img src="{heat_uri}" alt="Diff heatmap {escape(label, quote=True)}"></div>'
+                f'<div class="heatmap-stage"><img src="{heat_src}" alt="Diff heatmap {escape(label, quote=True)}"></div>'
                 "</div>"
             )
 
-        base_pane = (
-            f'<img src="{base_uri}" alt="Baseline {escape(label, quote=True)}">'
-            if base_uri
-            else '<div class="sbs-missing" data-zh="基线无此快照">Snapshot not present in Baseline</div>'
-        )
-        cand_pane = (
-            f'<img src="{cand_uri}" alt="Candidate {escape(label, quote=True)}">'
-            if cand_uri
-            else '<div class="sbs-missing" data-zh="候选无此快照">Snapshot not present in Candidate</div>'
-        )
+        if can_split and base_uri.startswith("data:"):
+            base_pane = f'<img data-mirror-role="base" alt="Baseline {escape(label, quote=True)}">'
+            cand_pane = f'<img data-mirror-role="cand" alt="Candidate {escape(label, quote=True)}">'
+        else:
+            base_pane = (
+                f'<img src="{base_src}" alt="Baseline {escape(label, quote=True)}">'
+                if base_uri
+                else '<div class="sbs-missing" data-zh="基线无此快照">Snapshot not present in Baseline</div>'
+            )
+            cand_pane = (
+                f'<img src="{cand_src}" alt="Candidate {escape(label, quote=True)}">'
+                if cand_uri
+                else '<div class="sbs-missing" data-zh="候选无此快照">Snapshot not present in Candidate</div>'
+            )
         views_html.append(
             f'<div class="vdiff-view" data-view="side-by-side"{"" if default_view == "side-by-side" else " hidden"}>'
             '<div class="sbs-grid">'
@@ -582,14 +699,22 @@ def _telemetry_kpi_summary(deltas: list[TelemetryDelta]) -> tuple[str, str, str,
         first = regressed[0]
         val = f"{len(regressed)} regressed"
         val_zh = f"{len(regressed)} 项退化"
-        sub = f"{first.label}: {_fmt_num(first.delta, signed=True, unit=first.unit)}"
-        return val, val_zh, sub, sub, "warn"
+        is_int = first.unit in _INTEGER_UNITS
+        sub = f"{first.label}: {_fmt_num(first.delta, signed=True, unit=first.unit, as_int=is_int)}"
+        lbl_zh = _METRIC_ZH_MAP.get(first.label, first.label)
+        unit_zh = _UNIT_ZH_MAP.get(first.unit, first.unit)
+        sub_zh = f"{lbl_zh}: {_fmt_num(first.delta, signed=True, unit=unit_zh, as_int=is_int)}"
+        return val, val_zh, sub, sub_zh, "warn"
     if improved:
         first = improved[0]
         val = f"{len(improved)} improved"
         val_zh = f"{len(improved)} 项改善"
-        sub = f"{first.label}: {_fmt_num(first.delta, signed=True, unit=first.unit)}"
-        return val, val_zh, sub, sub, "ok"
+        is_int = first.unit in _INTEGER_UNITS
+        sub = f"{first.label}: {_fmt_num(first.delta, signed=True, unit=first.unit, as_int=is_int)}"
+        lbl_zh = _METRIC_ZH_MAP.get(first.label, first.label)
+        unit_zh = _UNIT_ZH_MAP.get(first.unit, first.unit)
+        sub_zh = f"{lbl_zh}: {_fmt_num(first.delta, signed=True, unit=unit_zh, as_int=is_int)}"
+        return val, val_zh, sub, sub_zh, "ok"
     return "Stable", "平稳", f"{len(deltas)} metric(s) neutral", f"{len(deltas)} 项指标持平", "accent"
 
 
@@ -603,6 +728,9 @@ def render_diff_html(
 ) -> str:
     """Render a self-contained Observatory Dark/Light HTML regression diff report."""
     from openplaytest.core.diff import render_diff_markdown
+
+    if external_assets and output_dir is None:
+        raise ValueError("external_assets=True requires a valid output_dir to resolve relative asset links.")
 
     markdown_text = render_diff_markdown(diff, title=title)
     md_escaped = escape(markdown_text, quote=False).replace("</script>", "<\\/script>")
@@ -637,7 +765,7 @@ def render_diff_html(
         empty_html = (
             '<div class="empty-state" id="empty-state">'
             f"{_SHIELD_OK_SVG}"
-            "<h3>Zero Findings Across Both Runs</h3>"
+            '<h3 data-zh="两次运行均零缺陷">Zero Findings Across Both Runs</h3>'
             '<p data-zh="基线与候选两次运行均未记录任何缺陷。">'
             "Both Baseline and Candidate runs completed with zero recorded defects.</p>"
             "</div>"
@@ -646,7 +774,7 @@ def render_diff_html(
         empty_html = (
             '<div class="empty-state" id="empty-state" hidden>'
             f"{_SHIELD_OK_SVG}"
-            "<h3>No Matching Findings</h3>"
+            '<h3 data-zh="无匹配缺陷">No Matching Findings</h3>'
             '<p data-zh="当前状态、严重级别或搜索条件下没有匹配的缺陷差异。">'
             "No diff findings match the current status, severity, or search filter.</p>"
             "</div>"

@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import math
 from html import escape
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from openplaytest.core.report_assets import (
     LOGO_SVG as _LOGO_SVG,
@@ -22,6 +23,16 @@ _TREND_CSS = load_css("trend_report.css")
 _TREND_JS = load_asset("trend_report.js")
 
 
+def _safe_float(v: Any) -> float | None:
+    if isinstance(v, bool) or v is None:
+        return None
+    try:
+        num = float(v)
+    except (TypeError, ValueError):
+        return None
+    return num if math.isfinite(num) else None
+
+
 def _render_line_svg(
     labels: list[str],
     values: list[float | None],
@@ -31,7 +42,11 @@ def _render_line_svg(
     unit: str,
     aria_label: str,
 ) -> str:
-    valid = [(idx, float(v)) for idx, v in enumerate(values) if v is not None]
+    valid: list[tuple[int, float]] = []
+    for idx, v in enumerate(values):
+        fv = _safe_float(v)
+        if fv is not None:
+            valid.append((idx, fv))
     if not valid:
         return (
             '<div class="empty-state" data-zh="当前窗口内暂无该指标采样数据。">'
@@ -120,7 +135,7 @@ def _render_findings_bars_svg(report: TrendReport) -> str:
     totals = [p.p0_count + p.p1_count + p.p2_count for p in points]
     max_val = max(1, *totals)
     step_w = plot_w / max(1, len(points))
-    bar_w = max(6.0, min(26.0, step_w * 0.62))
+    bar_w = min(26.0, max(1.5, step_w * 0.72))
 
     parts = [
         f'<svg class="svg-chart" viewBox="0 0 {width} {height}" role="img" aria-label="Findings trend across runs">'
@@ -260,19 +275,24 @@ def render_trend_html(
         "ABORTED": "已中止",
     }
     for p in reversed(report.points):
-        st = (p.status or ("PASS" if p.ok else "FAIL")).upper()
-        cls = st.lower() if st in {"PASS", "FAIL", "INCONCLUSIVE", "ABORTED"} else "fail"
-        fps_str = f"{p.fps_avg:.1f}" if p.fps_avg is not None else "—"
-        mem_str = f"{p.memory_peak_mb:.0f}" if p.memory_peak_mb is not None else "—"
+        raw_st = str(p.status or ("PASS" if p.ok else "FAIL")).strip().upper()
+        st = raw_st if raw_st in status_zh else "UNKNOWN"
+        cls = st.lower() if st in status_zh else "fail"
+        st_zh = status_zh.get(st, "未知")
+        fps_v = _safe_float(p.fps_avg)
+        mem_v = _safe_float(p.memory_peak_mb)
+        elapsed_v = _safe_float(p.elapsed_sec) or 0.0
+        fps_str = f"{fps_v:.1f}" if fps_v is not None else "—"
+        mem_str = f"{mem_v:.0f}" if mem_v is not None else "—"
         run_rows.append(
             f'<tr data-status="{escape(st, quote=True)}">'
             f'<td class="mono">{escape(p.run_id)}</td>'
-            f'<td><span class="pill {cls}" data-zh="{status_zh.get(st, st)}">{escape(st)}</span></td>'
-            f'<td class="num mono">{p.steps_passed}/{p.steps_total}</td>'
-            f'<td class="num mono">{p.p0_count} / {p.p1_count} / {p.p2_count}</td>'
+            f'<td><span class="pill {cls}" data-zh="{escape(st_zh, quote=True)}">{escape(st)}</span></td>'
+            f'<td class="num mono">{int(p.steps_passed)}/{int(p.steps_total)}</td>'
+            f'<td class="num mono">{int(p.p0_count)} / {int(p.p1_count)} / {int(p.p2_count)}</td>'
             f'<td class="num mono">{fps_str}</td>'
             f'<td class="num mono">{mem_str}</td>'
-            f'<td class="num mono">{p.elapsed_sec:.2f}s</td>'
+            f'<td class="num mono">{elapsed_v:.2f}s</td>'
             "</tr>"
         )
     runs_body = (

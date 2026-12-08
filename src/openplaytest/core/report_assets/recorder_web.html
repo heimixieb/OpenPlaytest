@@ -55,7 +55,8 @@ code, pre, .mono { font-family: var(--font-mono); }
   appearance: none; border: 1px solid var(--border-strong); background: var(--bg-card); color: var(--ink);
   font: inherit; font-size: 0.78rem; font-weight: 600; padding: 0.36rem 0.72rem; border-radius: 0.48rem; cursor: pointer;
 }
-.btn:hover { background: var(--bg-hover); border-color: var(--accent); }
+.btn:hover:not(:disabled) { background: var(--bg-hover); border-color: var(--accent); }
+.btn:disabled { opacity: 0.5; cursor: not-allowed; }
 .btn.primary { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
 .btn.ok { background: var(--ok-soft); color: var(--ok); border-color: var(--ok); }
 .btn.sm { padding: 0.22rem 0.5rem; font-size: 0.72rem; }
@@ -97,6 +98,10 @@ code, pre, .mono { font-family: var(--font-mono); }
 .toast {
   margin-top: 0.6rem; padding: 0.45rem 0.7rem; border-radius: 0.45rem; font-size: 0.76rem;
   background: var(--ok-soft); color: var(--ok); border: 1px solid rgba(16, 185, 129, 0.35); display: none;
+  overflow-wrap: anywhere; word-break: break-word; max-width: 100%;
+}
+.toast.error {
+  background: var(--rec-soft); color: var(--rec); border-color: rgba(244, 63, 94, 0.4);
 }
 @media (max-width: 1080px) { .layout { grid-template-columns: 1fr; } }
 </style>
@@ -169,28 +174,107 @@ code, pre, .mono { font-family: var(--font-mono); }
   let lang = 'en';
   let latestToml = '';
   let lastStatus = null;
+  let lastElSignature = null;
+  let lastStepSignature = null;
+  let lastVersion = -1;
+  let syncSeq = 0;
+  let opChain = Promise.resolve();
+  let copyTimer = null;
   const $ = (id) => document.getElementById(id);
+
+  function getCsrfToken() {
+    const meta = document.querySelector('meta[name="openplaytest-token"]');
+    if (meta && meta.content) return meta.content;
+    if (typeof window.__OPENPLAYTEST_CSRF_TOKEN__ === 'string') return window.__OPENPLAYTEST_CSRF_TOKEN__;
+    return '';
+  }
+
+  function showToast(message, isError = false) {
+    const toast = $('save-toast');
+    toast.textContent = message;
+    toast.classList.toggle('error', Boolean(isError));
+    toast.style.display = 'block';
+  }
+
+  async function fetchJson(url, opts = {}) {
+    const headers = Object.assign({}, opts.headers || {});
+    const token = getCsrfToken();
+    if (token && opts.method && opts.method.toUpperCase() !== 'GET') {
+      headers['X-OpenPlaytest-Token'] = token;
+    }
+    const res = await fetch(url, Object.assign({}, opts, { headers }));
+    let data = null;
+    try {
+      data = await res.json();
+    } catch (_) {
+      throw new Error(`HTTP ${res.status}: non-JSON response`);
+    }
+    if (!res.ok) {
+      const msg = (data && (data.error || data.detail)) || `HTTP ${res.status}`;
+      throw new Error(msg);
+    }
+    return data;
+  }
+
+  function detectInitialLang() {
+    try {
+      const q = new URLSearchParams(window.location.search).get('lang');
+      if (q === 'zh' || q === 'zh-CN') return 'zh';
+      if (q === 'en') return 'en';
+    } catch (_) {}
+    try {
+      const saved = localStorage.getItem('openplaytest-lang');
+      if (saved === 'zh' || saved === 'en') return saved;
+    } catch (_) {}
+    return 'en';
+  }
 
   function syncLabels() {
     const t = root.getAttribute('data-theme') || 'dark';
     $('theme-btn').textContent = lang === 'zh' ? (t === 'light' ? '深色模式' : '浅色模式') : (t === 'light' ? 'Dark Mode' : 'Light Mode');
     $('lang-btn').textContent = lang === 'zh' ? 'EN' : '中文';
+    if (lastStatus) {
+      const stepsCount = Array.isArray(lastStatus.steps) ? lastStatus.steps.length : 0;
+      $('steps-pill').textContent = stepsCount + (lang === 'zh' ? ' 步' : ' steps');
+    }
+    $('el-list').querySelectorAll('.act-click').forEach((b) => {
+      b.textContent = lang === 'zh' ? '点击录制' : 'Click';
+    });
+    $('el-list').querySelectorAll('.act-wait').forEach((b) => {
+      b.textContent = lang === 'zh' ? '等待' : 'Wait';
+    });
   }
-  function applyLang(next) {
+
+  function applyLang(next, persist) {
     lang = next === 'zh' ? 'zh' : 'en';
     root.lang = lang === 'zh' ? 'zh-CN' : 'en';
     document.querySelectorAll('[data-zh]').forEach((el) => {
       if (el.dataset.en === undefined) el.dataset.en = el.textContent;
       el.textContent = lang === 'zh' ? el.dataset.zh : el.dataset.en;
     });
+    if (persist) {
+      try { localStorage.setItem('openplaytest-lang', lang); } catch (_) {}
+    }
     syncLabels();
-    if (lastStatus) renderStatus(lastStatus);
   }
-  $('theme-btn').addEventListener('click', () => {
-    root.setAttribute('data-theme', root.getAttribute('data-theme') === 'light' ? 'dark' : 'light');
+
+  function applyTheme(t, persist) {
+    root.setAttribute('data-theme', t);
+    if (persist) {
+      try { localStorage.setItem('openplaytest-theme', t); } catch (_) {}
+    }
     syncLabels();
+  }
+
+  try {
+    const savedTheme = localStorage.getItem('openplaytest-theme');
+    if (savedTheme === 'light' || savedTheme === 'dark') applyTheme(savedTheme, false);
+  } catch (_) {}
+
+  $('theme-btn').addEventListener('click', () => {
+    applyTheme(root.getAttribute('data-theme') === 'light' ? 'dark' : 'light', true);
   });
-  $('lang-btn').addEventListener('click', () => applyLang(lang === 'zh' ? 'en' : 'zh'));
+  $('lang-btn').addEventListener('click', () => applyLang(lang === 'zh' ? 'en' : 'zh', true));
 
   function flatten(nodes, out = []) {
     for (const n of nodes || []) {
@@ -201,58 +285,147 @@ code, pre, .mono { font-family: var(--font-mono); }
   }
 
   function renderStatus(data) {
+    if (typeof data.version === 'number' && data.version < lastVersion) return;
+    if (typeof data.version === 'number') lastVersion = data.version;
     lastStatus = data;
+
     if (data.state) {
       $('scene-pill').textContent = `Scene: ${data.state.scene || '—'}`;
     }
+
     const elements = flatten(data.elements || []);
     $('el-count').textContent = String(elements.length);
-    const elList = $('el-list');
-    elList.innerHTML = '';
-    for (const el of elements) {
-      const target = el.id || el.name || el.text;
-      if (!target) continue;
-      const row = document.createElement('div');
-      row.className = 'el-row';
-      row.innerHTML = `<div class="el-meta"><div class="el-id mono"></div><div class="el-sub mono"></div></div><div class="el-btns"><button type="button" class="btn primary sm act-click">Click</button><button type="button" class="btn sm act-wait">Wait</button></div>`;
-      row.querySelector('.el-id').textContent = target;
-      row.querySelector('.el-sub').textContent = `[${el.role}] ${el.text || ''}`;
-      row.querySelector('.act-click').textContent = lang === 'zh' ? '点击录制' : 'Click';
-      row.querySelector('.act-wait').textContent = lang === 'zh' ? '等待' : 'Wait';
-      row.querySelector('.act-click').addEventListener('click', () => record({ op: 'click_element', target }));
-      row.querySelector('.act-wait').addEventListener('click', () => record({ op: 'wait_for_element', target, timeout_sec: 5.0 }));
-      elList.appendChild(row);
+    const elSig = JSON.stringify(elements.map((e) => [e.id || '', e.name || '', e.role || '', e.text || '']));
+    if (elSig !== lastElSignature) {
+      lastElSignature = elSig;
+      const elList = $('el-list');
+      elList.textContent = '';
+      for (const el of elements) {
+        const target = el.id || el.name || el.text;
+        if (!target) continue;
+        const row = document.createElement('div');
+        row.className = 'el-row';
+
+        const meta = document.createElement('div');
+        meta.className = 'el-meta';
+        const idDiv = document.createElement('div');
+        idDiv.className = 'el-id mono';
+        idDiv.textContent = target;
+        const subDiv = document.createElement('div');
+        subDiv.className = 'el-sub mono';
+        subDiv.textContent = `[${el.role || 'unknown'}] ${el.text || ''}`;
+        meta.append(idDiv, subDiv);
+
+        const btns = document.createElement('div');
+        btns.className = 'el-btns';
+        const clickBtn = document.createElement('button');
+        clickBtn.type = 'button';
+        clickBtn.className = 'btn primary sm act-click';
+        clickBtn.dataset.op = 'click_element';
+        clickBtn.dataset.target = target;
+        clickBtn.textContent = lang === 'zh' ? '点击录制' : 'Click';
+
+        const waitBtn = document.createElement('button');
+        waitBtn.type = 'button';
+        waitBtn.className = 'btn sm act-wait';
+        waitBtn.dataset.op = 'wait_for_element';
+        waitBtn.dataset.target = target;
+        waitBtn.textContent = lang === 'zh' ? '等待' : 'Wait';
+
+        btns.append(clickBtn, waitBtn);
+        row.append(meta, btns);
+        elList.appendChild(row);
+      }
     }
 
     const steps = data.steps || [];
     $('steps-pill').textContent = steps.length + (lang === 'zh' ? ' 步' : ' steps');
-    const stepList = $('step-list');
-    stepList.innerHTML = '';
-    steps.forEach((step, idx) => {
-      const item = document.createElement('div');
-      item.className = 'step-item';
-      const rest = Object.entries(step).filter(([k]) => k !== 'op').map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(' ');
-      item.innerHTML = `<div style="display:flex;align-items:center;gap:0.5rem;min-width:0"><span class="step-idx mono">${idx + 1}</span><span class="step-op mono"></span><span class="step-args mono"></span></div>`;
-      item.querySelector('.step-op').textContent = step.op || '';
-      item.querySelector('.step-args').textContent = rest;
-      stepList.appendChild(item);
-    });
+    const stepSig = JSON.stringify(steps);
+    if (stepSig !== lastStepSignature) {
+      lastStepSignature = stepSig;
+      const stepList = $('step-list');
+      stepList.textContent = '';
+      steps.forEach((step, idx) => {
+        const item = document.createElement('div');
+        item.className = 'step-item';
+        const inner = document.createElement('div');
+        inner.style.cssText = 'display:flex;align-items:center;gap:0.5rem;min-width:0';
+        const idxSpan = document.createElement('span');
+        idxSpan.className = 'step-idx mono';
+        idxSpan.textContent = String(idx + 1);
+        const opSpan = document.createElement('span');
+        opSpan.className = 'step-op mono';
+        opSpan.textContent = step.op || '';
+        const argsSpan = document.createElement('span');
+        argsSpan.className = 'step-args mono';
+        argsSpan.textContent = Object.entries(step)
+          .filter(([k]) => k !== 'op')
+          .map(([k, v]) => `${k}=${JSON.stringify(v)}`)
+          .join(' ');
+        inner.append(idxSpan, opSpan, argsSpan);
+        item.appendChild(inner);
+        stepList.appendChild(item);
+      });
+    }
 
     latestToml = data.toml || '';
     $('toml-preview').textContent = latestToml;
   }
 
-  async function sync() {
-    const res = await fetch('/api/status');
-    renderStatus(await res.json());
+  function enqueue(task) {
+    const next = opChain.then(task, task);
+    opChain = next.catch(() => {});
+    return next;
   }
-  async function record(payload) {
-    await fetch('/api/action', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
+
+  async function syncNow() {
+    const seq = ++syncSeq;
+    try {
+      const data = await fetchJson('/api/status');
+      if (seq !== syncSeq) return;
+      if (data.ok === false) {
+        showToast((lang === 'zh' ? '同步失败: ' : 'Sync failed: ') + (data.error || data.detail || 'unknown'), true);
+        return;
+      }
+      renderStatus(data);
+    } catch (err) {
+      if (seq !== syncSeq) return;
+      showToast((lang === 'zh' ? '同步失败: ' : 'Sync failed: ') + (err.message || err), true);
+    }
+  }
+
+  function record(payload) {
+    return enqueue(async () => {
+      try {
+        const res = await fetchJson('/api/action', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        if (res.ok === false) {
+          showToast((lang === 'zh' ? '录制失败: ' : 'Record failed: ') + (res.error || res.detail || 'unknown'), true);
+          return;
+        }
+        if (res.refresh_ok === false && res.refresh_error) {
+          showToast((lang === 'zh' ? '动作已录制，但状态刷新失败: ' : 'Action recorded, refresh failed: ') + res.refresh_error, true);
+        }
+        await syncNow();
+      } catch (err) {
+        showToast((lang === 'zh' ? '录制失败: ' : 'Record failed: ') + (err.message || err), true);
+      }
     });
-    await sync();
   }
+
+  $('el-list').addEventListener('click', (ev) => {
+    const btn = ev.target instanceof Element ? ev.target.closest('button[data-op]') : null;
+    if (!btn) return;
+    const op = btn.dataset.op;
+    const target = btn.dataset.target;
+    if (!target) return;
+    if (op === 'click_element') record({ op: 'click_element', target });
+    else if (op === 'wait_for_element') record({ op: 'wait_for_element', target, timeout_sec: 5.0 });
+  });
+
   document.querySelectorAll('[data-quick]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const q = btn.dataset.quick;
@@ -262,25 +435,69 @@ code, pre, .mono { font-family: var(--font-mono); }
       else if (q === 'assert_no_errors') record({ op: 'assert_no_errors', max_severity: 'P0' });
     });
   });
-  $('refresh-btn').addEventListener('click', sync);
-  $('undo-btn').addEventListener('click', async () => { await fetch('/api/undo', { method: 'POST' }); await sync(); });
-  $('clear-btn').addEventListener('click', async () => { await fetch('/api/clear', { method: 'POST' }); await sync(); });
-  $('copy-toml-btn').addEventListener('click', () => {
-    if (navigator.clipboard) navigator.clipboard.writeText(latestToml);
-    $('copy-toml-btn').textContent = lang === 'zh' ? '已复制 ✓' : 'Copied ✓';
-    setTimeout(() => { $('copy-toml-btn').textContent = lang === 'zh' ? '复制 TOML' : 'Copy TOML'; }, 1400);
-  });
-  $('save-btn').addEventListener('click', async () => {
-    const res = await fetch('/api/save', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-    const d = await res.json();
-    const toast = $('save-toast');
-    toast.style.display = 'block';
-    toast.textContent = d.ok ? `Saved (${d.steps_count} steps): ${d.path}` : (d.error || 'Save failed');
-  });
 
-  const qLang = new URLSearchParams(window.location.search).get('lang');
-  applyLang(qLang === 'zh' || qLang === 'zh-CN' ? 'zh' : 'en');
-  sync();
+  $('refresh-btn').addEventListener('click', () => enqueue(syncNow));
+  $('undo-btn').addEventListener('click', () => enqueue(async () => {
+    try {
+      const res = await fetchJson('/api/undo', { method: 'POST' });
+      if (res.ok === false) {
+        showToast((lang === 'zh' ? '撤销失败: ' : 'Undo failed: ') + (res.error || res.detail || 'unknown'), true);
+        return;
+      }
+      await syncNow();
+    } catch (err) {
+      showToast((lang === 'zh' ? '撤销失败: ' : 'Undo failed: ') + (err.message || err), true);
+    }
+  }));
+  $('clear-btn').addEventListener('click', () => enqueue(async () => {
+    try {
+      const res = await fetchJson('/api/clear', { method: 'POST' });
+      if (res.ok === false) {
+        showToast((lang === 'zh' ? '清空失败: ' : 'Clear failed: ') + (res.error || res.detail || 'unknown'), true);
+        return;
+      }
+      await syncNow();
+    } catch (err) {
+      showToast((lang === 'zh' ? '清空失败: ' : 'Clear failed: ') + (err.message || err), true);
+    }
+  }));
+  $('copy-toml-btn').addEventListener('click', async () => {
+    const btn = $('copy-toml-btn');
+    if (copyTimer) clearTimeout(copyTimer);
+    try {
+      if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') {
+        throw new Error('Clipboard API unavailable');
+      }
+      await navigator.clipboard.writeText(latestToml);
+      btn.textContent = lang === 'zh' ? '已复制 ✓' : 'Copied ✓';
+    } catch (_) {
+      btn.textContent = lang === 'zh' ? '复制失败' : 'Copy Failed';
+      showToast(lang === 'zh' ? '剪贴板不可用，请手动选中右侧 TOML 复制。' : 'Clipboard unavailable; select and copy the TOML manually.', true);
+    }
+    copyTimer = setTimeout(() => {
+      copyTimer = null;
+      btn.textContent = lang === 'zh' ? '复制 TOML' : 'Copy TOML';
+    }, 1600);
+  });
+  $('save-btn').addEventListener('click', () => enqueue(async () => {
+    try {
+      const d = await fetchJson('/api/save', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      if (d.ok) {
+        showToast(`Saved (${d.steps_count} steps): ${d.path}`, false);
+      } else {
+        showToast(d.error || d.detail || 'Save failed', true);
+      }
+    } catch (err) {
+      showToast((lang === 'zh' ? '保存失败: ' : 'Save failed: ') + (err.message || err), true);
+    }
+  }));
+
+  applyLang(detectInitialLang(), false);
+  enqueue(syncNow);
 })();
 </script>
 </body>

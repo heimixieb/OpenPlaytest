@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 from html import escape
 from pathlib import Path
@@ -25,11 +26,22 @@ _STRESS_CSS = load_css("stress_report.css")
 _STRESS_JS = load_asset("stress_report.js")
 
 
-def _rel_href(target: str, base_dir: Path) -> str:
+def _safe_float(val: Any, default: float = 0.0) -> float:
+    if isinstance(val, bool) or val is None:
+        return default
     try:
-        rel = os.path.relpath(Path(target).resolve(), base_dir.resolve()).replace("\\", "/")
+        num = float(val)
+    except (TypeError, ValueError):
+        return default
+    return num if math.isfinite(num) else default
+
+
+def _rel_href(target: str, base_dir: Path) -> str:
+    resolved_target = Path(target).resolve()
+    try:
+        rel = os.path.relpath(resolved_target, base_dir.resolve()).replace("\\", "/")
     except ValueError:
-        rel = Path(target).as_posix()
+        return resolved_target.as_uri()
     return quote(rel, safe="/:@-._~")
 
 
@@ -38,7 +50,7 @@ def _render_latency_svg(slots: list[Any]) -> str:
     pad_l, pad_r, pad_t, pad_b = 46, 16, 24, 28
     plot_w = width - pad_l - pad_r
     plot_h = height - pad_t - pad_b
-    max_sec = max((float(slot.elapsed_sec) for slot in slots), default=1.0)
+    max_sec = max((_safe_float(slot.elapsed_sec, 0.0) for slot in slots), default=1.0)
     max_sec = max(max_sec, 0.1)
     n = max(len(slots), 1)
     slot_w = plot_w / n
@@ -46,7 +58,7 @@ def _render_latency_svg(slots: list[Any]) -> str:
 
     bars: list[str] = []
     for idx, slot in enumerate(slots):
-        val = float(slot.elapsed_sec)
+        val = max(0.0, _safe_float(slot.elapsed_sec, 0.0))
         bh = max(3.0, (val / max_sec) * plot_h)
         cx = pad_l + (idx + 0.5) * slot_w
         x = cx - bar_w / 2
@@ -143,11 +155,11 @@ def _render_finding_card(finding: Finding, open_default: bool = False) -> str:
             finding.title,
             finding.category.value,
             finding.source,
-            finding.sample_message,
-            " ".join(finding.client_context),
-            " ".join(finding.server_context),
+            finding.sample_message[:400],
+            " ".join(finding.client_context[:8])[:600],
+            " ".join(finding.server_context[:8])[:600],
         ]
-    )
+    )[:2048]
     open_attr = " open" if open_default else ""
     client_ctx = "\n".join(finding.client_context) if finding.client_context else "(no client logs)"
     server_ctx = "\n".join(finding.server_context) if finding.server_context else "(no server logs)"
@@ -256,13 +268,22 @@ def render_stress_html(result: Any, output_dir: Path, markdown_summary: str) -> 
             "</div>"
             f'<div class="finding-list">{cards_html}</div>'
         )
-    else:
+    elif result.ok:
         findings_section = (
             '<div class="empty-state">'
             f"{_SHIELD_OK_SVG}"
             '<h3 data-zh="零聚合缺陷">Zero Aggregated Findings</h3>'
-            '<p data-zh="所有并发客户端均顺利完成测试，未触发任何黑匣子或哨兵异常。">'
-            "All concurrent playtest clients completed cleanly without triggering any blackbox or sentinel faults.</p>"
+            '<p data-zh="所有并发客户端均顺利完成测试，未记录任何黑匣子或哨兵缺陷。">'
+            "All concurrent playtest clients completed cleanly without recording any blackbox or sentinel faults.</p>"
+            "</div>"
+        )
+    else:
+        findings_section = (
+            '<div class="empty-state">'
+            '<h3 data-zh="已记录 0 项聚合缺陷（存在失败槽位）">Zero Aggregated Findings (Slot Failures Present)</h3>'
+            '<p data-zh="当前未汇总到黑匣子或哨兵缺陷，但部分并发客户端槽位未通过，请检查上方客户端槽位矩阵中的错误信息。">'
+            "No blackbox or sentinel findings were aggregated, but one or more client slots failed; "
+            "inspect the Client Slots Matrix above for slot errors.</p>"
             "</div>"
         )
 

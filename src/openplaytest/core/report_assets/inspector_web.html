@@ -54,14 +54,21 @@ code, pre, .mono { font-family: var(--font-mono); }
 }
 .pill.live { color: var(--ok); background: var(--ok-soft); border-color: rgba(16, 185, 129, 0.35); }
 .pill.live::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--ok); }
+.pill.stale { color: var(--bad); background: var(--bad-soft); border-color: rgba(244, 63, 94, 0.4); }
 .actions { display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap; }
 .btn {
   appearance: none; border: 1px solid var(--border-strong); background: var(--bg-card); color: var(--ink);
   font: inherit; font-size: 0.78rem; font-weight: 600; padding: 0.36rem 0.72rem; border-radius: 0.48rem; cursor: pointer;
 }
-.btn:hover { background: var(--bg-hover); border-color: var(--accent); }
+.btn:hover:not(:disabled) { background: var(--bg-hover); border-color: var(--accent); }
+.btn:disabled { opacity: 0.5; cursor: not-allowed; }
 .btn.primary { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
 .btn.ok { background: var(--ok-soft); color: var(--ok); border-color: var(--ok); }
+.error-banner {
+  margin-bottom: 0.65rem; padding: 0.5rem 0.7rem; border-radius: 0.5rem;
+  font-size: 0.75rem; background: var(--bad-soft); color: var(--bad); border: 1px solid rgba(244, 63, 94, 0.35);
+}
+.error-banner[hidden] { display: none; }
 .layout {
   max-width: 1440px; margin: 0 auto; padding: 1rem 1.25rem 2rem;
   display: grid; grid-template-columns: minmax(320px, 420px) minmax(0, 1fr); gap: 1rem; align-items: start;
@@ -83,11 +90,13 @@ code, pre, .mono { font-family: var(--font-mono); }
 .select { width: auto; min-width: 110px; }
 .tree-list { display: flex; flex-direction: column; gap: 0.28rem; max-height: 70vh; overflow-y: auto; }
 .tree-node {
+  width: 100%; text-align: left; font: inherit; color: inherit; appearance: none;
   display: flex; align-items: center; justify-content: space-between; gap: 0.5rem;
   padding: 0.44rem 0.6rem; border-radius: 0.5rem; border: 1px solid transparent; cursor: pointer;
   background: var(--bg-inset);
 }
 .tree-node:hover { background: var(--bg-hover); border-color: var(--border-strong); }
+.tree-node:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .tree-node.selected { background: var(--accent-soft); border-color: var(--accent); }
 .node-main { display: flex; align-items: center; gap: 0.42rem; min-width: 0; }
 .role-tag {
@@ -101,6 +110,7 @@ code, pre, .mono { font-family: var(--font-mono); }
   background: var(--bg-inset); border: 1px solid var(--border); border-radius: 0.65rem; padding: 0.6rem;
 }
 .bounds-svg { width: 100%; height: 240px; display: block; border-radius: 0.4rem; background: #070a10; }
+.bounds-svg g[role="button"]:focus-visible { outline: 2px solid var(--accent); }
 .props-grid {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 0.55rem; margin-bottom: 0.85rem;
 }
@@ -116,6 +126,7 @@ code, pre, .mono { font-family: var(--font-mono); }
   border-bottom: 1px solid var(--border); font-size: 0.73rem; font-weight: 700; color: var(--ink-secondary);
 }
 .snippet-pre { margin: 0; padding: 0.6rem 0.72rem; font-size: 0.76rem; overflow-x: auto; color: var(--ink); }
+.muted-msg { font-size: 0.76rem; color: var(--ink-muted); padding: 0.35rem 0; }
 .invoke-row { display: grid; grid-template-columns: minmax(140px, 1fr) minmax(180px, 1.4fr) auto; gap: 0.5rem; align-items: center; }
 .log-out {
   margin-top: 0.65rem; padding: 0.6rem 0.75rem; border-radius: 0.5rem; background: var(--bg-inset);
@@ -153,6 +164,7 @@ code, pre, .mono { font-family: var(--font-mono); }
       <span class="pill mono" id="node-count">0 nodes</span>
     </div>
     <div class="panel-body">
+      <div class="error-banner mono" id="tree-error" hidden></div>
       <div class="filter-bar">
         <input type="search" id="filter-input" class="input" placeholder="Search id, name, text..." data-zh-placeholder="搜索 id、名称、文本...">
         <select id="role-select" class="select">
@@ -164,7 +176,7 @@ code, pre, .mono { font-family: var(--font-mono); }
           <option value="toggle">toggle</option>
         </select>
       </div>
-      <div class="tree-list" id="tree-list"></div>
+      <div class="tree-list" id="tree-list" role="listbox" aria-label="Semantic UI Tree"></div>
     </div>
   </section>
 
@@ -187,6 +199,7 @@ code, pre, .mono { font-family: var(--font-mono); }
         <button type="button" class="btn ok" id="click-selected-btn" disabled data-zh="测试点击">Test Click</button>
       </div>
       <div class="panel-body">
+        <div class="error-banner mono" id="locator-error" hidden></div>
         <div class="props-grid" id="props-grid"></div>
         <div class="snippets" id="snippets"></div>
       </div>
@@ -202,7 +215,7 @@ code, pre, .mono { font-family: var(--font-mono); }
           <input type="text" id="invoke-params" class="input mono" value="{}" placeholder='{"target_id": "btn_bag"}'>
           <button type="button" class="btn primary" id="invoke-btn" data-zh="发送动作">Invoke</button>
         </div>
-        <pre class="log-out mono" id="invoke-out" data-zh="等待试调指令...">Ready.</pre>
+        <pre class="log-out mono" id="invoke-out">Ready.</pre>
       </div>
     </div>
   </section>
@@ -213,16 +226,71 @@ code, pre, .mono { font-family: var(--font-mono); }
   const root = document.documentElement;
   let lang = 'en';
   let allFlat = [];
+  let nodeByIndex = [];
   let selectedId = null;
+  let hasInvokeOutput = false;
+  let refreshReqId = 0;
+  let refreshController = null;
+  let locatorReqId = 0;
+  let locatorController = null;
+  let filterDebounceTimer = null;
 
   const $ = (id) => document.getElementById(id);
+
+  function getCsrfToken() {
+    const meta = document.querySelector('meta[name="openplaytest-token"]');
+    if (meta && meta.content) return meta.content;
+    if (typeof window.__OPENPLAYTEST_CSRF_TOKEN__ === 'string') return window.__OPENPLAYTEST_CSRF_TOKEN__;
+    return '';
+  }
+
+  async function fetchJson(url, opts = {}) {
+    const headers = Object.assign({}, opts.headers || {});
+    const token = getCsrfToken();
+    if (token && opts.method && opts.method.toUpperCase() !== 'GET') {
+      headers['X-OpenPlaytest-Token'] = token;
+    }
+    const res = await fetch(url, Object.assign({}, opts, { headers }));
+    let data = null;
+    try {
+      data = await res.json();
+    } catch (_) {
+      throw new Error(`HTTP ${res.status}: non-JSON response`);
+    }
+    if (!res.ok) {
+      const msg = (data && (data.error || data.detail)) || `HTTP ${res.status}`;
+      throw new Error(msg);
+    }
+    return data;
+  }
+
+  function detectInitialLang() {
+    try {
+      const q = new URLSearchParams(window.location.search).get('lang');
+      if (q === 'zh' || q === 'zh-CN') return 'zh';
+      if (q === 'en') return 'en';
+    } catch (_) {}
+    try {
+      const saved = localStorage.getItem('openplaytest-lang');
+      if (saved === 'zh' || saved === 'en') return saved;
+    } catch (_) {}
+    return 'en';
+  }
+
+  function updateNodeCount() {
+    $('node-count').textContent = allFlat.length + (lang === 'zh' ? ' 节点' : ' nodes');
+  }
 
   function syncLabels() {
     const t = root.getAttribute('data-theme') || 'dark';
     $('theme-btn').textContent = lang === 'zh' ? (t === 'light' ? '深色模式' : '浅色模式') : (t === 'light' ? 'Dark Mode' : 'Light Mode');
     $('lang-btn').textContent = lang === 'zh' ? 'EN' : '中文';
+    if (!hasInvokeOutput) {
+      $('invoke-out').textContent = lang === 'zh' ? '等待试调指令...' : 'Ready.';
+    }
   }
-  function applyLang(next) {
+
+  function applyLang(next, persist) {
     lang = next === 'zh' ? 'zh' : 'en';
     root.lang = lang === 'zh' ? 'zh-CN' : 'en';
     document.querySelectorAll('[data-zh]').forEach((el) => {
@@ -233,20 +301,31 @@ code, pre, .mono { font-family: var(--font-mono); }
       if (el.dataset.enPlaceholder === undefined) el.dataset.enPlaceholder = el.placeholder || '';
       el.placeholder = lang === 'zh' ? el.dataset.zhPlaceholder : el.dataset.enPlaceholder;
     });
-    syncLabels();
-    if (allFlat.length) {
-      $('node-count').textContent = allFlat.length + (lang === 'zh' ? ' 节点' : ' nodes');
+    if (persist) {
+      try { localStorage.setItem('openplaytest-lang', lang); } catch (_) {}
     }
-    document.querySelectorAll('.snippet-card button').forEach((b) => {
-      b.textContent = lang === 'zh' ? '复制' : 'Copy';
+    syncLabels();
+    updateNodeCount();
+    document.querySelectorAll('.snippet-card button[data-copy-btn]').forEach((b) => {
+      if (!b.dataset.feedback) b.textContent = lang === 'zh' ? '复制' : 'Copy';
     });
   }
-  function applyTheme(t) {
+
+  function applyTheme(t, persist) {
     root.setAttribute('data-theme', t);
+    if (persist) {
+      try { localStorage.setItem('openplaytest-theme', t); } catch (_) {}
+    }
     syncLabels();
   }
-  $('theme-btn').addEventListener('click', () => applyTheme(root.getAttribute('data-theme') === 'light' ? 'dark' : 'light'));
-  $('lang-btn').addEventListener('click', () => applyLang(lang === 'zh' ? 'en' : 'zh'));
+
+  try {
+    const savedTheme = localStorage.getItem('openplaytest-theme');
+    if (savedTheme === 'light' || savedTheme === 'dark') applyTheme(savedTheme, false);
+  } catch (_) {}
+
+  $('theme-btn').addEventListener('click', () => applyTheme(root.getAttribute('data-theme') === 'light' ? 'dark' : 'light', true));
+  $('lang-btn').addEventListener('click', () => applyLang(lang === 'zh' ? 'en' : 'zh', true));
 
   function flatten(nodes, depth = 0, out = []) {
     for (const n of nodes || []) {
@@ -255,18 +334,75 @@ code, pre, .mono { font-family: var(--font-mono); }
     }
     return out;
   }
-  function keyOf(n) { return n.id || n.name || n.text || ''; }
+
+  function keyOf(n) { return (n && (n.id || n.name || n.text)) || ''; }
+
+  function setError(id, msg) {
+    const el = $(id);
+    if (!el) return;
+    if (msg) {
+      el.textContent = msg;
+      el.hidden = false;
+    } else {
+      el.textContent = '';
+      el.hidden = true;
+    }
+  }
+
+  function clearSelection() {
+    selectedId = null;
+    locatorReqId += 1;
+    if (locatorController) {
+      locatorController.abort();
+      locatorController = null;
+    }
+    $('click-selected-btn').disabled = true;
+    $('props-grid').textContent = '';
+    $('snippets').textContent = '';
+    setError('locator-error', '');
+    syncSelectionHighlights();
+  }
+
+  function syncSelectionHighlights() {
+    $('tree-list').querySelectorAll('button.tree-node').forEach((row) => {
+      const isSel = selectedId !== null && row.dataset.key === selectedId;
+      row.classList.toggle('selected', isSel);
+      row.setAttribute('aria-selected', String(isSel));
+    });
+    $('bounds-svg').querySelectorAll('g[data-key]').forEach((g) => {
+      const isSel = selectedId !== null && g.dataset.key === selectedId;
+      const rect = g.querySelector('rect');
+      const txt = g.querySelector('text');
+      if (rect) {
+        rect.setAttribute('fill', isSel ? 'rgba(56,189,248,0.28)' : 'rgba(148,163,184,0.10)');
+        rect.setAttribute('stroke', isSel ? '#38bdf8' : '#64748b');
+        rect.setAttribute('stroke-width', isSel ? '2.5' : '1.2');
+      }
+      if (txt) {
+        txt.setAttribute('fill', isSel ? '#ecf2fc' : '#9fb0cc');
+      }
+    });
+  }
 
   function renderTree() {
     const list = $('tree-list');
-    list.innerHTML = '';
-    $('node-count').textContent = allFlat.length + (lang === 'zh' ? ' 节点' : ' nodes');
-    for (const item of allFlat) {
+    list.textContent = '';
+    nodeByIndex = [];
+    updateNodeCount();
+    allFlat.forEach((item, idx) => {
       const n = item.node;
       const k = keyOf(n);
-      const row = document.createElement('div');
-      row.className = 'tree-node' + (k === selectedId ? ' selected' : '');
+      nodeByIndex.push(n);
+      const row = document.createElement('button');
+      row.type = 'button';
+      row.className = 'tree-node' + (k && k === selectedId ? ' selected' : '');
+      row.dataset.idx = String(idx);
+      row.dataset.key = k;
+      row.setAttribute('role', 'option');
+      row.setAttribute('aria-selected', String(Boolean(k && k === selectedId)));
       row.style.marginLeft = (item.depth * 14) + 'px';
+      row.style.width = `calc(100% - ${item.depth * 14}px)`;
+
       const main = document.createElement('div');
       main.className = 'node-main';
       const roleTag = document.createElement('span');
@@ -279,14 +415,14 @@ code, pre, .mono { font-family: var(--font-mono); }
       nodeText.className = 'node-text';
       nodeText.textContent = n.text && n.text !== n.id ? `"${n.text}"` : '';
       main.append(roleTag, nodeId, nodeText);
+
       const meta = document.createElement('span');
       meta.className = 'mono';
       meta.style.cssText = 'font-size:0.7rem;color:var(--ink-muted);flex-shrink:0';
-      meta.textContent = n.bounds ? n.bounds.join(',') : (n.visible ? 'vis' : 'hidden');
+      meta.textContent = Array.isArray(n.bounds) ? n.bounds.join(',') : (n.visible ? 'vis' : 'hidden');
       row.append(main, meta);
-      row.addEventListener('click', () => selectElement(n));
       list.appendChild(row);
-    }
+    });
     renderCanvas();
   }
 
@@ -295,119 +431,288 @@ code, pre, .mono { font-family: var(--font-mono); }
     let maxX = 640, maxY = 360;
     for (const { node } of allFlat) {
       if (Array.isArray(node.bounds) && node.bounds.length === 4) {
-        maxX = Math.max(maxX, node.bounds[0] + node.bounds[2] + 24);
-        maxY = Math.max(maxY, node.bounds[1] + node.bounds[3] + 24);
+        maxX = Math.max(maxX, Number(node.bounds[0]) + Number(node.bounds[2]) + 24);
+        maxY = Math.max(maxY, Number(node.bounds[1]) + Number(node.bounds[3]) + 24);
       }
     }
     svg.setAttribute('viewBox', `0 0 ${maxX} ${maxY}`);
-    svg.innerHTML = '';
-    for (const { node } of allFlat) {
-      if (!Array.isArray(node.bounds) || node.bounds.length !== 4) continue;
-      const [x, y, w, h] = node.bounds;
-      const isSel = keyOf(node) === selectedId;
+    svg.textContent = '';
+    allFlat.forEach(({ node }, idx) => {
+      if (!Array.isArray(node.bounds) || node.bounds.length !== 4) return;
+      const [x, y, w, h] = node.bounds.map(Number);
+      if (![x, y, w, h].every(Number.isFinite)) return;
+      const k = keyOf(node);
+      const isSel = Boolean(k && k === selectedId);
       const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
       g.style.cursor = 'pointer';
+      g.dataset.idx = String(idx);
+      g.dataset.key = k;
+      g.setAttribute('tabindex', '0');
+      g.setAttribute('role', 'button');
+      g.setAttribute('aria-label', node.id || node.text || node.role || 'element');
+
       const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
-      rect.setAttribute('x', x); rect.setAttribute('y', y);
-      rect.setAttribute('width', Math.max(4, w)); rect.setAttribute('height', Math.max(4, h));
+      rect.setAttribute('x', String(x));
+      rect.setAttribute('y', String(y));
+      rect.setAttribute('width', String(Math.max(4, w)));
+      rect.setAttribute('height', String(Math.max(4, h)));
       rect.setAttribute('rx', '5');
       rect.setAttribute('fill', isSel ? 'rgba(56,189,248,0.28)' : 'rgba(148,163,184,0.10)');
       rect.setAttribute('stroke', isSel ? '#38bdf8' : '#64748b');
       rect.setAttribute('stroke-width', isSel ? '2.5' : '1.2');
+
       const txt = document.createElementNS('http://www.w3.org/2000/svg', 'text');
-      txt.setAttribute('x', x + 6); txt.setAttribute('y', y + Math.min(18, Math.max(12, h / 2 + 4)));
+      txt.setAttribute('x', String(x + 6));
+      txt.setAttribute('y', String(y + Math.min(18, Math.max(12, h / 2 + 4))));
       txt.setAttribute('fill', isSel ? '#ecf2fc' : '#9fb0cc');
-      txt.setAttribute('font-size', '12'); txt.setAttribute('font-family', 'monospace');
-      txt.textContent = node.id || node.text || node.role;
+      txt.setAttribute('font-size', '12');
+      txt.setAttribute('font-family', 'monospace');
+      txt.textContent = node.id || node.text || node.role || '';
       g.append(rect, txt);
-      g.addEventListener('click', () => selectElement(node));
       svg.appendChild(g);
-    }
+    });
   }
 
+  $('tree-list').addEventListener('click', (ev) => {
+    const target = ev.target instanceof Element ? ev.target.closest('button.tree-node') : null;
+    if (!target) return;
+    const idx = Number(target.dataset.idx);
+    if (Number.isInteger(idx) && nodeByIndex[idx]) {
+      selectElement(nodeByIndex[idx]);
+    }
+  });
+
+  $('bounds-svg').addEventListener('click', (ev) => {
+    const target = ev.target instanceof Element ? ev.target.closest('g[data-idx]') : null;
+    if (!target) return;
+    const idx = Number(target.dataset.idx);
+    if (Number.isInteger(idx) && nodeByIndex[idx]) {
+      selectElement(nodeByIndex[idx]);
+    }
+  });
+  $('bounds-svg').addEventListener('keydown', (ev) => {
+    if (ev.key !== 'Enter' && ev.key !== ' ') return;
+    const target = ev.target instanceof Element ? ev.target.closest('g[data-idx]') : null;
+    if (!target) return;
+    ev.preventDefault();
+    const idx = Number(target.dataset.idx);
+    if (Number.isInteger(idx) && nodeByIndex[idx]) {
+      selectElement(nodeByIndex[idx]);
+    }
+  });
+
   async function selectElement(node) {
-    selectedId = keyOf(node);
-    renderTree();
+    const targetKey = keyOf(node);
+    selectedId = targetKey || null;
+    syncSelectionHighlights();
     $('click-selected-btn').disabled = !selectedId;
+    setError('locator-error', '');
+
     const grid = $('props-grid');
+    grid.textContent = '';
     const props = [
-      ['ID', node.id || '—'], ['Role', node.role || '—'], ['Name', node.name || '—'],
-      ['Text', node.text || '—'], ['Visible / Enabled', `${node.visible} / ${node.enabled}`],
-      ['Bounds', node.bounds ? `[${node.bounds.join(', ')}]` : '—']
+      ['ID', node.id || '—'],
+      ['Role', node.role || '—'],
+      ['Name', node.name || '—'],
+      ['Text', node.text || '—'],
+      ['Visible / Enabled', `${node.visible} / ${node.enabled}`],
+      ['Bounds', Array.isArray(node.bounds) ? `[${node.bounds.join(', ')}]` : '—']
     ];
-    grid.innerHTML = props.map(([k, v]) => `<div class="prop-box"><div class="prop-k">${k}</div><div class="prop-v mono"></div></div>`).join('');
-    grid.querySelectorAll('.prop-v').forEach((el, i) => { el.textContent = props[i][1]; });
-    const res = await fetch('/api/locators?target=' + encodeURIComponent(selectedId));
-    const data = await res.json();
+    for (const [k, v] of props) {
+      const box = document.createElement('div');
+      box.className = 'prop-box';
+      const pk = document.createElement('div');
+      pk.className = 'prop-k';
+      pk.textContent = k;
+      const pv = document.createElement('div');
+      pv.className = 'prop-v mono';
+      pv.textContent = String(v);
+      box.append(pk, pv);
+      grid.appendChild(box);
+    }
+
     const wrap = $('snippets');
-    wrap.innerHTML = '';
-    if (data.ok && data.snippets) {
-      for (const [label, code] of Object.entries(data.snippets)) {
-        const card = document.createElement('div');
-        card.className = 'snippet-card';
-        card.innerHTML = `<div class="snippet-head"><span class="mono">${label}</span><button type="button" class="btn" style="padding:0.18rem 0.5rem;font-size:0.72rem">Copy</button></div><pre class="snippet-pre mono"></pre>`;
-        card.querySelector('pre').textContent = code;
-        const copyBtn = card.querySelector('button');
-        copyBtn.addEventListener('click', () => {
-          if (navigator.clipboard) navigator.clipboard.writeText(code);
-          copyBtn.textContent = lang === 'zh' ? '已复制' : 'Copied!';
-          setTimeout(() => { copyBtn.textContent = lang === 'zh' ? '复制' : 'Copy'; }, 1200);
-        });
-        wrap.appendChild(card);
+    wrap.textContent = '';
+    if (!selectedId) return;
+
+    const reqId = ++locatorReqId;
+    if (locatorController) locatorController.abort();
+    locatorController = new AbortController();
+
+    const loadingMsg = document.createElement('div');
+    loadingMsg.className = 'muted-msg mono';
+    loadingMsg.textContent = lang === 'zh' ? '正在生成定位器...' : 'Loading locators...';
+    wrap.appendChild(loadingMsg);
+
+    try {
+      const data = await fetchJson('/api/locators?target=' + encodeURIComponent(selectedId), {
+        signal: locatorController.signal,
+      });
+      if (reqId !== locatorReqId || selectedId !== targetKey) return;
+      wrap.textContent = '';
+      if (!data.ok) {
+        setError('locator-error', data.error || data.detail || 'Failed to load locators');
+        return;
       }
+      if (data.snippets && typeof data.snippets === 'object') {
+        for (const [label, code] of Object.entries(data.snippets)) {
+          const card = document.createElement('div');
+          card.className = 'snippet-card';
+
+          const head = document.createElement('div');
+          head.className = 'snippet-head';
+          const labelSpan = document.createElement('span');
+          labelSpan.className = 'mono';
+          labelSpan.textContent = String(label);
+
+          const copyBtn = document.createElement('button');
+          copyBtn.type = 'button';
+          copyBtn.className = 'btn';
+          copyBtn.dataset.copyBtn = '1';
+          copyBtn.style.cssText = 'padding:0.18rem 0.5rem;font-size:0.72rem';
+          copyBtn.textContent = lang === 'zh' ? '复制' : 'Copy';
+
+          const pre = document.createElement('pre');
+          pre.className = 'snippet-pre mono';
+          pre.textContent = String(code);
+
+          copyBtn.addEventListener('click', async () => {
+            try {
+              if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') {
+                throw new Error('Clipboard API unavailable');
+              }
+              await navigator.clipboard.writeText(String(code));
+              copyBtn.dataset.feedback = 'ok';
+              copyBtn.textContent = lang === 'zh' ? '已复制' : 'Copied!';
+            } catch (_) {
+              copyBtn.dataset.feedback = 'fail';
+              copyBtn.textContent = lang === 'zh' ? '复制失败' : 'Copy Failed';
+            }
+            setTimeout(() => {
+              delete copyBtn.dataset.feedback;
+              copyBtn.textContent = lang === 'zh' ? '复制' : 'Copy';
+            }, 1500);
+          });
+
+          head.append(labelSpan, copyBtn);
+          card.append(head, pre);
+          wrap.appendChild(card);
+        }
+      }
+    } catch (err) {
+      if (err && err.name === 'AbortError') return;
+      if (reqId !== locatorReqId) return;
+      wrap.textContent = '';
+      setError('locator-error', (lang === 'zh' ? '定位器加载失败：' : 'Locator fetch failed: ') + (err.message || err));
     }
   }
 
   async function refresh() {
+    const reqId = ++refreshReqId;
+    if (refreshController) refreshController.abort();
+    refreshController = new AbortController();
+
     const q = $('filter-input').value.trim();
     const role = $('role-select').value;
-    const [stRes, uiRes] = await Promise.all([
-      fetch('/api/state'),
-      fetch(`/api/ui?filter=${encodeURIComponent(q)}&role=${encodeURIComponent(role)}`),
-    ]);
-    const st = await stRes.json();
-    const ui = await uiRes.json();
-    if (st.ok && st.state) {
-      $('pill-scene').textContent = `Scene: ${st.state.scene || '—'}`;
-      $('pill-fps').textContent = `FPS: ${st.state.fps != null ? Number(st.state.fps).toFixed(1) : '—'}`;
-      $('pill-proto').textContent = `RPC v${st.protocol_version || '1.0'} (${(st.capabilities || []).length} caps)`;
-    }
-    if (ui.ok) {
-      allFlat = flatten(ui.elements || []);
-      renderTree();
-      if (!selectedId && allFlat.length > 0) selectElement(allFlat[0].node);
+    try {
+      const [st, ui] = await Promise.all([
+        fetchJson('/api/state', { signal: refreshController.signal }),
+        fetchJson(`/api/ui?filter=${encodeURIComponent(q)}&role=${encodeURIComponent(role)}`, {
+          signal: refreshController.signal,
+        }),
+      ]);
+      if (reqId !== refreshReqId) return;
+
+      const errors = [];
+      if (st.ok && st.state) {
+        $('pill-scene').classList.remove('stale');
+        $('pill-scene').classList.add('live');
+        $('pill-scene').textContent = `Scene: ${st.state.scene || '—'}`;
+        $('pill-fps').textContent = `FPS: ${st.state.fps != null ? Number(st.state.fps).toFixed(1) : '—'}`;
+        $('pill-proto').textContent = `RPC v${st.protocol_version || '1.0'} (${(st.capabilities || []).length} caps)`;
+      } else {
+        errors.push('State: ' + (st.error || st.detail || 'unavailable'));
+      }
+
+      if (ui.ok) {
+        allFlat = flatten(ui.elements || []);
+        const prevSelected = selectedId;
+        const matchedItem = prevSelected ? allFlat.find((it) => keyOf(it.node) === prevSelected) : null;
+        if (!matchedItem && prevSelected) {
+          selectedId = null;
+        }
+        renderTree();
+        if (matchedItem) {
+          selectElement(matchedItem.node);
+        } else if (prevSelected) {
+          clearSelection();
+        } else if (allFlat.length > 0) {
+          selectElement(allFlat[0].node);
+        } else {
+          clearSelection();
+        }
+      } else {
+        errors.push('UI: ' + (ui.error || ui.detail || 'unavailable'));
+      }
+      setError('tree-error', errors.join(' | '));
+    } catch (err) {
+      if (err && err.name === 'AbortError') return;
+      if (reqId !== refreshReqId) return;
+      $('pill-scene').classList.remove('live');
+      $('pill-scene').classList.add('stale');
+      setError(
+        'tree-error',
+        (lang === 'zh' ? '刷新失败（当前显示的树可能已过期）：' : 'Refresh failed (displayed tree may be stale): ') +
+          (err.message || err)
+      );
     }
   }
 
   $('refresh-btn').addEventListener('click', refresh);
-  $('filter-input').addEventListener('input', refresh);
-  $('role-select').addEventListener('change', refresh);
-  $('click-selected-btn').addEventListener('click', async () => {
-    if (!selectedId) return;
-    const r = await fetch('/api/invoke', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'click', params: { target_id: selectedId } }),
-    });
-    const d = await r.json();
-    $('invoke-out').textContent = JSON.stringify(d.result || d, null, 2);
-    refresh();
+  $('filter-input').addEventListener('input', () => {
+    if (filterDebounceTimer) clearTimeout(filterDebounceTimer);
+    filterDebounceTimer = setTimeout(() => {
+      filterDebounceTimer = null;
+      refresh();
+    }, 180);
   });
-  $('invoke-btn').addEventListener('click', async () => {
+  $('role-select').addEventListener('change', refresh);
+
+  async function runInvoke(action, params) {
+    hasInvokeOutput = true;
+    $('invoke-out').textContent = lang === 'zh' ? '正在发送动作...' : 'Invoking...';
+    try {
+      const d = await fetchJson('/api/invoke', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action, params }),
+      });
+      $('invoke-out').textContent = JSON.stringify(d, null, 2);
+      refresh();
+    } catch (err) {
+      $('invoke-out').textContent = (lang === 'zh' ? '动作调用失败: ' : 'Invoke failed: ') + (err.message || err);
+    }
+  }
+
+  $('click-selected-btn').addEventListener('click', () => {
+    if (!selectedId) return;
+    runInvoke('click', { target_id: selectedId });
+  });
+  $('invoke-btn').addEventListener('click', () => {
     const action = $('invoke-action').value.trim();
     if (!action) return;
     let params = {};
-    try { params = JSON.parse($('invoke-params').value || '{}'); } catch (e) { $('invoke-out').textContent = 'Invalid JSON params: ' + e; return; }
-    const r = await fetch('/api/invoke', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action, params }),
-    });
-    const d = await r.json();
-    $('invoke-out').textContent = JSON.stringify(d.result || d, null, 2);
-    refresh();
+    try {
+      params = JSON.parse($('invoke-params').value || '{}');
+    } catch (e) {
+      hasInvokeOutput = true;
+      $('invoke-out').textContent = 'Invalid JSON params: ' + e;
+      return;
+    }
+    runInvoke(action, params);
   });
 
-  const qLang = new URLSearchParams(window.location.search).get('lang');
-  applyLang(qLang === 'zh' || qLang === 'zh-CN' ? 'zh' : 'en');
+  applyLang(detectInitialLang(), false);
   refresh();
 })();
 </script>

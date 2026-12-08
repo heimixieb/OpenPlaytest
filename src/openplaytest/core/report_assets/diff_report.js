@@ -3,8 +3,10 @@
   const themeBtn = document.getElementById('theme-toggle');
   const langBtn = document.getElementById('lang-toggle');
   const copyBtn = document.getElementById('copy-md-btn');
+  const mdDataEl = document.getElementById('diff-markdown-data');
   let currentLang = 'en';
-  let copySuccessActive = false;
+  let copyFeedbackState = null; // null | "ok" | "fail"
+  let copyFeedbackTimer = null;
 
   function detectInitialLang() {
     try {
@@ -21,9 +23,11 @@
 
   function syncDynamicLabels() {
     const t = root.getAttribute('data-theme') || 'dark';
-    themeBtn.textContent = currentLang === 'zh'
-      ? (t === 'light' ? '深色模式' : '浅色模式')
-      : (t === 'light' ? 'Dark Mode' : 'Light Mode');
+    if (themeBtn) {
+      themeBtn.textContent = currentLang === 'zh'
+        ? (t === 'light' ? '深色模式' : '浅色模式')
+        : (t === 'light' ? 'Dark Mode' : 'Light Mode');
+    }
     if (langBtn) {
       langBtn.textContent = currentLang === 'zh' ? 'EN' : '中文';
       langBtn.setAttribute(
@@ -31,45 +35,64 @@
         currentLang === 'zh' ? 'Switch to English' : '切换为简体中文'
       );
     }
-    if (copyBtn && !copySuccessActive) {
-      copyBtn.textContent = currentLang === 'zh' ? '复制 Markdown' : 'Copy Markdown';
+    if (copyBtn) {
+      if (copyFeedbackState === 'ok') {
+        copyBtn.textContent = currentLang === 'zh' ? '已复制！' : 'Copied!';
+      } else if (copyFeedbackState === 'fail') {
+        copyBtn.textContent = currentLang === 'zh' ? '复制失败' : 'Copy Failed';
+      } else {
+        copyBtn.textContent = currentLang === 'zh' ? '复制 Markdown' : 'Copy Markdown';
+      }
     }
   }
 
-  function applyTheme(t) {
+  function applyTheme(t, persist) {
     root.setAttribute('data-theme', t);
-    try { localStorage.setItem('openplaytest-diff-theme', t); } catch (e) {}
+    if (persist) {
+      try { localStorage.setItem('openplaytest-theme', t); } catch (e) {}
+    }
     syncDynamicLabels();
   }
   try {
-    const saved = localStorage.getItem('openplaytest-diff-theme');
+    const saved = localStorage.getItem('openplaytest-theme') || localStorage.getItem('openplaytest-diff-theme');
     if (saved === 'light' || saved === 'dark') {
-      applyTheme(saved);
+      applyTheme(saved, false);
     } else {
       syncDynamicLabels();
     }
   } catch (e) {
     syncDynamicLabels();
   }
-  themeBtn.addEventListener('click', function() {
-    applyTheme(root.getAttribute('data-theme') === 'light' ? 'dark' : 'light');
-  });
+  if (themeBtn) {
+    themeBtn.addEventListener('click', function() {
+      applyTheme(root.getAttribute('data-theme') === 'light' ? 'dark' : 'light', true);
+    });
+  }
 
-  const mdText = document.getElementById('diff-markdown-data').textContent || '';
-  copyBtn.addEventListener('click', function() {
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(mdText).then(function() {
-        copySuccessActive = true;
-        copyBtn.textContent = currentLang === 'zh' ? '已复制！' : 'Copied!';
+  const mdText = mdDataEl ? (mdDataEl.textContent || '') : '';
+  if (copyBtn) {
+    copyBtn.addEventListener('click', async function() {
+      if (copyFeedbackTimer) clearTimeout(copyFeedbackTimer);
+      try {
+        if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') {
+          throw new Error('Clipboard API unavailable');
+        }
+        await navigator.clipboard.writeText(mdText);
+        copyFeedbackState = 'ok';
         copyBtn.classList.add('copied');
-        setTimeout(function() {
-          copySuccessActive = false;
-          copyBtn.classList.remove('copied');
-          syncDynamicLabels();
-        }, 1600);
-      });
-    }
-  });
+      } catch (e) {
+        copyFeedbackState = 'fail';
+        copyBtn.classList.remove('copied');
+      }
+      syncDynamicLabels();
+      copyFeedbackTimer = setTimeout(function() {
+        copyFeedbackState = null;
+        copyFeedbackTimer = null;
+        copyBtn.classList.remove('copied');
+        syncDynamicLabels();
+      }, 1800);
+    });
+  }
 
   let activeStatus = 'all';
   let activeSev = 'all';
@@ -79,12 +102,12 @@
   const emptyState = document.getElementById('empty-state');
 
   function updateFilters() {
-    const q = (searchInput.value || '').trim().toLowerCase();
+    const q = searchInput ? (searchInput.value || '').trim().toLowerCase() : '';
     let shown = 0;
     cards.forEach(function(card) {
       const okStatus = activeStatus === 'all' || card.dataset.status === activeStatus;
       const okSev = activeSev === 'all' || card.dataset.severity === activeSev;
-      const okSearch = !q || (card.dataset.search || '').includes(q);
+      const okSearch = !q || (card.dataset.search || '').toLowerCase().includes(q);
       const visible = okStatus && okSev && okSearch;
       card.hidden = !visible;
       if (visible) shown++;
@@ -112,7 +135,7 @@
     });
     if (emptyState) {
       const h3 = emptyState.querySelector('h3');
-      if (h3) {
+      if (h3 && !h3.hasAttribute('data-zh')) {
         if (h3.dataset.en === undefined) h3.dataset.en = h3.textContent;
         const zhMap = {
           'Zero Findings Across Both Runs': '两次运行均零缺陷',
@@ -138,7 +161,7 @@
     btn.addEventListener('click', function() {
       document.querySelectorAll('#status-filters .pill-btn').forEach(function(b) { b.classList.remove('active'); });
       btn.classList.add('active');
-      activeStatus = btn.dataset.status;
+      activeStatus = btn.dataset.status || 'all';
       updateFilters();
     });
   });
@@ -147,15 +170,29 @@
     btn.addEventListener('click', function() {
       document.querySelectorAll('#sev-filters .pill-btn').forEach(function(b) { b.classList.remove('active'); });
       btn.classList.add('active');
-      activeSev = btn.dataset.sev;
+      activeSev = btn.dataset.sev || 'all';
       updateFilters();
     });
   });
 
-  searchInput.addEventListener('input', updateFilters);
+  if (searchInput) {
+    searchInput.addEventListener('input', updateFilters);
+  }
 
   // Visual Snapshot Diff interactions: Split Slider, Heatmap, Side-by-Side
   document.querySelectorAll('.vdiff-card').forEach(function(card) {
+    // Reuse embedded Data URIs from Split Slider inside Side-by-Side without duplicating Base64 in HTML
+    const splitBaseImg = card.querySelector('.vdiff-base-img');
+    const splitCandImg = card.querySelector('.vdiff-cand-img');
+    const mirrorBase = card.querySelector('img[data-mirror-role="base"]');
+    const mirrorCand = card.querySelector('img[data-mirror-role="cand"]');
+    if (splitBaseImg && mirrorBase && !mirrorBase.getAttribute('src')) {
+      mirrorBase.src = splitBaseImg.getAttribute('src') || '';
+    }
+    if (splitCandImg && mirrorCand && !mirrorCand.getAttribute('src')) {
+      mirrorCand.src = splitCandImg.getAttribute('src') || '';
+    }
+
     const tabs = Array.from(card.querySelectorAll('.vdiff-tab'));
     const views = Array.from(card.querySelectorAll('.vdiff-view'));
     const splitHint = card.querySelector('.vdiff-split-hint');
@@ -172,8 +209,13 @@
     const range = card.querySelector('.split-range');
     const readout = card.querySelector('.split-pct');
     if (stage && range) {
+      function parsePos(raw, fallback) {
+        if (raw === '' || raw === null || raw === undefined) return fallback;
+        const n = Number(raw);
+        return Number.isFinite(n) ? n : fallback;
+      }
       function setPos(pct) {
-        const clamped = Math.max(0, Math.min(100, Number(pct) || 0));
+        const clamped = Math.max(0, Math.min(100, parsePos(pct, 50)));
         stage.style.setProperty('--split-pos', clamped + '%');
         range.value = String(Math.round(clamped));
         if (readout) readout.textContent = Math.round(clamped) + '%';
@@ -200,7 +242,7 @@
       stage.addEventListener('pointerup', function() { dragging = false; });
       stage.addEventListener('pointercancel', function() { dragging = false; });
       stage.addEventListener('keydown', function(ev) {
-        const cur = Number(range.value) || 50;
+        const cur = parsePos(range.value, 50);
         if (ev.key === 'ArrowLeft') { ev.preventDefault(); setPos(cur - (ev.shiftKey ? 10 : 2)); }
         else if (ev.key === 'ArrowRight') { ev.preventDefault(); setPos(cur + (ev.shiftKey ? 10 : 2)); }
         else if (ev.key === 'Home') { ev.preventDefault(); setPos(0); }
