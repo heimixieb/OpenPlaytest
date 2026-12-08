@@ -1,4 +1,4 @@
-# OpenPlaytest — Open-Source AI Game Testing & Headless Playtesting Framework
+# OpenPlaytest — Engine-Independent AI Game Testing & Headless QA Automation
 
 [![CI](https://github.com/heimixieb/OpenPlaytest/actions/workflows/ci.yml/badge.svg)](https://github.com/heimixieb/OpenPlaytest/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/heimixieb/OpenPlaytest?include_prereleases)](https://github.com/heimixieb/OpenPlaytest/releases)
@@ -9,22 +9,16 @@
 
 **English** | [简体中文](https://github.com/heimixieb/OpenPlaytest/blob/main/README.zh-CN.md)
 
-**Playwright for Games** — an open-source, virtual-display & headless AI playtesting harness that combines **isolated display runners**, **progressive L0/L1/L2 Semantic UI Tree adapters**, a **dual-side client/server blackbox with a 30-second ring-buffer dashcam**, **multi-dimensional QA sentinels**, **MCP**, and native **Lumine 2** support.
+**OpenPlaytest is an open-source, engine-independent automated QA harness for games. Start on Day 1 without a GPU.** The built-in demo, scripted CI regression, and MCP control through the semantic UI tree run without a GPU. A target game may still have its own rendering requirements.
 
-> **The QA infrastructure behind AI game agents.** AI plays the game; OpenPlaytest makes sure the game doesn't silently break while being played.
->
-> *"Lumine 2 gives AI the hands and eyes of a real player. OpenPlaytest gives it the isolated sandbox, blackbox recorder, and automated bug-triage brain of a veteran QA team."*
-
----
+Optional **Lumine 2** integration adds a high-level vision agent that observes and interacts with your game.
 
 ## Why OpenPlaytest?
 
-| Existing Approach | What Breaks in Real Game Dev | How OpenPlaytest Solves It |
-| :--- | :--- | :--- |
-| UI macro / brittle scripts | Moving a button 5px breaks the suite | **Semantic UI Tree (L2)** + **Lumine 2 vision** |
-| Engine-only MCP plugins | Requires source rebuild; only runs in foreground editor | **Windows VDD / Linux Xvfb+Wine+DXVK** headless runners + **L0 zero-code mode** |
-| Raw AI players (Lumine 2 / VLM) | Hijacks your desktop; misses silent client/server errors & save deadlocks | **Dual-Side Blackbox** + **30s Ring-Buffer Dashcam** + **Release Guardrail** |
-| Raw telemetry dumps | Drowns small teams in gigabytes of noise | **Fingerprint deduplication** + **interactive HTML bug report** |
+- **Scripted CI Regression and MCP Control** — Run repeatable test flows in CI or use MCP to inspect game state and drive test builds through an L2 adapter.
+- **Dual-Side Blackbox and 30s Ring-Buffer Dashcam** — Correlate client and server logs and retain the footage leading up to a failure.
+- **Multi-Client Stress** — Exercise concurrent sessions in the same sandbox and group findings across clients.
+- **Regression Diff** — Compare baseline and candidate runs, review new and fixed findings, and gate CI on new regressions.
 
 ---
 
@@ -35,7 +29,7 @@ flowchart LR
     subgraph Brains["Pluggable Brains"]
         B1["Scripted Patrol\n(5-min CI regression)"]
         B2["MCP Server\n(Claude / Codex / Cursor)"]
-        B3["Lumine 2 Driver\n(5Hz vision -> 30Hz input)"]
+        B3["Optional Lumine 2 Driver\n(5Hz vision -> 30Hz input)"]
     end
 
     subgraph Core["OpenPlaytest Harness"]
@@ -103,7 +97,9 @@ openplaytest init --engine godot4 --dir my-game --with-ci
 openplaytest validate my-game/openplaytest.toml
 ```
 
-Use Python 3.11+ for TOML configs or JSON on Python 3.10. Add `--json` to `validate` for machine-readable diagnostics. Run the demo to generate two reports for comparison, then replay the recorded actions in dry-run mode.
+Use Python 3.11+ for TOML configs or JSON on Python 3.10. `openplaytest validate` performs static **Config Validation** by default. Add `--json` for machine-readable diagnostics. For a **Plugin Runtime Check**, use `openplaytest validate --load-plugins my-game/openplaytest.toml` only with trusted configs and plugins. See the [Security Policy](https://github.com/heimixieb/OpenPlaytest/blob/main/SECURITY.md).
+
+The v0.2.1 wheel bundles `openplaytest.demos.buggy_demo`, so `openplaytest demo` and `openplaytest stress --demo` work immediately after installation. Run the demo twice to compare reports, then replay the recorded actions in dry-run mode.
 
 ```bash
 openplaytest demo
@@ -113,7 +109,7 @@ openplaytest replay runs --dry-run
 openplaytest stress --demo --clients 3
 ```
 
-Open `runs/diff/diff_report.html` to inspect new and fixed findings. Pass a specific `repro.jsonl` to replay that clip. The demo intentionally produces findings. If your installed wheel reports `No module named 'examples'` during `demo` or `stress --demo`, follow section B and rerun the same commands from the repository root.
+Open `runs/diff/diff_report.html` to inspect new and fixed findings. Pass a specific `repro.jsonl` to replay that clip. The demo intentionally produces findings.
 
 ### B. From a cloned repository (`git clone`)
 
@@ -134,12 +130,12 @@ For custom game launch, state bridge, or frame capture, configure `runner.plugin
 
 ### Connect an AI client with `openplaytest mcp`
 
-`openplaytest mcp` connects to a running game's L2 adapter at `127.0.0.1:19731` by default and serves MCP over stdio. Use a Godot, Unity, or UE5 test build with its L2 adapter, or try the repository demo in two steps.
+`openplaytest mcp` connects to a running game's L2 adapter at `127.0.0.1:19731` by default and serves MCP over stdio. Use a Godot, Unity, or UE5 test build with its L2 adapter, or try the demo bundled with the PyPI install in two steps.
 
-1. From the repository root after section B, start the game in a terminal and wait for `TownSquare listening on 127.0.0.1:19731`. Keep that terminal open.
+1. After installing from PyPI, start the demo in a terminal and wait for `TownSquare listening on 127.0.0.1:19731`. Keep that terminal open.
 
    ```bash
-   python -m examples.demo_game.buggy_demo --port 19731 --token local-demo-token
+   python -m openplaytest.demos.buggy_demo --port 19731 --token local-demo-token
    ```
 
 2. After the listener is ready, configure your MCP client to start the command below over stdio. Match the game adapter's port and token. For an engine project, `--config openplaytest.toml` can also load connection settings, log paths, and capture settings.
@@ -176,9 +172,22 @@ Drop the reusable Action into any workflow to run playtests, enforce release gua
 
 ## Progressive Onboarding (L0 -> L1 -> L2)
 
-1. **L0 — Zero-Code Blackbox (5 minutes)**: Point OpenPlaytest at any game binary. No engine changes required. Gets isolated display, crash/log watch, visual/stuck sentinels, 30s dashcam, and Lumine 2 driving.
+1. **L0 — Zero-Code Blackbox (5 minutes)**: Point OpenPlaytest at any game binary. No engine changes required. Gets isolated display, crash/log watch, visual/stuck sentinels, 30s dashcam, and optional Lumine 2 driving.
 2. **L1 — Dual-Side Sandbox**: Add client + server log paths and restart commands in TOML to correlate client glitches with server errors and run kill/relogin save-deadlock checks.
 3. **L2 — Semantic UI Tree**: Drop in our lightweight engine adapter (`adapters/godot4/`, `adapters/unity/`, `adapters/unreal5/`, or any TCP JSON-RPC client) for deterministic element clicking, entity/position inspection, and precision MCP control.
+
+---
+
+## Support & Verification Matrix
+
+| Target | Verification tier | Coverage and requirements |
+| :--- | :--- | :--- |
+| Built-in Demo, Multi-Client Stress, Diff, Replay, and Guardrail | **CI Verified** | Linux (`ubuntu-latest`) CI across Python 3.10–3.12 including isolated wheel installation smoke test; Windows manually verified. |
+| Godot 4.3 Headless L2 E2E | **CI Verified** | The `godot4-e2e` job exercises the L2 adapter against the headless sample project. |
+| Windows PrintWindow / VDD & Real 3D MMO Sandbox | **Manually Verified** | Requires the interactive `Default` desktop. GPU-rendered windows, especially DX9 clients, may return blank or unusable `PrintWindow` frames. The `ImageGrab` fallback can capture the window bounding box when the window is visible. The privacy default `allow_desktop_fallback=false` disables full-desktop fallback. |
+| Linux Xvfb + Wine + DXVK | **Manually Verified** | Benchmarked on Colab T4 + Xvfb. Install the system Xvfb, Wine, and DXVK packages for this runner. |
+| Unity L2 Adapter (`OpenPlaytestAdapter.cs`) | **Template / Best-Effort** | Full 8-method protocol template and sample controller. Headless execution is still pending in CI. |
+| Unreal Engine 5 L2 Adapter (`UOpenPlaytestAdapterSubsystem`) | **Template / Best-Effort** | Full C++ subsystem template. CI tests the Release Guardrail. A UE5 editor build is still pending in CI. |
 
 ---
 
@@ -201,9 +210,11 @@ Drop the reusable Action into any workflow to run playtests, enforce release gua
 - [Security Policy](https://github.com/heimixieb/OpenPlaytest/blob/main/SECURITY.md)
 - [中文文档](https://github.com/heimixieb/OpenPlaytest/blob/main/README.zh-CN.md)
 
-## Safety & Intended Use
+## Safety & Non-Goals
 
-OpenPlaytest is designed strictly for **game QA, automated playtesting, CI regression, and developer-owned or authorized sandboxes**. Do not use it to automate or violate the Terms of Service of live third-party online games.
+OpenPlaytest is an automated QA harness for developer-owned and authorized test environments. Its scope is game QA, automated playtesting, and CI regression within those environments.
+
+OpenPlaytest is not a game cheat or bot, an anti-cheat bypass tool, or a standalone AI gamer for live third-party servers.
 
 ## License
 

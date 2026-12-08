@@ -305,6 +305,7 @@ class ScaffoldTests(TempDirectoryTestCase):
                         "adapter_level": "L0" if engine == "l0" else "L2",
                         "brain": "scripted",
                         "vlm_enabled": False,
+                        "plugins_checked": False,
                     },
                 )
 

@@ -49,3 +49,23 @@
 - [x] 收录完整的 [Apache-2.0 许可证](../../LICENSE)文本。
 - [x] 提供[可运行的 Lumine 2 集成教程](LUMINE2_GUIDE.md)，介绍随版本交付的独立模拟服务演示和 GPU 接入方式。
 - [x] 发布 [Godot 4](../guides/godot4-automated-testing.md)、[Unity](../guides/unity-ai-playtesting-mcp.md)、[UE5](../guides/unreal5-automated-qa.md) 和 [Python 无头测试](../guides/headless-python-game-testing.md)指南。
+
+## 第 4.1 阶段（`v0.2.1`）— 生产稳定性与 wheel 开箱体验
+
+- [x] 将演示模块 `openplaytest.demos.buggy_demo` 打包进 wheel，并在 CI 的隔离虚拟环境中对 `openplaytest demo` 和 `openplaytest stress --demo` 执行冒烟测试。
+- [x] 向插件工厂注入 `runner`，并将 `runner.cwd` 加入 `sys.path`，以便导入插件。
+- [x] 重启后刷新 `target_pid`。DX9 窗口的 `PrintWindow` 捕获不可用时，使用 `ImageGrab` 按窗口范围回退捕获。默认关闭整桌面回退（`allow_desktop_fallback=false`）。
+- [x] 将启动崩溃摘要压缩为单行，并规范化缺陷指纹中的 UUID 和十六进制值。
+- [x] 为 `verify_relogin` 增加超时和错误检查。
+- [x] 增加 `openplaytest validate --load-plugins`，允许显式执行插件运行时检查。
+
+## 第 5 阶段（`v0.3.0+`）— 视觉回归、无 GPU 探索与多智能体协作测试
+
+- [ ] **视觉快照对比** — 高亮基线与候选版本截图的像素差异，并在 `diff_report.html` 中加入并排对比滑块。
+- [ ] **轻量级无 GPU LLM/VLM 探索模块** — 增加 `agent` 控制模块，利用 L2 UI 树与关键帧探索游戏，无需 GPU。
+- [ ] **多智能体协作测试** — 让多个 AI 玩家协同测试组队、交易、战斗和重连流程。
+- [ ] **Playwright 级开发体验** — 增加自动等待和声明式断言（`wait_for_scene`、`wait_for_element`、`assert_no_errors`），并提供 `openplaytest inspect`、`openplaytest record` 和 `openplaytest export --format agent-brief`。
+- [ ] 为 `openplaytest-rpc` 增加能力协商，通过 `ping` 响应返回 `capabilities`。
+- [ ] 拆分 `core/report.py` 中的报告模板。
+- [ ] 发布中文引擎接入指南。
+- [ ] 使用实际游戏渲染画面制作 30–60 秒的演示视频或 GIF。

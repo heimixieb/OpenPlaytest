@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import sys
 from importlib import import_module, metadata
 from inspect import Parameter, signature
+from pathlib import Path
 from typing import Any
 
 
@@ -18,12 +20,21 @@ def validate_plugin_spec(spec: str) -> str | None:
     return None
 
 
-def resolve_plugin(spec: str, *, group: str | None = None) -> Any:
+def resolve_plugin(
+    spec: str,
+    *,
+    group: str | None = None,
+    search_paths: list[str | Path] | tuple[str | Path, ...] | None = None,
+) -> Any:
     """Resolve an import path or a named entry point in the given group."""
     error = validate_plugin_spec(spec)
     if error is not None:
         raise ValueError(error)
     if ":" in spec:
+        for path in reversed(search_paths or ()):
+            resolved = str(Path(path).resolve())
+            if resolved not in sys.path:
+                sys.path.insert(0, resolved)
         module, attribute = spec.split(":", 1)
         target: Any = import_module(module)
         for part in attribute.split("."):
@@ -42,7 +53,8 @@ def instantiate_plugin(
     spec: str, *, group: str, cfg: Any = None, full_config: Any = None, **extra: Any
 ) -> Any:
     """Call a plugin factory with the configuration and options it accepts."""
-    target = resolve_plugin(spec, group=group)
+    runner_cwd = getattr(getattr(full_config, "runner", None), "cwd", None)
+    target = resolve_plugin(spec, group=group, search_paths=[runner_cwd] if runner_cwd else None)
     factory_signature = signature(target)
     parameters = factory_signature.parameters
     keyword_names = {

@@ -2,7 +2,7 @@ project_name = "TownSquare Demo"
 
 [runner]
 backend = "local"
-client_cmd = ["python", "-m", "examples.demo_game.buggy_demo"]
+client_cmd = ["python", "-m", "openplaytest.demos.buggy_demo"]
 client_log_path = "runs/demo-client.log"
 server_log_path = "runs/demo-server.log"
 

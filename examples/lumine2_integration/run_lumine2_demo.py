@@ -227,7 +227,7 @@ def run_demo(args: argparse.Namespace, base_url: str) -> int:
         "runner": {
             "cwd": str(ROOT),
             "client_cmd": [
-                sys.executable, "-B", "-m", "examples.demo_game.buggy_demo", "--port", "0",
+                sys.executable, "-B", "-m", "openplaytest.demos.buggy_demo", "--port", "0",
                 "--client-log", str(client_log), "--server-log", str(server_log),
             ],
             "env": {

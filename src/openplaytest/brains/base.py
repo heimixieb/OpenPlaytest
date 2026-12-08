@@ -108,6 +108,7 @@ class PatrolContext:
             self.adapter,
             timeout_sec=self.config.adapter.timeout_sec,
             expected_scene_pattern=self.config.blackbox.expected_scene_pattern,
+            capturer=self.capturer,
         )
         return StepResult("restart_client_and_verify", ok, monotonic() - started, detail=detail)
 
@@ -127,6 +128,7 @@ def _connect_adapter(runner: DisplayRunner, adapter: GameAdapter, timeout_sec: f
 
 
 def _startup_failure_detail(context: PatrolContext, stage: str, detail: str) -> str:
+    detail = " ".join(detail.split())
     runner = context.runner
     with suppress(Exception):
         context.drain_logs()
@@ -160,6 +162,7 @@ def _startup_failure_detail(context: PatrolContext, stage: str, detail: str) -> 
         message += f". {exits}"
     if detail and detail not in summary and detail != "Adapter connection timed out":
         message += f". {detail}"
+    message = " ".join(message.split())
 
     log_tails = {}
     for source in ("client", "server"):
@@ -168,9 +171,6 @@ def _startup_failure_detail(context: PatrolContext, stage: str, detail: str) -> 
             path = getattr(context.config.runner, f"{source}_log_path")
             tail = _read_log_tail(path, 20)
         log_tails[source] = tail.splitlines() if isinstance(tail, str) else list(tail)
-        if log_tails[source]:
-            label = "Client log tail (stdout/stderr)" if source == "client" else "Server log tail"
-            message += f"\n{label}:\n" + "\n".join(log_tails[source])
     context.blackbox.record_finding(
         severity=Severity.P0,
         category=FindingCategory.CRASH_OR_HANG,
@@ -216,7 +216,9 @@ class PatrolOrchestrator:
         if brain is None:
             brain = Lumine2Brain() if config.brain.kind == "lumine2" else ScriptedPatrolBrain()
         runner = self.runner if self.runner is not None else build_runner(config.runner, full_config=config)
-        adapter = self.adapter if self.adapter is not None else build_adapter(config.adapter, full_config=config)
+        adapter = self.adapter
+        if adapter is None:
+            adapter = build_adapter(config.adapter, full_config=config, runner=runner)
 
         try:
             steps: list[StepResult] = []
@@ -310,6 +312,7 @@ class PatrolOrchestrator:
                 resolution=config.runner.resolution,
                 target_pid=client_pid,
                 full_config=config,
+                runner=runner,
             )
         if capturer is None:
             capturer = ScreenCapturer()

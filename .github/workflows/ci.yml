@@ -50,20 +50,46 @@ jobs:
           python -m build --wheel
           twine check dist/*
           python - <<'PY'
+          import os
+          import subprocess
+          import sys
           from pathlib import Path
+          from tempfile import TemporaryDirectory
           from zipfile import ZipFile
 
           required = {
               "openplaytest/py.typed",
+              "openplaytest/demos/buggy_demo.py",
               "openplaytest/adapters/godot4/openplaytest_adapter.gd",
               "openplaytest/adapters/unity/OpenPlaytestAdapter.cs",
               "openplaytest/adapters/unreal5/OpenPlaytestAdapter.cpp",
           }
           wheel, = Path("dist").glob("*.whl")
+          wheel = wheel.resolve()
           with ZipFile(wheel) as archive:
               missing = required.difference(archive.namelist())
           if missing:
               raise SystemExit(f"{wheel} is missing: {sorted(missing)}")
+
+          env = os.environ.copy()
+          env.pop("PYTHONPATH", None)
+          with TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as temp_dir:
+              work_dir = Path(temp_dir)
+              venv = work_dir / "venv"
+              subprocess.run([sys.executable, "-m", "venv", str(venv)], cwd=work_dir, env=env, check=True)
+              python = venv / "bin" / "python"
+              subprocess.run([python, "-m", "pip", "install", wheel], cwd=work_dir, env=env, check=True)
+              cli = venv / "bin" / "openplaytest"
+              for command, args, report in (
+                  ("demo", [], "report.html"),
+                  ("stress", ["--demo", "--clients", "2"], "stress_report.html"),
+              ):
+                  output_dir = work_dir / command
+                  subprocess.run(
+                      [cli, command, *args, "--out", output_dir], cwd=work_dir, env=env, check=True
+                  )
+                  if not any(output_dir.rglob(report)):
+                      raise SystemExit(f"{command} did not produce {report}")
           PY
       - name: Multi-client stress demo
         if: ${{ !cancelled() }}

@@ -4,6 +4,25 @@ All notable changes to **OpenPlaytest** will be documented in this file.
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-08
+
+### Added
+
+- Bundled demo game moved into the wheel package (`openplaytest.demos.buggy_demo`, with a compatibility shim at `examples/demo_game/buggy_demo.py`) so PyPI installs run `openplaytest demo`, `openplaytest stress --demo`, and two-step `openplaytest mcp` out of the box from any working directory.
+- Isolated-venv wheel installation smoke test in CI and Release workflows verifying `openplaytest demo` and `openplaytest stress --demo` outside the repository tree.
+- `openplaytest validate --load-plugins` flag to separate default static config validation from opt-in runtime plugin import checks, plus explicit plugin trust-boundary guidance in `SECURITY.md`.
+- `CaptureConfig.allow_desktop_fallback` (default `False`) and `ScreenCapturer.rebind_target(...)` to keep target-window captures scoped to the game window across restarts.
+- Support & Verification Matrix and explicit Non-Goals in bilingual `README.md` / `README.zh-CN.md`, plus `v0.3.0+` roadmap milestones.
+
+### Fixed
+
+- Plugin factories (`adapter.plugin` and `capture.plugin`) now receive the active `runner` instance via signature introspection, and `runner.cwd` is added to `sys.path` before resolving local `module:attr` plugins.
+- `Watchdog.verify_relogin` now refreshes `capturer.target_pid` (and clears cached `hwnd`) after `runner.restart_client()`, passes the remaining deadline to `adapter.connect()`, and fails fast when `adapter.reload_or_relogin()` returns `{"ok": False, ...}`.
+- Startup crash findings keep `sample_message` and `StepResult.detail` to a concise single line (keeping 20-line log tails inside `client_context` / `server_context`), and `normalize_fingerprint` normalizes UUIDs and long hex session IDs to prevent `openplaytest diff` fingerprint drift.
+- Windows `PrintWindow` capture disables silent full-desktop fallback by default when a target window is specified and falls back to window-rect `ImageGrab` when a legacy DX9 window returns an all-black buffer.
+- CLI summaries clarify non-P0 runs as `passed (no P0; N P1 findings)`, and `diff_summary.md` renders paths inside inline code backticks without backslash/underscore escaping.
+- PyPI README images and documentation links use absolute GitHub URLs, and the package includes GitHub's canonical Apache-2.0 `LICENSE` text.
+
 ## [0.2.0] - 2026-12-08
 
 ### Added

@@ -24,9 +24,17 @@ from openplaytest.types import PatrolResult
 
 
 def _print_summary(result: PatrolResult) -> None:
+    if not result.ok:
+        status = "findings or failed steps"
+    elif result.p1_count > 0:
+        status = f"passed (no P0; {result.p1_count} P1 findings)"
+    elif result.findings:
+        status = f"passed (no P0; {len(result.findings)} findings)"
+    else:
+        status = "passed"
     rows = [
         ("Run", result.run_id),
-        ("Status", "passed" if result.ok else "findings or failed steps"),
+        ("Status", status),
         ("Elapsed", f"{result.elapsed_sec:.2f}s"),
         ("Steps", f"{sum(step.ok for step in result.steps)}/{len(result.steps)} passed"),
         ("Unique findings", str(len(result.findings))),
@@ -68,7 +76,7 @@ def _init(args: argparse.Namespace) -> int:
 def _validate(args: argparse.Namespace) -> int:
     from openplaytest.scaffold import validate_config_file
 
-    result = validate_config_file(args.config_path)
+    result = validate_config_file(args.config_path, load_plugins=args.load_plugins)
     if args.json:
         print(json.dumps(result, indent=2, ensure_ascii=False))
     else:
@@ -88,7 +96,6 @@ def _validate(args: argparse.Namespace) -> int:
 def _demo(args: argparse.Namespace) -> int:
     from openplaytest.brains.base import PatrolOrchestrator
 
-    root = Path(__file__).resolve().parents[2]
     output_dir = args.out.resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
     logs = Path(tempfile.mkdtemp(prefix="demo-logs-", dir=output_dir))
@@ -101,11 +108,11 @@ def _demo(args: argparse.Namespace) -> int:
         {
             "project_name": "TownSquare Demo",
             "runner": {
-                "cwd": str(root),
+                "cwd": str(output_dir),
                 "client_cmd": [
                     sys.executable,
                     "-m",
-                    "examples.demo_game.buggy_demo",
+                    "openplaytest.demos.buggy_demo",
                     "--port",
                     str(port),
                     "--client-log",
@@ -115,7 +122,6 @@ def _demo(args: argparse.Namespace) -> int:
                 ],
                 "env": {
                     "OPENPLAYTEST_ADAPTER_TOKEN": token,
-                    "PYTHONPATH": os.pathsep.join([str(root / "src"), str(root)]),
                 },
                 "client_log_path": str(client_log),
                 "server_log_path": str(server_log),
@@ -211,8 +217,13 @@ def _mcp(args: argparse.Namespace) -> int:
             else "dry_run"
         )
 
+    runner = (
+        build_runner(cfg.runner)
+        if cfg is not None and (cfg.runner.client_cmd or cfg.runner.server_cmd or cfg.runner.plugin)
+        else None
+    )
     adapter = (
-        build_adapter(cfg.adapter, full_config=cfg)
+        build_adapter(cfg.adapter, full_config=cfg, runner=runner)
         if cfg is not None and getattr(cfg.adapter, "plugin", "")
         else L2AdapterClient(host, port, token)
     )
@@ -227,12 +238,11 @@ def _mcp(args: argparse.Namespace) -> int:
     )
     input_driver = build_input_driver(backend=input_backend, display=display)
     capturer = build_capturer(
-        getattr(cfg, "capture", None), display=display, resolution=resolution, full_config=cfg
-    )
-    runner = (
-        build_runner(cfg.runner)
-        if cfg is not None and (cfg.runner.client_cmd or cfg.runner.server_cmd)
-        else None
+        getattr(cfg, "capture", None),
+        display=display,
+        resolution=resolution,
+        full_config=cfg,
+        runner=runner,
     )
     try:
         server = PlaytestMCPServer(
@@ -396,9 +406,15 @@ def _stress(args: argparse.Namespace) -> int:
         multi_cfg.base_port = args.base_port
 
     result = MultiClientOrchestrator(base_cfg, multi_cfg).run()
+    if not result.ok:
+        status = "findings or failed clients"
+    elif result.p1_count > 0:
+        status = f"passed (no P0; {result.p1_count} P1 findings)"
+    else:
+        status = "passed"
     rows = [
         ("Run", result.run_id),
-        ("Status", "passed" if result.ok else "findings or failed clients"),
+        ("Status", status),
         ("Elapsed", f"{result.elapsed_sec:.2f}s"),
         ("Clients", f"{result.clients_passed}/{result.clients_total} passed"),
         ("Aggregated", str(len(result.aggregated_findings))),
@@ -458,6 +474,11 @@ def main(argv: list[str] | None = None) -> int:
     validate = commands.add_parser("validate", help="Validate a TOML or JSON config")
     validate.add_argument("config_path", type=Path)
     validate.add_argument("--json", action="store_true")
+    validate.add_argument(
+        "--load-plugins",
+        action="store_true",
+        help="Import and verify configured plugins at runtime (only use with trusted configs)",
+    )
     validate.set_defaults(handler=_validate)
 
     doctor = commands.add_parser("doctor", help="Show environment and optional dependencies")

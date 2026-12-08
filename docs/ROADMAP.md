@@ -46,3 +46,23 @@
 - [x] Include the full [Apache-2.0 license](../LICENSE) text.
 - [x] Provide a [runnable Lumine 2 integration walkthrough](guides/lumine2-integration.md) for the standalone mock-server and GPU demo delivered with the release.
 - [x] Publish [Godot 4](guides/godot4-automated-testing.md), [Unity](guides/unity-ai-playtesting-mcp.md), [UE5](guides/unreal5-automated-qa.md), and [headless Python](guides/headless-python-game-testing.md) guides.
+
+## Phase 4.1 — Production Stability & Out-of-the-Box Wheel Polish (`v0.2.1`)
+
+- [x] Bundle the demo in the wheel as `openplaytest.demos.buggy_demo` and smoke-test `openplaytest demo` and `openplaytest stress --demo` in an isolated CI virtual environment.
+- [x] Inject `runner` into plugin factories and add `runner.cwd` to `sys.path` for plugin imports.
+- [x] Refresh `target_pid` after restart and handle DX9 capture with a window-bounded `ImageGrab` fallback for `PrintWindow`. Keep full-desktop fallback disabled by default (`allow_desktop_fallback=false`).
+- [x] Summarize startup crashes on a single line and normalize UUIDs and hex values in fingerprints.
+- [x] Add timeout and error checks to `verify_relogin`.
+- [x] Add `openplaytest validate --load-plugins` for opt-in plugin runtime checks.
+
+## Phase 5 — Visual Regression, No-GPU Exploration & Multi-Agent Playtesting (`v0.3.0+`)
+
+- [ ] **Visual Snapshot Diff** — Highlight pixel differences between baseline and candidate screenshots and add a side-by-side comparison slider to `diff_report.html`.
+- [ ] **Lightweight No-GPU LLM/VLM Exploration Brain** — Add an `agent` brain that explores using the L2 UI tree and keyframes without requiring a GPU.
+- [ ] **Multi-Agent Cooperative Playtesting** — Use multiple AI players to test party, trade, combat, and reconnect flows together.
+- [ ] **Playwright-grade DX** — Add auto-wait and declarative assertions (`wait_for_scene`, `wait_for_element`, `assert_no_errors`), plus `openplaytest inspect`, `openplaytest record`, and `openplaytest export --format agent-brief`.
+- [ ] Negotiate `openplaytest-rpc` capabilities via `capabilities` in the `ping` response.
+- [ ] Split the report templates currently in `core/report.py`.
+- [ ] Publish Chinese engine integration guides.
+- [ ] Produce a 30–60 second showcase video or GIF using footage from a real rendered game.

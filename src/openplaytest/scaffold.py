@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from openplaytest.config import PlaytestConfig, load_config
-from openplaytest.plugins import validate_plugin_spec
+from openplaytest.plugins import resolve_plugin, validate_plugin_spec
 
 try:
     import tomllib
@@ -174,8 +174,8 @@ def init_project(
     }
 
 
-def validate_config_file(config_path: str | Path) -> dict[str, Any]:
-    """Report schema and semantic issues in a playtest configuration."""
+def validate_config_file(config_path: str | Path, *, load_plugins: bool = False) -> dict[str, Any]:
+    """Validate a playtest config and optionally check that its plugins can be imported."""
     path = Path(config_path)
     errors: list[str] = []
     warnings: list[str] = []
@@ -185,6 +185,7 @@ def validate_config_file(config_path: str | Path) -> dict[str, Any]:
         "adapter_level": None,
         "brain": None,
         "vlm_enabled": None,
+        "plugins_checked": load_plugins,
     }
     result = {"ok": False, "path": str(path), "errors": errors, "warnings": warnings, "summary": summary}
 
@@ -228,10 +229,33 @@ def validate_config_file(config_path: str | Path) -> dict[str, Any]:
         constraint = "non-negative" if allow_zero else "positive"
         errors.append(f"{label} must be a {constraint} number")
 
-    for section in ("runner", "adapter", "capture"):
+    plugin_groups = {
+        "runner": "openplaytest.runners",
+        "adapter": "openplaytest.adapters",
+        "capture": "openplaytest.capturers",
+    }
+    for section, group in plugin_groups.items():
         spec = setting(section, "plugin")
-        if spec != "" and (error := validate_plugin_spec(spec)) is not None:
+        if spec == "":
+            continue
+        if (error := validate_plugin_spec(spec)) is not None:
             errors.append(f"{section}.plugin: {error}")
+            continue
+        if load_plugins:
+            try:
+                search_paths: list[str] = []
+                cwd = setting("runner", "cwd")
+                if isinstance(cwd, str) and cwd:
+                    directory = Path(cwd)
+                    search_paths = list(dict.fromkeys((
+                        str((path.parent / directory).resolve()),
+                        str(directory.resolve()),
+                    )))
+                plugin = resolve_plugin(spec, group=group, search_paths=search_paths)
+                if not callable(plugin):
+                    raise TypeError("resolved object is not callable")
+            except Exception as exc:
+                errors.append(f"{section}.plugin: failed to load {spec!r}: {exc}")
 
     backend = setting("runner", "backend")
     if backend not in ("local", "windows_vdd", "linux_xvfb_wine"):

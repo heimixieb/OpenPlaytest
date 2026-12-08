@@ -337,6 +337,16 @@ def _markdown_text(value: Any) -> str:
     return re.sub(r"([\\|`*_\[\]~!#])", r"\\\1", text)
 
 
+def _markdown_code(value: str) -> str:
+    text = re.sub(r"[\r\n\t]+", " ", value)
+    fence = "`" * (max((len(run) for run in re.findall(r"`+", text)), default=0) + 1)
+    if text.startswith("`") or text.endswith("`") or (
+        text.startswith(" ") and text.endswith(" ") and text.strip()
+    ):
+        text = f" {text} "
+    return f"{fence}{text}{fence}"
+
+
 def _markdown_row(*cells: Any) -> str:
     return "| " + " | ".join(_markdown_text(cell) for cell in cells) + " |"
 
@@ -358,8 +368,10 @@ def render_diff_markdown(
         ("Baseline", diff.baseline_run_id, diff.baseline_project, diff.baseline_path),
         ("Candidate", diff.candidate_run_id, diff.candidate_project, diff.candidate_path),
     ):
-        metadata = " · ".join(value for value in (run_id, project, path) if value)
-        lines.append(f"- **{label}:** {_markdown_text(metadata or '—')}")
+        metadata = [_markdown_text(value) for value in (run_id, project) if value]
+        if path:
+            metadata.append(_markdown_code(path))
+        lines.append(f"- **{label}:** " + (" · ".join(metadata) or "—"))
     lines.extend((
         f"- **Mode:** {_markdown_text(diff.mode)}",
         f"- **New / Fixed / Persisting:** {len(diff.new_findings)} / "

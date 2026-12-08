@@ -15,6 +15,12 @@ OpenPlaytest is designed strictly for **developer-owned game QA, CI regression p
 - **Release Guardrail (`openplaytest guardrail`)**: Built-in static scanner to block accidental inclusion of test adapters, debug ports, or harness tokens in release/shipping artifacts before distribution.
 - **No Anti-Cheat Bypass or Unauthorized Automation**: OpenPlaytest must never be used to automate, scrape, or violate the Terms of Service of third-party live online games.
 
+### Plugin Dynamic Import Trust Boundary
+
+`runner.plugin`, `adapter.plugin`, and `capture.plugin` point to Python modules that OpenPlaytest dynamically imports and executes. `openplaytest validate --load-plugins` also triggers those imports and executes module code. That code runs with the full privileges of the current Python process.
+
+Only load plugins from trusted sources. For untrusted pull request configs, use plain `openplaytest validate` for static validation without `--load-plugins`.
+
 ## Reporting a Vulnerability
 
 If you discover a security vulnerability (for example, an accidental network exposure in an adapter template, command injection in a runner, or a Release Guardrail bypass):

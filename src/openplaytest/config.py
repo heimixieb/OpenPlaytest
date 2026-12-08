@@ -43,6 +43,7 @@ class CaptureConfig:
     window_title: str = ""
     analysis_width: int = 64
     analysis_height: int = 36
+    allow_desktop_fallback: bool = False
 
 
 @dataclass(slots=True)

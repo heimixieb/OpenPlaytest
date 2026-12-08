@@ -1,4 +1,4 @@
-# OpenPlaytest — 开源 AI 游戏自动化测试与无头巡检框架
+# OpenPlaytest — 独立于引擎的开源 AI 游戏自动化测试与无头 QA 框架
 
 [![CI](https://github.com/heimixieb/OpenPlaytest/actions/workflows/ci.yml/badge.svg)](https://github.com/heimixieb/OpenPlaytest/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/heimixieb/OpenPlaytest?include_prereleases)](https://github.com/heimixieb/OpenPlaytest/releases)
@@ -9,22 +9,16 @@
 
 [English](README.md) | **简体中文**
 
-**面向游戏的 Playwright**。OpenPlaytest 是一套开源 AI 游戏测试框架，支持虚拟显示和无头运行，集成了**隔离式显示运行器**、**可分级接入的 L0/L1/L2 语义 UI 树适配器**、**带 30 秒环形缓冲录制的客户端／服务端双端黑匣子**、**多维度 QA 哨兵**和 **MCP**，并原生支持 **Lumine 2**。
+**OpenPlaytest 是一套独立于游戏引擎的开源自动化 QA 框架，从第一天起即可在无 GPU 环境中使用。** 内置演示、脚本化 CI 回归，以及通过语义 UI 树进行的 MCP 控制均可在无 GPU 环境中运行。目标游戏可能有自己的渲染要求。
 
-> **为 AI 游戏智能体提供 QA 基础设施。** AI 负责玩游戏，OpenPlaytest 负责确保游戏在被玩的时候不会悄悄出错。
->
-> *“Lumine 2 让 AI 像真实玩家一样观察和操作游戏。OpenPlaytest 则为它提供隔离沙箱、黑匣子记录，以及资深 QA 团队那样的自动化缺陷分诊能力。”*
-
----
+**Lumine 2** 是可选的高级视觉智能体，可观察游戏画面并操作游戏。
 
 ## 为什么选择 OpenPlaytest？
 
-| 现有方案 | 在实际游戏开发中遇到的问题 | OpenPlaytest 的解决方案 |
-| :--- | :--- | :--- |
-| UI 宏或脆弱的脚本 | 按钮移动 5 像素，整套测试就会失效 | **语义 UI 树（L2）** + **Lumine 2 视觉识别** |
-| 仅限引擎内的 MCP 插件 | 需要重新编译源码，且只能在前台运行的编辑器中使用 | **Windows VDD / Linux Xvfb+Wine+DXVK** 无头运行器 + **L0 零代码模式** |
-| 直接使用 AI 玩家（Lumine 2 / VLM） | 占用桌面，漏掉客户端或服务端的静默错误和存档死锁 | **双端黑匣子** + **30 秒环形缓冲录制** + **发行防护** |
-| 直接转储遥测数据 | 数 GB 的无关数据让小团队难以找出问题 | **基于指纹去重** + **交互式 HTML 缺陷报告** |
+- **脚本化 CI 回归与 MCP 控制**：在 CI 中运行可重复的测试流程，或通过 L2 适配器用 MCP 检查游戏状态并操作测试构建。
+- **双端黑匣子与 30 秒环形缓冲录制**：关联客户端与服务端日志，保留故障发生前的画面。
+- **多客户端压测**：在同一沙箱中运行并发会话，归并不同客户端发现的相同问题。
+- **回归对比**：比较基线与候选版本，查看新增和已修复的问题，并对新增回归设置 CI 门禁。
 
 ---
 
@@ -35,7 +29,7 @@ flowchart LR
     subgraph Brains["Pluggable Brains"]
         B1["Scripted Patrol\n(5-min CI regression)"]
         B2["MCP Server\n(Claude / Codex / Cursor)"]
-        B3["Lumine 2 Driver\n(5Hz vision -> 30Hz input)"]
+        B3["可选 Lumine 2 驱动\n(5Hz vision -> 30Hz input)"]
     end
 
     subgraph Core["OpenPlaytest Harness"]
@@ -103,7 +97,9 @@ openplaytest init --engine godot4 --dir my-game --with-ci
 openplaytest validate my-game/openplaytest.toml
 ```
 
-使用 TOML 配置需要 Python 3.11 或更高版本。Python 3.10 可使用 JSON 配置。为 `validate` 添加 `--json` 可输出机器可读的诊断结果。运行两次演示以生成对比报告，再通过干跑模式回放记录的操作。
+使用 TOML 配置需要 Python 3.11 或更高版本。Python 3.10 可使用 JSON 配置。`openplaytest validate` 默认执行静态**配置校验**，加上 `--json` 可输出机器可读的诊断结果。需要执行**插件运行时检查**时，仅对可信配置和插件使用 `openplaytest validate --load-plugins my-game/openplaytest.toml`。详见[安全政策](docs/zh-CN/SECURITY.md)。
+
+v0.2.1 的 wheel 内置 `openplaytest.demos.buggy_demo`，安装后即可直接运行 `openplaytest demo` 和 `openplaytest stress --demo`。运行两次演示以对比报告，再通过干跑模式回放记录的操作。
 
 ```bash
 openplaytest demo
@@ -113,7 +109,7 @@ openplaytest replay runs --dry-run
 openplaytest stress --demo --clients 3
 ```
 
-打开 `runs/diff/diff_report.html` 查看新增和已修复的问题。要回放指定片段，可向 `replay` 传入对应的 `repro.jsonl`。演示会故意触发缺陷。如果已安装的 wheel 运行 `demo` 或 `stress --demo` 时提示 `No module named 'examples'`，请按 B 节克隆仓库，再从仓库根目录运行相同命令。
+打开 `runs/diff/diff_report.html` 查看新增和已修复的问题。要回放指定片段，可向 `replay` 传入对应的 `repro.jsonl`。演示会故意触发缺陷。
 
 ### B. 克隆源码仓库后运行示例（`git clone`）
 
@@ -134,12 +130,12 @@ python examples/lumine2_integration/run_lumine2_demo.py
 
 ### 通过 `openplaytest mcp` 连接 AI 客户端
 
-`openplaytest mcp` 默认连接已运行的游戏所提供的 L2 适配器（`127.0.0.1:19731`），然后通过标准输入输出（stdio）提供 MCP 服务。可以启动已接入 Godot、Unity 或 UE5 适配器的测试构建，也可以按以下两步运行仓库示例。
+`openplaytest mcp` 默认连接已运行的游戏所提供的 L2 适配器（`127.0.0.1:19731`），然后通过标准输入输出（stdio）提供 MCP 服务。可以启动已接入 Godot、Unity 或 UE5 适配器的测试构建，也可以按以下两步运行 PyPI 安装包内置的演示。
 
-1. 完成 B 节的安装后，在仓库根目录打开一个终端启动游戏。看到 `TownSquare listening on 127.0.0.1:19731` 后，保持该终端运行。
+1. 从 PyPI 安装后，在终端启动内置演示。看到 `TownSquare listening on 127.0.0.1:19731` 后，保持该终端运行。
 
    ```bash
-   python -m examples.demo_game.buggy_demo --port 19731 --token local-demo-token
+   python -m openplaytest.demos.buggy_demo --port 19731 --token local-demo-token
    ```
 
 2. 等适配器开始监听后，将以下命令配置为 MCP 客户端的 stdio 启动命令。端口和令牌需与游戏适配器一致。接入自己的引擎项目时，也可用 `--config openplaytest.toml` 读取连接参数、日志路径和画面捕获设置。
@@ -176,9 +172,22 @@ python deploy/colab/run_colab_playtest.py --probe-only --benchmark-json runs/col
 
 ## 分级接入（L0 → L1 → L2）
 
-1. **L0 — 零代码黑匣子（5 分钟）**：将 OpenPlaytest 指向任意游戏可执行文件，无需改动引擎。即可使用隔离显示、崩溃与日志监控、画面异常与卡住检测哨兵、30 秒环形缓冲录制，以及 Lumine 2 驱动的游戏操作。
+1. **L0 — 零代码黑匣子（5 分钟）**：将 OpenPlaytest 指向任意游戏可执行文件，无需改动引擎。即可使用隔离显示、崩溃与日志监控、画面异常与卡住检测哨兵、30 秒环形缓冲录制，并可选用 Lumine 2 驱动游戏操作。
 2. **L1 — 双端沙箱**：在 TOML 中添加客户端与服务端的日志路径和重启命令，将客户端异常与服务端错误关联起来，并通过终止进程和重新登录检查存档死锁。
 3. **L2 — 语义 UI 树**：接入轻量级引擎适配器（`adapters/godot4/`、`adapters/unity/`、`adapters/unreal5/` 或任意 TCP JSON-RPC 客户端），即可确定性地点击界面元素、检查实体与位置，并通过 MCP 精确控制游戏。
+
+---
+
+## 兼容性与验证矩阵
+
+| 测试目标 | 验证级别 | 覆盖范围与要求 |
+| :--- | :--- | :--- |
+| 内置演示、多客户端压测、回归对比、回放与发行防护 | **CI 已验证** | Linux（`ubuntu-latest`）CI 覆盖 Python 3.10–3.12（含独立虚拟环境 wheel 实装冒烟测试）；Windows 已本地实测。 |
+| Godot 4.3 无头 L2 端到端测试 | **CI 已验证** | `godot4-e2e` 在无头示例项目中运行 L2 适配器测试。 |
+| Windows PrintWindow / VDD 与真实 3D MMO 沙箱 | **真机/手动实测** | 需要交互式 `Default` 桌面。GPU 渲染窗口（尤其是 DX9 客户端）的 `PrintWindow` 画面可能为空白或不可用。窗口可见时，`ImageGrab` 可按窗口边界框回退捕获。隐私默认值 `allow_desktop_fallback=false` 禁用整个桌面的回退捕获。 |
+| Linux Xvfb + Wine + DXVK | **真机/手动实测** | 已在 Colab T4 + Xvfb 上做过基准测试。使用该运行器需在系统中安装 Xvfb、Wine 和 DXVK 软件包。 |
+| Unity L2 适配器（`OpenPlaytestAdapter.cs`） | **内置模板 / 社区适配** | 提供完整的 8 方法协议模板和示例控制器，无头运行尚待接入 CI。 |
+| Unreal Engine 5 L2 适配器（`UOpenPlaytestAdapterSubsystem`） | **内置模板 / 社区适配** | 提供完整的 C++ 子系统模板。CI 已测试发行防护，UE5 编辑器构建尚待接入 CI。 |
 
 ---
 
@@ -201,9 +210,11 @@ python deploy/colab/run_colab_playtest.py --probe-only --benchmark-json runs/col
 - [贡献指南](docs/zh-CN/CONTRIBUTING.md)（[英文原文](CONTRIBUTING.md)）
 - [安全政策](docs/zh-CN/SECURITY.md)（[英文原文](SECURITY.md)）
 
-## 安全与预期用途
+## 非目标与安全边界
 
-OpenPlaytest 的设计用途严格限定为**游戏质量保障、自动化游戏测试、CI 回归测试，以及开发者自有或已获授权的沙箱环境**。请勿使用它对正式运营的第三方网络游戏执行自动化操作，也不得违反这些游戏的服务条款。
+OpenPlaytest 是自动化 QA 框架，仅用于开发者自有及已获授权的测试环境，在这些环境中开展游戏质量保障、自动化游戏测试和 CI 回归。
+
+OpenPlaytest 不是游戏外挂或挂机机器人，也不是反作弊绕过工具，或用于正式运营的第三方服务器的独立 AI 玩家。
 
 ## 许可证
 

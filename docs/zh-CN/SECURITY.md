@@ -15,6 +15,12 @@ OpenPlaytest 的设计用途严格限定为**开发者自有游戏的质量保�
 - **发行防护（`openplaytest guardrail`）**：内置静态扫描器可在分发前拦截意外包含测试适配器、调试端口或测试框架令牌的 release/shipping 制品。
 - **禁止绕过反作弊机制或未经授权的自动化**：严禁使用 OpenPlaytest 对正式运营的第三方网络游戏执行自动化操作或抓取数据，也不得违反其服务条款。
 
+### 插件动态导入与代码执行信任边界
+
+OpenPlaytest 会动态导入 `runner.plugin`、`adapter.plugin` 和 `capture.plugin` 指定的 Python 模块，并执行模块代码。`openplaytest validate --load-plugins` 同样会触发这些导入并执行模块代码。模块代码拥有当前 Python 进程的全部权限。
+
+仅加载来自可信来源的插件。对于不可信拉取请求中的配置，使用默认的 `openplaytest validate` 进行静态校验，切勿加上 `--load-plugins`。
+
 ## 报告安全漏洞
 
 如果你发现安全漏洞，例如适配器模板意外暴露到网络、运行器存在命令注入，或发行防护可被绕过，请按以下步骤报告：

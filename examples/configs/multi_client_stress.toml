@@ -13,7 +13,7 @@ stop_on_p0 = false
 [runner]
 backend = "local"
 client_cmd = [
-    "python", "-m", "examples.demo_game.buggy_demo",
+    "python", "-m", "openplaytest.demos.buggy_demo",
     "--port", "{port}",
     "--client-log", "{client_log}",
     "--server-log", "{server_log}",

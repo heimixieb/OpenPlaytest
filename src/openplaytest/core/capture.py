@@ -252,6 +252,19 @@ class _BitmapInfoHeader(ctypes.Structure):
     ]
 
 
+def _grab_window_bbox_fallback(
+    left: int, top: int, right: int, bottom: int
+) -> tuple[int, int, bytes] | None:
+    try:
+        from PIL import ImageGrab
+
+        with ImageGrab.grab(bbox=(left, top, right, bottom), all_screens=True) as image:
+            with image.convert("RGB") as rgb:
+                return rgb.width, rgb.height, rgb.tobytes()
+    except Exception:
+        return None
+
+
 def _grab_win32_window(hwnd: int) -> tuple[int, int, bytes] | None:
     if platform.system() != "Windows":
         return None
@@ -323,6 +336,16 @@ def _grab_win32_window(hwnd: int) -> tuple[int, int, bytes] | None:
         rgb[0::3] = pixels[2::4]
         rgb[1::3] = pixels[1::4]
         rgb[2::3] = pixels[0::4]
+        if not any(rgb):
+            fallback = _grab_window_bbox_fallback(rect.left, rect.top, rect.right, rect.bottom)
+            if fallback is not None:
+                fallback_width, fallback_height, data = fallback
+                if (
+                    fallback_width > 0
+                    and fallback_height > 0
+                    and len(data) == fallback_width * fallback_height * 3
+                ):
+                    return fallback
         return width, height, bytes(rgb)
     except (AttributeError, OSError, ValueError, ctypes.ArgumentError, OverflowError, MemoryError):
         return None
@@ -347,6 +370,7 @@ class ScreenCapturer:
         hwnd: int | None = None,
         window_title: str = "",
         analysis_size: tuple[int, int] = (64, 36),
+        allow_desktop_fallback: bool = False,
     ) -> None:
         if resolution and "x" in resolution.lower():
             parts = resolution.lower().split("x", 1)
@@ -361,6 +385,11 @@ class ScreenCapturer:
         self.hwnd = hwnd
         self.window_title = window_title
         self.analysis_size = analysis_size
+        self.allow_desktop_fallback = allow_desktop_fallback
+
+    def rebind_target(self, target_pid: int | None = None, *, hwnd: int | None = None) -> None:
+        self.target_pid = target_pid
+        self.hwnd = hwnd
 
     def _grab(self, backend: str) -> tuple[int, int, bytes] | None:
         try:
@@ -412,7 +441,7 @@ class ScreenCapturer:
             and (self.hwnd or self.target_pid or self.window_title)
             and platform.system() == "Windows"
         ):
-            backends = ("win32_window", *backends)
+            backends = ("win32_window", "mss", "pillow") if self.allow_desktop_fallback else ("win32_window",)
         if synthetic_rgb is None and (
             not sys.platform.startswith("linux") or self.display or os.environ.get("DISPLAY")
         ):
@@ -462,12 +491,20 @@ def build_capturer(
     resolution: str | None = None,
     target_pid: int | None = None,
     full_config: Any = None,
+    runner: Any = None,
 ) -> ScreenCapturer:
     if cfg is not None and getattr(cfg, "plugin", ""):
         from openplaytest.plugins import instantiate_plugin
 
         return instantiate_plugin(
-            cfg.plugin, group="openplaytest.capturers", cfg=cfg, full_config=full_config
+            cfg.plugin,
+            group="openplaytest.capturers",
+            cfg=cfg,
+            full_config=full_config,
+            runner=runner,
+            target_pid=target_pid,
+            display=display,
+            resolution=resolution,
         )
     return ScreenCapturer(
         backend=getattr(cfg, "backend", "auto"),
@@ -476,6 +513,7 @@ def build_capturer(
         target_pid=target_pid if target_pid is not None else getattr(cfg, "target_pid", None),
         window_title=getattr(cfg, "window_title", ""),
         analysis_size=(getattr(cfg, "analysis_width", 64), getattr(cfg, "analysis_height", 36)),
+        allow_desktop_fallback=bool(getattr(cfg, "allow_desktop_fallback", False)),
     )
 
 

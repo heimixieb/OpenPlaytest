@@ -27,6 +27,10 @@ _TIMESTAMP = re.compile(
     re.IGNORECASE,
 )
 _HEX_ADDRESS = re.compile(r"\b0x[0-9a-f]+\b", re.IGNORECASE)
+_UUID = re.compile(
+    r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", re.IGNORECASE
+)
+_LONG_HEX = re.compile(r"(?<![0-9a-fA-F])[0-9a-f]{16,}(?![0-9a-fA-F])", re.IGNORECASE)
 _NUMBER = re.compile(r"(?<![\w.])[-+]?\d+(?:\.\d+)?(?!\w)")
 _LOG_LEVELS = r"CRITICAL|FATAL|PANIC|ERROR|WARNING|WARN|INFO|DEBUG|TRACE"
 _LOG_LEVEL_PREFIX = re.compile(
@@ -48,6 +52,8 @@ def normalize_fingerprint(source: str, category: FindingCategory, message: str) 
     normalized = _LOG_LEVEL_PREFIX.sub("", message)
     normalized = _TIMESTAMP.sub("<time>", normalized)
     normalized = _HEX_ADDRESS.sub("<hex>", normalized)
+    normalized = _UUID.sub("<uuid>", normalized)
+    normalized = _LONG_HEX.sub("<hex>", normalized)
     normalized = " ".join(_NUMBER.sub("<num>", normalized).split())
     fingerprint_source = (
         "client" if source == "adapter" and category == FindingCategory.CLIENT_ERROR else source
@@ -243,13 +249,26 @@ class Watchdog:
         adapter: GameAdapter,
         timeout_sec: float = 15.0,
         expected_scene_pattern: str = "",
+        capturer: Any = None,
     ) -> tuple[bool, str]:
         deadline = time.monotonic() + timeout_sec
         stage = "restart"
         try:
-            runner.restart_client()
+            restart_info = runner.restart_client()
+            if capturer is not None and isinstance(restart_info, dict):
+                client_pid = restart_info.get("client_pid")
+                if client_pid is not None:
+                    rebind_target = getattr(capturer, "rebind_target", None)
+                    if callable(rebind_target):
+                        rebind_target(client_pid)
+                    else:
+                        capturer.target_pid = client_pid
+                        capturer.hwnd = None
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False, "Relogin timed out after client restart"
             stage = "reconnect"
-            if not adapter.connect(timeout_sec):
+            if not adapter.connect(remaining):
                 return False, "Adapter could not reconnect after client restart"
             try:
                 pattern = re.compile(expected_scene_pattern) if expected_scene_pattern else None
@@ -259,9 +278,15 @@ class Watchdog:
             reload_or_relogin = getattr(adapter, "reload_or_relogin", None)
             if callable(reload_or_relogin):
                 try:
-                    reload_or_relogin()
+                    reload_result = reload_or_relogin()
                 except NotImplementedError:
                     pass
+                else:
+                    if isinstance(reload_result, dict) and reload_result.get("ok") is False:
+                        error = (
+                            reload_result.get("error") or reload_result.get("detail") or "unknown error"
+                        )
+                        return False, f"Relogin reload_or_relogin failed: {error}"
             stage = "state check"
             last_nonempty_scene = ""
             while True:

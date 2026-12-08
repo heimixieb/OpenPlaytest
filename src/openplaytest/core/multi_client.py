@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 import secrets
 import socket
@@ -367,16 +366,16 @@ def build_demo_stress_config(
     output_dir: str | Path = "runs/stress", clients: int = 3
 ) -> tuple[PlaytestConfig, MultiClientConfig]:
     """Build a short, deterministic L2 patrol for the bundled demo game."""
-    root = Path(__file__).resolve().parents[3]
+    output_dir = Path(output_dir).resolve()
     config = PlaytestConfig.from_dict(
         {
             "project_name": "TownSquare Demo",
             "runner": {
-                "cwd": str(root),
+                "cwd": str(output_dir),
                 "client_cmd": [
                     sys.executable,
                     "-m",
-                    "examples.demo_game.buggy_demo",
+                    "openplaytest.demos.buggy_demo",
                     "--port",
                     "{port}",
                     "--client-log",
@@ -386,7 +385,6 @@ def build_demo_stress_config(
                 ],
                 "env": {
                     "OPENPLAYTEST_ADAPTER_TOKEN": "{token}",
-                    "PYTHONPATH": os.pathsep.join([str(root / "src"), str(root)]),
                 },
             },
             "adapter": {"level": "L2"},

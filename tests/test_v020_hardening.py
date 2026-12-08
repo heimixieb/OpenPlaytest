@@ -130,8 +130,11 @@ class StartupCrashTests(unittest.TestCase):
             ]
             self.assertEqual(len(crashes), 1, result.findings)
             self.assertIn("exited with code 42", crashes[0].sample_message)
-            self.assertIn("Traceback (most recent call last)", crashes[0].sample_message)
-            self.assertIn("startup renderer fixture failed", crashes[0].sample_message)
+            self.assertNotIn("\n", crashes[0].sample_message)
+            self.assertNotIn("\n", result.steps[0].detail)
+            client_context = "\n".join(crashes[0].client_context)
+            self.assertIn("Traceback (most recent call last)", client_context)
+            self.assertIn("startup renderer fixture failed", client_context)
 
 
 class PluginConfigTests(unittest.TestCase):
@@ -363,7 +366,7 @@ class ReloginTests(unittest.TestCase):
                     GameStateSnapshot(ts=0.0, scene="login"),
                     GameStateSnapshot(ts=0.2, scene=next_scene),
                 ]
-                clock = SimpleNamespace(monotonic=Mock(side_effect=[0.0, 0.0, 0.2]), sleep=Mock())
+                clock = SimpleNamespace(monotonic=Mock(side_effect=[0.0, 0.0, 0.0, 0.2]), sleep=Mock())
                 with patch("openplaytest.core.blackbox.time", clock):
                     ok, detail = Watchdog.verify_relogin(
                         runner, adapter, timeout_sec=0.2, expected_scene_pattern="^in_game:",
