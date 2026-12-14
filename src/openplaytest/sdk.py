@@ -12,8 +12,9 @@ from typing import Any
 
 from openplaytest.adapters.l0_blackbox import build_adapter
 from openplaytest.brains.base import PatrolContext, PatrolOrchestrator, _connect_adapter
-from openplaytest.brains.scripted import ScriptedPatrolBrain
+from openplaytest.brains.scripted import ScriptedPatrolBrain, _cleanup
 from openplaytest.config import PlaytestConfig, load_config
+from openplaytest.core.build_info import collect_build, public_labels
 from openplaytest.core.report import ReportGenerator
 from openplaytest.core.runner import build_runner
 from openplaytest.types import PatrolResult, RunStatus, StepResult
@@ -70,6 +71,8 @@ class PlaytestSession:
         config = self.config
         output_dir = Path(config.report.output_dir) / self._run_id
         orchestrator = self._orchestrator
+        self._build_meta: dict[str, str] = {}
+        collect_build(config.runner, self._build_meta)
         with ExitStack() as cleanup:
             runner = orchestrator.runner
             if runner is None:
@@ -80,14 +83,17 @@ class PlaytestSession:
                 adapter = build_adapter(config.adapter, full_config=config, runner=runner)
             cleanup.callback(self._close, "adapter", adapter.close)
 
+            blackbox = orchestrator._mark_logs()
             startup = runner.start()
+            self._build_meta.update(public_labels(startup.get("build_meta")))
             if startup.get("ok") is False:
                 raise RuntimeError(startup.get("detail") or "Runner failed to start")
             _connect_adapter(runner, adapter, config.adapter.timeout_sec)
             output_dir.mkdir(parents=True)
             self._context = orchestrator._build_context(
-                runner, adapter, output_dir, client_pid=startup.get("client_pid")
+                runner, adapter, output_dir, client_pid=startup.get("client_pid"), blackbox=blackbox,
             )
+            cleanup.callback(self._close, "blackbox", self._context.blackbox.close)
             self._cleanup = cleanup.pop_all()
         return self
 
@@ -108,27 +114,20 @@ class PlaytestSession:
             started = monotonic()
             try:
                 context.drain_logs()
+                context.blackbox.finish_logs()
+                context._attach_pending()
             except Exception as error:
                 self.steps.append(StepResult("drain_logs", False, monotonic() - started, str(error)))
 
-            result = PatrolResult(
-                run_id=self._run_id,
-                ok=False,
-                adapter_level=context.adapter.level,
-                brain_name=self._brain.name,
-                started_ts=self._started,
-                finished_ts=time(),
-                output_dir=str(context.output_dir),
-                steps=list(self.steps),
-                findings=list(context.blackbox.findings()),
-                telemetry=context.sentinels.telemetry_summary(),
-                snapshots=dict(context.snapshots),
-            )
+            result = self._snapshot(context)
+            context.evaluate_coverage(result, scripted=True)
             status = context.run_status
-            if status in (RunStatus.ABORTED, RunStatus.INCONCLUSIVE, RunStatus.FAIL):
-                result.status = RunStatus(status).value
+            if status == RunStatus.ABORTED:
+                result.status = RunStatus.ABORTED.value
             elif exc is not None or result.p0_count or not all(step.ok for step in self.steps):
                 result.status = RunStatus.FAIL.value
+            elif status in (RunStatus.INCONCLUSIVE, RunStatus.FAIL):
+                result.status = RunStatus(status).value
             else:
                 result.status = RunStatus.PASS.value
             result.ok = result.status == RunStatus.PASS.value
@@ -144,6 +143,9 @@ class PlaytestSession:
             self._context = None
             self._cleanup.close()
 
+    def _snapshot(self, context: PatrolContext) -> PatrolResult:
+        return context.snapshot(self._run_id, self._brain.name, self._started, self.steps, self._build_meta)
+
     def _require_context(self) -> PatrolContext:
         if self._context is None:
             raise RuntimeError("Use PlaytestSession inside a with block")
@@ -152,12 +154,19 @@ class PlaytestSession:
     def _step(self, op: str, **kwargs: Any) -> PlaytestSession:
         context = self._require_context()
         step = {"op": op, **kwargs}
+        if context.disconnected:
+            raise ConnectionError("Session disconnected")
         name = self._brain._step_name(step, op)
+        context.blackbox.step_name = name
         started = monotonic()
         context.recorder.record_action(op, dict(step))
         result = self._brain._run_step(context, step, op, len(self.steps) + 1, name)
+        if self.config.brain.after_each_step and not context.disconnected:
+            _cleanup(context, self.config.brain.after_each_step, result)
         result.elapsed_sec = monotonic() - started
         self.steps.append(result)
+        if self.config.report.checkpoint_after_step:
+            ReportGenerator(self.config.report).checkpoint(self._snapshot(context))
         self._orchestrator._emit_progress(f"{'PASS' if result.ok else 'FAIL'} {result.name}")
         if self.strict and not result.ok:
             raise AssertionError(f"{result.name}: {result.detail}")

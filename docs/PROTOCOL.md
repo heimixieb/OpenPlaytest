@@ -49,6 +49,24 @@ This `dump_ui` example shows an empty UI tree. The contents of `result` vary by 
 | `reload_or_relogin` | `{}` | Optional soft relogin trigger |
 | `shutdown` | `{}` | Graceful test-client exit |
 
+### Optional connection and error coverage fields
+
+Use `get_state.extra.net_connected` or a top-level `net_connected` boolean when the connection is known. Omit it during ambiguous transitions. Set it to `false` only for a disconnected session. The runner must enable `blackbox.fail_on_disconnect` to stop on this signal.
+
+`drain_errors` can return event counts and a cumulative loss counter alongside its usual fields.
+
+```json
+{
+  "errors": [
+    {"ts": 1620000005.2, "source": "client", "level": "ERROR", "message": "KeyError: journal",
+     "stack": "  File \"menu.py\", line 83, in show", "first_ts": 1620000000.1, "count": 877}
+  ],
+  "dropped_error_count": 2
+}
+```
+
+`ts` is the last occurrence in Unix seconds. `count` is a positive delta since the previous drain. Keep a bounded set of samples per signature and accumulate counts before the transport buffer can overflow. For unaggregated streams, an optional increasing integer `seq` per source detects gaps between received records. Set `dropped_before` to a nonnegative delta on the first retained event if the initial gap is known. Report `dropped_error_count` as a cumulative counter for this run, optionally in `get_state.extra`. The framework takes the larger of reported and inferred losses to avoid counting the same gap twice. Integrations reporting none of these fields cannot detect upstream loss automatically.
+
 ### Capability Negotiation
 
 The client sends `ping` with empty parameters when connecting. A 1.1 server returns

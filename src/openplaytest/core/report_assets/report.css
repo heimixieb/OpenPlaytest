@@ -142,6 +142,22 @@
   border-radius: 0.45rem;
 }
 .meta-pill strong { color: var(--ink); font-weight: 600; }
+.hero > div, .meta-pill, .tag, .finding-title { min-width: 0; overflow-wrap: anywhere; }
+.build-details { order: 1; font-size: 0.76rem; color: var(--ink-secondary); }
+.build-details[open] { flex: 1 0 100%; min-width: 0; }
+.build-details summary { color: var(--accent); cursor: pointer; padding: 0.25rem 0; }
+.build-details dl {
+  display: grid;
+  grid-template-columns: minmax(6rem, 18%) minmax(0, 1fr);
+  gap: 0.5rem 1rem;
+  padding: 0.8rem 1rem;
+  border-radius: 0.5rem;
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+  overflow-wrap: anywhere;
+}
+.build-details dd { margin: 0; color: var(--ink); user-select: all; }
+.step-tag { color: var(--accent); }
 
 /* KPI Bento Grid */
 .kpi-grid {
@@ -823,13 +839,18 @@ details.finding[open] > summary .chevron { transform: rotate(90deg); }
   word-break: break-word;
 }
 
+.kpi-grid.compact { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.analytics-grid.compact { grid-template-columns: minmax(0, 1fr); }
+.kpi-grid.compact > :nth-child(n + 3), .analytics-grid.compact > :first-child { display: none; }
 @media (max-width: 980px) {
   .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .analytics-grid { grid-template-columns: 1fr; }
   .logs-grid { grid-template-columns: 1fr; }
 }
 @media (max-width: 560px) {
-  .kpi-grid { grid-template-columns: 1fr; }
+  .kpi-grid, .kpi-grid.compact { grid-template-columns: 1fr; }
+  .build-details dl { grid-template-columns: minmax(0, 1fr); gap: 0.25rem; }
+  .build-details dd + dt { margin-top: 0.5rem; }
   .step-row { grid-template-columns: 22px 1fr 56px; }
   .bar-track { display: none; }
 }

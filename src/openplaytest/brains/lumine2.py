@@ -8,7 +8,7 @@ from time import monotonic, sleep
 from typing import Any
 from urllib.request import Request, urlopen
 
-from openplaytest.brains.base import PatrolContext
+from openplaytest.brains.base import PatrolContext, begin_step, finish_step
 from openplaytest.core.input import parse_lumine2_action_text
 from openplaytest.core.path_safety import validate_remote_url
 from openplaytest.types import ActionChunk30Hz, RunStatus, StepResult
@@ -121,7 +121,11 @@ class Lumine2Brain:
         health_step = StepResult(
             "lumine2_health", not health_error, monotonic() - started, health_error, data=health_data
         )
-        return [health_step, self._explore(context, client, health_step.ok)]
+        finish_step(context, health_step)
+        begin_step(context, "lumine2_explore_loop")
+        exploration = self._explore(context, client, health_step.ok)
+        finish_step(context, exploration)
+        return [health_step, exploration]
 
     def _explore(
         self, context: PatrolContext, client: Lumine2Client, ready: bool

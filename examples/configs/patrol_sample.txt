@@ -1,0 +1,14 @@
+INFO: offline journal fixture
+ERROR: optional audio backend unavailable
+Traceback (most recent call last):
+  File "router.py", line 35, in on_open
+    view.dispatch_event("show")
+  File "view.py", line 56, in dispatch_event
+    return self.load_panel()
+  File "journal.py", line 83, in load_panel
+    title = strings["journal_title"]
+KeyError: journal_title
+STEP context Error: KeyError: journal_title
+ERROR: missing texture path=ui/journal/binding.png
+ERROR: missing texture path=ui/journal/map.png
+ERROR: missing texture path=ui/journal/bookmark.png

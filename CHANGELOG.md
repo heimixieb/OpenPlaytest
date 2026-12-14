@@ -2,6 +2,22 @@
 
 All notable changes to **OpenPlaytest** will be documented in this file.
 
+## [Unreleased]
+
+## [0.5.0] - 2026-12-14
+
+### Added
+
+- [Long patrols](docs/guides/long-patrol.md) with CLI overrides, local exports, repeated runs, atomic step checkpoints, build digests and optional Wine or Colab diagnostics.
+- Scripted cleanup, action coverage checks, session disconnect signals and error loss reporting. Existing L2 integrations can omit the new fields.
+- Opt-in raw marker checks for undecodable script files in release scans.
+
+### Changed
+
+- Correlate Python tracebacks across polls and sources, preserve root causes, filter known noise, and reuse an isolated regex process. Client logs also detect uppercase ERROR and CRITICAL.
+- Share dashcam evidence within an action and bound clip counts. Preserve occurrence totals, trigger steps and build metadata across reports.
+- Fix standalone import of the CI summary module.
+
 ## [0.4.1] - 2026-12-08
 
 ### Security

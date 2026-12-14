@@ -7,6 +7,7 @@ import json
 import math
 import os
 import re
+import tempfile
 from html import escape
 from pathlib import Path
 from typing import Any
@@ -455,6 +456,7 @@ def _finding_card(
             finding.title,
             finding.category.value,
             finding.source,
+            str(finding.meta.get("step", "")),
             finding.sample_message,
             " ".join(finding.client_context[:4]),
             " ".join(finding.server_context[:4]),
@@ -470,6 +472,17 @@ def _finding_card(
     )
     repro_html = _format_repro_timeline(finding.repro_actions, started_ts)
     triage_html = _render_triage_card(finding)
+    tags = []
+    if finding.meta.get("step"):
+        tags.append(f'<span class="tag step-tag">{escape(str(finding.meta["step"]))}</span>')
+    sources = finding.meta.get("sources")
+    if isinstance(sources, list) and len(sources) > 1:
+        tags.append(f'<span class="tag">{escape(" + ".join(map(str, sources)))}</span>')
+    if finding.meta.get("dashcam_shared"):
+        tags.append('<span class="tag" data-zh="共用录像">Shared clip</span>')
+    if finding.meta.get("dashcam_skipped"):
+        tags.append('<span class="tag" data-zh="已达录像上限">Clip limit</span>')
+    tags_html = "".join(tags)
 
     return (
         f'<details class="finding" data-severity="{sev}" '
@@ -484,6 +497,7 @@ def _finding_card(
         f'<span class="finding-title">{escape(finding.title)}</span>'
         f'<span class="tag">{escape(finding.category.value)}</span>'
         f'<span class="tag">{escape(finding.source)}</span>'
+        f"{tags_html}"
         "</div>"
         '<div class="finding-sum-right mono num">'
         f"<span>×{finding.count}</span>"
@@ -501,6 +515,27 @@ def _finding_card(
     )
 
 
+def _run_metadata(result: PatrolResult) -> str:
+    labels, hashes = [], []
+    for name, value in result.build_meta.items():
+        key = escape(name)
+        val = escape(value)
+        if name.startswith("sha256.") or len(value) > 40:
+            hashes.append(f"<dt>{key}</dt><dd class='mono'>{val}</dd>")
+        else:
+            labels.append(f'<span class="meta-pill">{key} <strong class="mono">{val}</strong></span>')
+    ignored = result.telemetry.get("ignored_events")
+    if isinstance(ignored, dict):
+        count = sum(_safe_nonneg_int(v) or 0 for v in ignored.values())
+        labels.append(f'<span class="meta-pill" data-zh="已过滤 {count} 条">{count} ignored</span>')
+    if hashes:
+        labels.append(
+            '<details class="build-details"><summary><span data-zh="构建指纹">Build fingerprints</span>'
+            f' · {len(hashes)}</summary><dl>{"".join(hashes)}</dl></details>'
+        )
+    return "".join(labels)
+
+
 def _html_report(result: PatrolResult, output: Path, markdown_summary: str) -> str:
     passed = sum(step.ok for step in result.steps)
     total_steps = len(result.steps)
@@ -515,6 +550,7 @@ def _html_report(result: PatrolResult, output: Path, markdown_summary: str) -> s
     total_occurrences = sum(f.count for f in result.findings)
 
     tel = result.telemetry if isinstance(result.telemetry, dict) else {}
+    has_charts = bool(tel.get("fps_series") or tel.get("memory_series"))
     fps_min = _safe_float(tel.get("fps_min"))
     fps_avg = _safe_float(tel.get("fps_avg"))
     fps_max = _safe_float(tel.get("fps_max"))
@@ -709,6 +745,7 @@ def _html_report(result: PatrolResult, output: Path, markdown_summary: str) -> s
       <h1 data-zh="自动化测试巡检看板">Playtest Run Dashboard</h1>
       <div class="meta-pills">
         <span class="meta-pill"><span data-zh="运行">Run</span> <strong class="mono">{run_id}</strong></span>
+        {_run_metadata(result)}
         <span class="meta-pill"><span data-zh="适配器">Adapter</span> <strong>{adapter}</strong></span>
         <span class="meta-pill"><span data-zh="决策引擎">Brain</span> <strong>{brain}</strong></span>
         <span class="meta-pill"><span data-zh="耗时">Duration</span> <strong class="mono num">{result.elapsed_sec:.2f}s</strong></span>
@@ -716,7 +753,7 @@ def _html_report(result: PatrolResult, output: Path, markdown_summary: str) -> s
     </div>
   </section>
 
-  <section class="kpi-grid" aria-label="Key Metrics">
+  <section class="kpi-grid{' compact' if fps_min is None and mem_peak is None else ''}" aria-label="Key Metrics">
     <div class="kpi-card">
       <span class="kpi-label" data-zh="执行步骤">Steps Executed</span>
       <div class="kpi-value-row">
@@ -734,7 +771,7 @@ def _html_report(result: PatrolResult, output: Path, markdown_summary: str) -> s
       <span class="kpi-label" data-zh="去重缺陷数">Unique Findings</span>
       <div class="kpi-value-row">
         <span class="kpi-value num">{len(result.findings)}</span>
-        <span class="kpi-sub num" data-zh="{total_occurrences} 条原始事件">{total_occurrences} raw events</span>
+        <span class="kpi-sub num" data-zh="共发生 {total_occurrences} 次">{total_occurrences} occurrences</span>
       </div>
       <div class="sev-row">
         <span class="sev-chip p0 num">P0 · {p0}</span>
@@ -762,7 +799,7 @@ def _html_report(result: PatrolResult, output: Path, markdown_summary: str) -> s
     </div>
   </section>
 
-  <section class="analytics-grid" aria-label="Telemetry and Execution Trace">
+  <section class="analytics-grid{'' if has_charts else ' compact'}" aria-label="Telemetry and Execution Trace">
     <div class="panel">
       <div class="panel-head">
         <h2 class="panel-title" data-zh="实时遥测时序">Live Telemetry Timeline</h2>
@@ -843,6 +880,10 @@ def _markdown_report(result: PatrolResult) -> str:
         "",
         f"**{status_label} ({canonical_status})** · {result.elapsed_sec:.2f} s · {passed}/{len(result.steps)} steps passed",
         "",
+        *(["## Build", "", *(
+            f"- **{_markdown_text(escape(key))}** — {_markdown_text(escape(value))}"
+            for key, value in result.build_meta.items()
+        ), ""] if result.build_meta else []),
         "## Steps",
         "",
         "| Step | Status | Elapsed | Detail |",
@@ -858,7 +899,13 @@ def _markdown_report(result: PatrolResult) -> str:
     for finding in result.findings:
         title = _markdown_text(finding.title)
         message = _markdown_text(finding.sample_message)
-        lines.append(f"- **{finding.severity.value} · {title}** (×{finding.count}) — {message}")
+        step_name = finding.meta.get("step")
+        where = f" · {_markdown_text(escape(str(step_name)))}" if step_name else ""
+        lines.append(f"- **{finding.severity.value} · {title}** (×{finding.count}){where} — {message}")
+        if finding.meta.get("stage") in ("start_runner", "connect_adapter") and finding.server_context:
+            lines.extend(("", "  Server log tail", ""))
+            lines.extend("      " + " ".join(line.split()) for line in finding.server_context[-10:])
+            lines.append("")
     if result.telemetry:
         lines.extend(("", "## Telemetry", ""))
         for key, value in result.telemetry.items():
@@ -868,9 +915,29 @@ def _markdown_report(result: PatrolResult) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _atomic_json(path: Path, payload: dict[str, Any]) -> None:
+    """Publish only complete JSON, even when readers poll during a patrol."""
+    stream = tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=path.parent, prefix=".patrol-", delete=False
+    )
+    temp = Path(stream.name)
+    try:
+        with stream:
+            stream.write(_json(payload) + "\n")
+        temp.replace(path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
 class ReportGenerator:
     def __init__(self, cfg: ReportConfig) -> None:
         self.cfg = cfg
+
+    def checkpoint(self, result: PatrolResult) -> None:
+        if self.cfg.checkpoint_after_step and self.cfg.generate_json:
+            payload = result.to_dict()
+            payload.update(ok=False, status="INCONCLUSIVE", partial=True)
+            _atomic_json(Path(result.output_dir) / "patrol_result.json", payload)
 
     def generate(self, result: PatrolResult, out_dir: str | Path) -> dict[str, str]:
         output = ensure_dir(out_dir).resolve()
@@ -887,7 +954,7 @@ class ReportGenerator:
         if "json" in files:
             payload = result.to_dict()
             payload["report_paths"] = {**result.report_paths, **paths}
-            files["json"].write_text(_json(payload) + "\n", encoding="utf-8")
+            _atomic_json(files["json"], payload)
         if "markdown" in files:
             files["markdown"].write_text(md, encoding="utf-8")
         if "html" in files:

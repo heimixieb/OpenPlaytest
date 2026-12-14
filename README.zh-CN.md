@@ -51,7 +51,14 @@ openplaytest export <run-dir> --format agent-brief 导出证据。
 
 </details>
 
-## v0.4.0 更新亮点
+## v0.5.0 更新亮点
+
+- 启动前核对实际安装文件的摘要，在回归报告中对照基线与候选版本。
+- 跨日志与适配器合并 Python 异常堆栈，过滤已知噪声，同一次操作共享录像。
+- 逐步保存巡检进度，标明错误采集缺口、成功操作数不足和会话断连。
+- 命令行支持配置覆盖、连续巡检与自动导出。可直接试用[离线示例与接入指南](docs/zh-CN/guides/long-patrol.md)。
+
+### v0.4.0 更新回顾
 
 - 四态 `RunStatus`（`PASS`、`FAIL`、`INCONCLUSIVE`、`ABORTED`），限制双端黑盒的证据保留量，并按 Token 预算导出。
 - `AgentBrain` 支持动作允许列表（`allowed_actions`），默认 `send_screenshot = false`。本地证据采集仍可将截图写入运行产物。设置 `send_screenshot = true` 后，请求会携带截图，远程 LLM 端点会收到这些图像。
@@ -267,6 +274,7 @@ python deploy/colab/run_colab_playtest.py --probe-only --benchmark-json runs/col
 
 ## 专题指南与集成教程
 
+- [长时间巡检、构建核验与错误排查](docs/zh-CN/guides/long-patrol.md) · [离线示例](examples/configs/long_patrol.toml)
 - 真实 3D MMO 自动化 QA 实战复盘（[中文指南](docs/zh-CN/guides/real-3d-mmo-case-study.md) · [英文指南](docs/guides/real-3d-mmo-case-study.md)）
 - Lumine 2 接入与自主游戏智能体 QA（[中文指南](docs/zh-CN/LUMINE2_GUIDE.md) · [英文指南](docs/guides/lumine2-integration.md)）
 - Python 无头游戏测试：Windows VDD、PrintWindow 与 Xvfb + Wine（[中文指南](docs/zh-CN/guides/headless-python-game-testing.md) · [英文指南](docs/guides/headless-python-game-testing.md)）

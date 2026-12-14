@@ -144,12 +144,24 @@ def _code_block(content: str, language: str = "text") -> str:
 
 def _context(finding: dict[str, Any], key: str, max_lines: int) -> str:
     lines = finding.get(key) or []
-    shown = lines[:max(0, min(max_lines, 40))]
-    block = _code_block("\n".join(_bounded(line, 400) for line in shown) or "No logs recorded.") if shown or not lines else ""
-    if len(shown) < len(lines):
-        notice = f"[{len(lines) - len(shown)} context line(s) omitted.]"
+    limit = max(0, min(max_lines, 40))
+    shown = []
+    consumed = 0
+    for value, group in islice(groupby(lines), limit):
+        count = sum(1 for _ in group)
+        consumed += count
+        suffix = f" … (repeated {count - 1} more times)" if count > 1 else ""
+        shown.append(_bounded(value, 400) + suffix)
+    block = _code_block("\n".join(shown) or "No logs recorded.") if shown or not lines else ""
+    if consumed < len(lines):
+        notice = f"[{len(lines) - consumed} context line(s) omitted.]"
         return f"{block}\n\n{notice}" if block else notice
     return block
+
+
+def _trigger(finding: dict[str, Any]) -> str:
+    meta = finding.get("meta")
+    return str(meta.get("step") or "") if isinstance(meta, dict) else ""
 
 
 def _shell_arg(value: str) -> str:
@@ -246,6 +258,19 @@ def _reproduction_section(section: str, max_chars: int, max_bytes: int) -> str:
     return "\n".join([*selected, notice])
 
 
+def _run_warning(data: dict[str, Any]) -> list[str]:
+    status = "PARTIAL" if data.get("partial") else data.get("status")
+    if status not in ("PARTIAL", "ABORTED", "INCONCLUSIVE", "FAIL"):
+        return []
+    notes = [f"> **Run status — {status}**"]
+    for step in data.get("steps") or []:
+        if isinstance(step, dict) and not step.get("ok") and step.get("detail"):
+            notes.append(f"> {_markdown_text(step.get('name'), 80)} — {_markdown_text(step['detail'], 240)}")
+            if len(notes) >= 4:
+                break
+    return ["\n".join(notes)]
+
+
 def render_agent_brief(
     data: dict[str, Any],
     run_dir: Path,
@@ -260,6 +285,7 @@ def render_agent_brief(
     findings = _findings(data, finding_fingerprint)
     run_id = data.get("run_id", run_dir.name)
     sections = [f"# OpenPlaytest Agent Brief — {_markdown_text(run_id, 100)}"]
+    sections.extend(_run_warning(data))
     if not findings:
         sections.append("No findings.")
     shown = findings[:max(0, max_findings)]
@@ -279,6 +305,7 @@ def render_agent_brief(
                         f"- **Source:** {_markdown_text(finding.get('source', 'Unknown'), 160)}",
                         f"- **Occurrences:** {_markdown_text(finding.get('count', 1), 48)}",
                         f"- **Run ID:** {_markdown_text(run_id, 100)}",
+                        *([f"- **Step:** {_markdown_text(_trigger(finding), 180)}"] if _trigger(finding) else []),
                     ]
                 ),
                 "### Sample Message / Error Summary\n\n"
@@ -321,7 +348,10 @@ def render_github_issue(
     run_id = data.get("run_id", run_dir.name)
     budget = 60000 if max_chars is None else min(max_chars, 60000)
     if not findings:
-        return _markdown([f"# OpenPlaytest Issues — {_markdown_text(run_id, 100)}", "No findings."], budget, 65536)
+        return _markdown([
+            f"# OpenPlaytest Issues — {_markdown_text(run_id, 100)}",
+            *_run_warning(data), "No findings.",
+        ], budget, 65536)
     sections = []
     shown = findings[:max(0, max_findings)]
     for index, finding in enumerate(shown):
@@ -335,6 +365,7 @@ def render_github_issue(
             "Adapter": data.get("adapter_level", "Unknown"),
             "Brain": data.get("brain_name", "Unknown"),
             "Occurrences": finding.get("count", 1),
+            **({"Step": _trigger(finding)} if _trigger(finding) else {}),
         }
         rows = []
         for key, value in metadata.items():
@@ -350,6 +381,7 @@ def render_github_issue(
         sections.extend(
             [
                 f"{divider}# {_issue_title(finding)}",
+                *(_run_warning(data) if not index else []),
                 "\n".join(["| Field | Value |", "| --- | --- |", *rows]),
                 "## Error Summary\n\n"
                 + _code_block(finding.get("sample_message") or "No sample message recorded."),

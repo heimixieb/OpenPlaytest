@@ -825,6 +825,7 @@ def render_diff_html(
       <div class="run-id mono" title="{escape(diff.baseline_run_id or '—', quote=True)}">{escape(diff.baseline_run_id or '—')}</div>
       <div class="run-meta">
         <span><span data-zh="项目">Project</span>: <strong>{escape(diff.baseline_project or '—')}</strong></span>
+        {''.join(f'<span style="overflow-wrap:anywhere">{escape(k)}: <strong class="mono">{escape(v)}</strong></span>' for k, v in diff.baseline_build.items())}
         <span>·</span>
         <span class="mono" data-zh="{escape(base_prog_zh, quote=True)}">{escape(base_prog)}</span>
         <span>·</span>
@@ -840,6 +841,7 @@ def render_diff_html(
       <div class="run-id mono" title="{escape(diff.candidate_run_id or '—', quote=True)}">{escape(diff.candidate_run_id or '—')}</div>
       <div class="run-meta">
         <span><span data-zh="项目">Project</span>: <strong>{escape(diff.candidate_project or '—')}</strong></span>
+        {''.join(f'<span style="overflow-wrap:anywhere">{escape(k)}: <strong class="mono">{escape(v)}</strong></span>' for k, v in diff.candidate_build.items())}
         <span>·</span>
         <span class="mono" data-zh="{escape(cand_prog_zh, quote=True)}">{escape(cand_prog)}</span>
         <span>·</span>

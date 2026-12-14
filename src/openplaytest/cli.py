@@ -10,13 +10,16 @@ import json
 import math
 import os
 import platform
+import re
 import secrets
 import shutil
 import socket
 import sys
 import tempfile
 from contextlib import ExitStack
+from dataclasses import asdict
 from pathlib import Path
+from time import monotonic
 
 from openplaytest import __version__
 from openplaytest.adapters import L2AdapterClient, build_adapter
@@ -47,18 +50,88 @@ def _print_summary(result: PatrolResult) -> None:
     ]
     for label, value in rows:
         print(f"{label:<17} {value}")
+    for step in result.steps:
+        if step.name in {"build_preflight", "log_coverage", "action_coverage"} and not step.ok:
+            print(f"{step.name:<17} {' '.join(step.detail.split())[:320]}")
     for name, path in sorted(result.report_paths.items()):
         print(f"{name:<17} {path}")
 
 
+def _run_config(args: argparse.Namespace) -> PlaytestConfig:
+    """Apply CLI values after environment overrides, then reuse schema validation."""
+    config = load_config(args.config_path)
+    raw = asdict(config)
+    for assignment in args.overrides:
+        key, sep, value = assignment.partition("=")
+        parts = key.split(".")
+        if not sep or not all(p.strip() and p == p.strip() for p in parts):
+            raise ValueError("--set expects section.key=value")
+        if len(parts) == 1 and key != "project_name":
+            raise ValueError("--set expects section.key=value")
+        target = raw
+        for part in parts[:-1]:
+            target = target.setdefault(part, {})
+            if not isinstance(target, dict):
+                raise ValueError(f"Cannot descend into {key}")
+        try:
+            parsed = json.loads(value)
+        except ValueError:
+            parsed = value
+        if isinstance(target.get(parts[-1]), str) or key.startswith(
+            ("runner.env.", "runner.build_files.", "runner.build_meta.", "runner.expected_sha256.")
+        ):
+            parsed = parsed if isinstance(parsed, str) else value
+        target[parts[-1]] = parsed
+    if args.output_dir is not None:
+        raw["report"]["output_dir"] = str(args.output_dir)
+    if args.skip_relogin:
+        raw["blackbox"]["relogin_deadlock_check"] = False
+    for assignment in args.env:
+        key, sep, value = assignment.partition("=")
+        if not sep or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key) or "\0" in value:
+            raise ValueError("--env expects NAME=value")
+        if not isinstance(raw["runner"]["env"], dict):
+            raise ValueError("runner.env must map names to strings")
+        raw["runner"]["env"][key] = value
+        if key in ("DISPLAY", "WINEPREFIX") and raw["runner"]["backend"] == "linux_xvfb_wine":
+            raw["runner"]["display" if key == "DISPLAY" else "wine_prefix"] = value
+    cfg = PlaytestConfig.from_dict(raw)
+    cfg.runner._config_dir = Path(args.config_path).absolute().parent
+    return cfg
+
+
 def _run(args: argparse.Namespace) -> int:
     from openplaytest.brains.base import PatrolOrchestrator
+    from openplaytest.core.exporter import EXPORT_FORMATS, export_run
 
-    result = PatrolOrchestrator(
-        load_config(args.config_path), quiet=getattr(args, "quiet", False)
-    ).run()
-    _print_summary(result)
-    return 0 if result.ok else 1
+    config = _run_config(args)
+    formats = dict.fromkeys(fmt.strip() for group in args.export for fmt in group.split(","))
+    if any(fmt not in EXPORT_FORMATS for fmt in formats):
+        raise ValueError("--export expects agent-brief, github-issue or both")
+    if formats and not config.report.generate_json:
+        raise ValueError("--export requires report.generate_json")
+    if args.loop is not None and args.loop < 1:
+        raise ValueError("--loop requires a positive run count")
+    minutes = args.until_minutes
+    if minutes is not None and (not math.isfinite(minutes) or minutes <= 0):
+        raise ValueError("--until-minutes requires a positive finite duration")
+    deadline = monotonic() + minutes * 60 if minutes else None
+    limit = args.loop if args.loop is not None else (None if minutes else 1)
+    completed = 0
+    while True:
+        if completed and (config.runner.client_cmd or config.runner.server_cmd):
+            config.blackbox.skip_existing_logs = True
+        result = PatrolOrchestrator(config, quiet=args.quiet).run()
+        for fmt in formats:
+            out = Path(result.output_dir) / (fmt.replace("-", "_") + ".md")
+            export_run(result.output_dir, fmt=fmt, out_path=out, config_hint=str(args.config_path))
+            result.report_paths[fmt] = str(out)
+        _print_summary(result)
+        if not result.ok:
+            return 1
+        completed += 1
+        if (limit and completed >= limit) or (deadline and monotonic() >= deadline):
+            return 0
 
 
 def _init(args: argparse.Namespace) -> int:
@@ -217,6 +290,13 @@ def _doctor(_args: argparse.Namespace) -> int:
             "Warning      OPENPLAYTEST_ADAPTER_TOKEN uses a known placeholder token; "
             "generate a unique per-run token."
         )
+    if _args.wine or _args.colab:
+        from openplaytest.core.cloud_doctor import cloud_checks
+
+        for label, detail, required, ok in cloud_checks(colab=_args.colab):
+            state = "OK" if ok else "MISSING" if required else "CHECK"
+            print(f"{label:<12} [{state}] {detail}")
+            supported &= ok or not required
     return 0 if supported else 1
 
 
@@ -607,6 +687,7 @@ def _guardrail(args: argparse.Namespace) -> int:
     result = scan_release_tree(
         args.target_dir,
         allow_empty=args.allow_empty,
+        binary_fallback=args.binary_fallback,
         max_line_bytes=args.max_line_bytes,
         max_findings=args.max_findings,
     )
@@ -747,6 +828,17 @@ def main(argv: list[str] | None = None) -> int:
     run = commands.add_parser("run", help="Run a patrol from a TOML or JSON config")
     run.add_argument("config_path", type=Path)
     run.add_argument("--quiet", action="store_true", help="Suppress live step progress output")
+    run.add_argument("--output-dir", type=Path, help="Root for per-run artifact directories")
+    run.add_argument("--set", dest="overrides", action="append", default=[], metavar="KEY=VALUE",
+                     help="Override a dotted key with a JSON value or bare string (repeatable)")
+    run.add_argument("--env", action="append", default=[], metavar="NAME=VALUE",
+                     help="Set a runner environment variable (repeatable)")
+    run.add_argument("--skip-relogin", action="store_true", help="Skip the automatic relogin check")
+    run.add_argument("--export", action="append", default=[], metavar="FORMATS",
+                     help="Write agent-brief and/or github-issue (comma separated)")
+    run.add_argument("--loop", nargs="?", const=sys.maxsize, type=int, metavar="N",
+                     help="Run up to N patrols, or continuously until interrupted or unsuccessful")
+    run.add_argument("--until-minutes", type=float, help="Stop starting patrols after this many minutes")
     run.set_defaults(handler=_run)
 
     init = commands.add_parser("init", help="Create an engine-specific starter project")
@@ -768,6 +860,8 @@ def main(argv: list[str] | None = None) -> int:
     validate.set_defaults(handler=_validate)
 
     doctor = commands.add_parser("doctor", help="Show environment and optional dependencies")
+    doctor.add_argument("--wine", action="store_true", help="Check Linux display, Wine, Vulkan and capture")
+    doctor.add_argument("--colab", action="store_true", help="Also check NVIDIA GPU access")
     doctor.set_defaults(handler=_doctor)
 
     mcp = commands.add_parser("mcp", help="Serve adapter tools over MCP stdio")
@@ -787,6 +881,8 @@ def main(argv: list[str] | None = None) -> int:
     guardrail.add_argument("--allow-empty", action="store_true", help="Allow zero text files scanned")
     guardrail.add_argument("--max-line-bytes", type=int, default=1024 * 1024)
     guardrail.add_argument("--max-findings", type=int, default=500)
+    guardrail.add_argument("--binary-fallback", action="store_true",
+                           help="Scan undecodable text artifacts for raw markers (cannot inspect encrypted contents)")
     guardrail.set_defaults(handler=_guardrail)
 
     from openplaytest.ci_summary import add_summary_arguments, summarize_command

@@ -48,7 +48,14 @@ Report the RunStatus, artifact paths, and any steps needing manual verification.
 
 </details>
 
-## What's New in v0.4.0
+## What's New in v0.5.0
+
+- Verify installed build digests before startup. Compare baseline and candidate versions in regression reports.
+- Group Python tracebacks across logs and adapters, filter known noise, and share clips within an action.
+- Preserve progress with atomic checkpoints. Report missing events, failed action coverage and session disconnects.
+- Run repeated patrols with CLI overrides and local exports. Try the [offline example and setup guide](docs/guides/long-patrol.md).
+
+### Highlights from v0.4.0
 
 - Four `RunStatus` outcomes (`PASS`, `FAIL`, `INCONCLUSIVE`, `ABORTED`), bounded client/server blackbox evidence, and token-budgeted exports.
 - `AgentBrain` action allowlist (`allowed_actions`) and `send_screenshot = false` by default. Local evidence capture can still save screenshots to run artifacts. Set `send_screenshot = true` to include screenshots in requests to the configured LLM endpoint, where a remote endpoint receives the images.
@@ -264,6 +271,7 @@ Drop the reusable Action into any workflow to run playtests, enforce release gua
 
 ## Guides & Integration Walkthroughs
 
+- [Long patrols, build checks and failure reports](docs/guides/long-patrol.md) · [Offline example](examples/configs/long_patrol.toml)
 - [Real 3D MMO Automated QA Case Study (Field Report)](https://github.com/heimixieb/OpenPlaytest/blob/main/docs/guides/real-3d-mmo-case-study.md)
 - [Lumine 2 integration and automated QA for autonomous game agents](https://github.com/heimixieb/OpenPlaytest/blob/main/docs/guides/lumine2-integration.md)
 - [Headless AI game testing with Python, Windows VDD, PrintWindow, and Xvfb + Wine](https://github.com/heimixieb/OpenPlaytest/blob/main/docs/guides/headless-python-game-testing.md)

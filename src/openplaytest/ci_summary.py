@@ -13,7 +13,6 @@ from html import escape
 from pathlib import Path
 from typing import Any
 
-from openplaytest.core.path_safety import format_github_output
 from openplaytest.types import RunStatus, normalize_run_status
 
 SUMMARY_MARKER = "<!-- openplaytest-pr-summary -->"
@@ -374,6 +373,8 @@ def append_github_step_summary(
 
 
 def append_github_output(entries: dict[str, Any]) -> None:
+    from openplaytest.core.path_safety import format_github_output
+
     if output := os.environ.get("GITHUB_OUTPUT"):
         with Path(output).open("a", encoding="utf-8", newline="") as handle:
             handle.write(format_github_output(entries))

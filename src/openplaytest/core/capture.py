@@ -857,10 +857,16 @@ class RingBufferRecorder:
         extension = keyframe.image_format.lower() if keyframe else "ppm"
         if extension not in {"bmp", "gif", "jpeg", "jpg", "png", "ppm", "webp"}:
             extension = "bin"
+        image_bytes = keyframe.image_bytes if keyframe else make_synthetic_png_bytes(1, 1, (0, 0, 0))
+        if keyframe is None:
+            extension = "png"
+        elif extension == "ppm" and keyframe.width > 0 and keyframe.height > 0:
+            header = _ppm_header(keyframe.width, keyframe.height)
+            if image_bytes.startswith(header) and len(image_bytes) == len(header) + 3 * keyframe.width * keyframe.height:
+                image_bytes = _encode_capture_png(keyframe.width, keyframe.height, image_bytes[len(header):])
+                extension = "png"
         keyframe_path = directory / f"keyframe.{extension}"
-        keyframe_path.write_bytes(
-            keyframe.image_bytes if keyframe else make_synthetic_ppm_bytes(1, 1, (0, 0, 0))
-        )
+        keyframe_path.write_bytes(image_bytes)
         repro = directory / "repro.jsonl"
         with repro.open("w", encoding="utf-8") as stream:
             for action in actions:

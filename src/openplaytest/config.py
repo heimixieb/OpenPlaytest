@@ -39,6 +39,9 @@ class RunnerConfig(_RunnerConfigSource):
     ready_timeout_sec: float = 60.0
     client_log_path: str = ""
     server_log_path: str = ""
+    build_meta: dict[str, str] = field(default_factory=dict)
+    build_files: dict[str, str] = field(default_factory=dict)
+    expected_sha256: dict[str, str] = field(default_factory=dict)
     plugin: str = ""
     plugin_options: dict[str, Any] = field(default_factory=dict)
 
@@ -63,13 +66,13 @@ class BlackboxConfig:
     client_error_patterns: list[str] = field(
         default_factory=lambda: [
             r"Traceback \(most recent call last\)",
-            r"\b(Exception|Error|FATAL|PANIC|NullReferenceException)\b",
+            r"\b(Exception|Error|ERROR|FATAL|PANIC|CRITICAL|NullReferenceException)\b",
             r"\b\w+(?:Error|Exception)\s*:",
         ]
     )
     server_error_patterns: list[str] = field(
         default_factory=lambda: [
-            r"\b(ERROR|FATAL|PANIC|rpc ignored|deadlock|save failed)\b",
+            r"\b(ERROR|FATAL|PANIC|CRITICAL|rpc ignored|deadlock|save failed)\b",
         ]
     )
     correlation_window_sec: float = 5.0
@@ -78,6 +81,15 @@ class BlackboxConfig:
     max_context_lines: int = 50
     max_line_chars: int = 400
     max_sample_message_chars: int = 500
+    client_ignore_patterns: list[str] = field(default_factory=list)
+    server_ignore_patterns: list[str] = field(default_factory=list)
+    normalize_resource_paths: bool = False
+    cross_source_window_sec: float = 1.0
+    max_dashcam_clips_per_run: int = 15
+    dashcam_dedupe_window_sec: float = 3.0
+    fail_on_disconnect: bool = False
+    server_disconnect_patterns: list[str] = field(default_factory=list)
+    skip_existing_logs: bool = False
 
 
 @dataclass(slots=True)
@@ -124,6 +136,8 @@ class BrainConfig:
     lumine2_max_steps: int = 150
     lumine2_dry_run: bool = False
     time_scale: float = 1.0
+    after_each_step: dict[str, Any] = field(default_factory=dict)
+    min_successful_actions: int = 0
 
 
 @dataclass(slots=True)
@@ -132,6 +146,7 @@ class ReportConfig:
     generate_html: bool = True
     generate_markdown: bool = True
     generate_json: bool = True
+    checkpoint_after_step: bool = False
 
 
 @dataclass(slots=True)
@@ -197,6 +212,8 @@ class PlaytestConfig:
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> PlaytestConfig:
+        from openplaytest.core.log_matcher import compile_patterns
+
         sections = {
             "runner": RunnerConfig,
             "capture": CaptureConfig,
@@ -236,6 +253,27 @@ class PlaytestConfig:
             for key, value in config.runner.env.items()
         ):
             raise ConfigError("runner.env must map strings to strings")
+        for key in ("build_meta", "build_files", "expected_sha256"):
+            for name, value in getattr(config.runner, key).items():
+                if not isinstance(name, str) or not name.strip() or not isinstance(value, str):
+                    raise ConfigError(f"runner.{key} must map non-empty names to strings")
+                if key == "build_files" and not value.strip():
+                    raise ConfigError("runner.build_files requires non-empty paths")
+                if key == "expected_sha256" and (
+                    name not in config.runner.build_files or len(value) != 64
+                    or any(c not in "0123456789abcdefABCDEF" for c in value)
+                ):
+                    raise ConfigError("runner.expected_sha256 requires a build_files name and SHA-256 hex digest")
+        for key in ("client_ignore_patterns", "server_ignore_patterns", "server_disconnect_patterns"):
+            patterns = getattr(config.blackbox, key)
+            if len(compile_patterns(patterns)) != len(patterns) or any(not p.strip() for p in patterns):
+                raise ConfigError(f"blackbox.{key} requires up to 64 non-empty regular expressions of at most 1024 characters")
+        if config.report.checkpoint_after_step and not config.report.generate_json:
+            raise ConfigError("report.checkpoint_after_step requires report.generate_json")
+        _check_cleanup(config.brain.after_each_step, "brain.after_each_step")
+        for index, step in enumerate(config.brain.script_steps):
+            if isinstance(step, dict) and "teardown" in step:
+                _check_cleanup(step["teardown"], f"brain.script_steps[{index}].teardown")
         for index, rule in enumerate(config.sentinels.invariants):
             if not isinstance(rule, InvariantRule):
                 _check_fields(
@@ -258,6 +296,18 @@ class PlaytestConfig:
         return config
 
 
+def _check_cleanup(cleanup: Any, key: str) -> None:
+    if cleanup == {}:
+        return
+    if (
+        not isinstance(cleanup, dict) or cleanup.get("op", "invoke") != "invoke"
+        or not isinstance(cleanup.get("action"), str) or not cleanup["action"].strip()
+        or not isinstance(cleanup.get("params", {}), dict)
+        or set(cleanup) - {"op", "action", "params"}
+    ):
+        raise ConfigError(f"{key} requires an invoke action with optional params")
+
+
 def _check_fields(value: Any, allowed: set[str], path: str) -> None:
     if not isinstance(value, dict):
         raise ConfigError(f"{path} must be an object or table")
@@ -275,6 +325,8 @@ _NUMERIC_BOUNDS = {
     "blackbox.ring_buffer_sec": (0, 86400),
     "blackbox.capture_hz": (0, 1000),
     "blackbox.correlation_window_sec": (0, 86400),
+    "blackbox.cross_source_window_sec": (0, 60),
+    "blackbox.dashcam_dedupe_window_sec": (0, 86400),
     "sentinels.stuck_seconds": (0, 86400),
     "sentinels.uniform_frame_threshold": (0, 1),
     "sentinels.min_fps": (0, 10000),

@@ -93,6 +93,8 @@ class RunDiffResult:
     warnings: list[str] = field(default_factory=list)
     ui_diffs: list[dict[str, Any]] = field(default_factory=list)
     allow_external_snapshots: bool = False
+    baseline_build: dict[str, str] = field(default_factory=dict)
+    candidate_build: dict[str, str] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -277,6 +279,8 @@ def compare_run_dicts(
     allow_external_snapshots: bool = False,
 ) -> RunDiffResult:
     """Compare findings, telemetry, completion counts, and captured UI from two runs."""
+    if baseline.get("partial") or candidate.get("partial"):
+        raise ValueError("Cannot compare a partial checkpoint. Wait for both patrols to finish.")
     baseline_stress = _is_stress(baseline)
     candidate_stress = _is_stress(candidate)
     mode = "stress" if baseline_stress else "single"
@@ -293,6 +297,8 @@ def compare_run_dicts(
     diff = RunDiffResult(
         mode=mode,
         baseline_run_id=str(baseline.get("run_id") or ""),
+        baseline_build=public_labels_for_diff(baseline),
+        candidate_build=public_labels_for_diff(candidate),
         candidate_run_id=str(candidate.get("run_id") or ""),
         baseline_path=baseline_path,
         candidate_path=candidate_path,
@@ -402,6 +408,13 @@ def compare_runs(
         allow_external_snapshots=allow_external_snapshots,
         quarantine_steps=quarantine_steps,
     )
+
+
+def public_labels_for_diff(run: dict[str, Any]) -> dict[str, str]:
+    labels = run.get("build_meta")
+    if not isinstance(labels, dict):
+        return {}
+    return {str(key)[:128]: str(value)[:512] for key, value in list(labels.items())[:128]}
 
 
 def evaluate_diff_gate(diff: RunDiffResult, fail_on_new: str = "P0") -> tuple[bool, str]:
@@ -520,6 +533,11 @@ def render_diff_markdown(
         f"- **New / Fixed / Persisting:** {len(diff.new_findings)} / "
         f"{len(diff.fixed_findings)} / {len(diff.persisting_findings)}",
     ))
+
+    if diff.baseline_build or diff.candidate_build:
+        lines.extend(("", "## Build", "", "| Field | Baseline | Candidate |", "| --- | --- | --- |"))
+        for key in sorted(diff.baseline_build.keys() | diff.candidate_build.keys()):
+            lines.append(_markdown_row(key, diff.baseline_build.get(key, "—"), diff.candidate_build.get(key, "—")))
 
     if diff.telemetry_deltas:
         lines.extend((

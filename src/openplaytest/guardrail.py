@@ -50,13 +50,17 @@ class GuardrailReport:
     skipped_reasons: dict[str, int] = field(default_factory=dict)
     truncated: bool = False
     diagnostics: list[str] = field(default_factory=list)
+    binary_scanned_files: int = 0
 
     @property
     def files_scanned(self) -> int:
         return self.scanned_files
 
     def to_dict(self) -> dict[str, Any]:
-        return {**asdict(self), "files_scanned": self.files_scanned}
+        payload = {**asdict(self), "files_scanned": self.files_scanned}
+        if not self.binary_scanned_files:
+            payload.pop("binary_scanned_files")
+        return payload
 
 
 def _text_encoding(handle: io.BufferedReader) -> str:
@@ -74,11 +78,31 @@ def _raise_walk_error(error: OSError) -> None:
     raise error
 
 
+def _raw_markers(path: Path) -> list[str]:
+    """Scan bounded overlapping chunks. Do not include arbitrary binary bytes in reports."""
+    markers = {
+        name: tuple(name.lower().encode(enc) for enc in ("utf-8", "utf-16-le", "utf-16-be"))
+        for name in _FORBIDDEN_PATTERNS
+    }
+    overlap = max(len(pattern) for group in markers.values() for pattern in group) - 1
+    found = []
+    tail = b""
+    with path.open("rb") as stream:
+        while chunk := stream.read(64 * 1024):
+            data = tail + chunk.lower()
+            for name, variants in markers.items():
+                if name not in found and any(marker in data for marker in variants):
+                    found.append(name)
+            tail = data[-overlap:]
+    return found
+
+
 def scan_release_tree(
     root: str | Path,
     extra_patterns: list[str] | None = None,
     *,
     allow_empty: bool = False,
+    binary_fallback: bool = False,
     max_line_bytes: int = 1024 * 1024,
     max_findings: int = 500,
 ) -> GuardrailReport:
@@ -129,6 +153,7 @@ def scan_release_tree(
                 path.suffix.lower() in _TEXT_EXTENSIONS or filename.lower() in _TEXT_FILENAMES
             )
             reason = None
+            before_file = len(report.violations)
             try:
                 with path.open("rb") as raw:
                     encoding = _text_encoding(raw)
@@ -171,6 +196,27 @@ def scan_release_tree(
                     report.scanned_files += 1
                 else:
                     skip("empty")
+                continue
+            if binary_fallback and expected_text and reason in ("binary", "decode_error"):
+                if extra_patterns:
+                    report.diagnostics.append(f"Cannot verify extra regular expressions in binary file: {relative_path}")
+                try:
+                    names = _raw_markers(path)
+                except OSError as exc:
+                    skip("read_error")
+                    report.diagnostics.append(f"Could not read {relative_path}: {exc}")
+                    continue
+                report.scanned_files += 1
+                report.binary_scanned_files += 1
+                seen = {item.pattern for item in report.violations[before_file:]}
+                for name in names:
+                    if name in seen:
+                        continue
+                    if len(report.violations) >= max_findings:
+                        report.truncated = True
+                        report.diagnostics.append(f"Stopped after {max_findings} findings")
+                        return finish()
+                    report.violations.append(GuardrailViolation(relative_path, 0, name, "[binary marker]"))
                 continue
             skip(reason)
             if expected_text and reason in ("binary", "decode_error"):

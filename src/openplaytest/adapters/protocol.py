@@ -119,6 +119,7 @@ class L2AdapterClient:
         self.server_capabilities: tuple[str, ...] = ()
         self.server_info: dict[str, Any] = {}
         self.capabilities_negotiated: bool = False
+        self.dropped_error_count = 0
 
     def _request(
         self, method: str, params: dict[str, Any] | None = None, timeout: float | None = None
@@ -207,7 +208,10 @@ class L2AdapterClient:
             memory_mb=state.get("memory_mb"),
             active_panels=state.get("active_panels", []),
             ui_tree=[UIElement.from_dict(node) for node in state.get("ui_tree", [])],
-            extra=state.get("extra", {}),
+            extra={
+                **state.get("extra", {}),
+                **({"net_connected": state["net_connected"]} if type(state.get("net_connected")) is bool else {}),
+            },
         )
 
     def dump_ui(self, max_depth: int = 6) -> list[UIElement]:
@@ -219,6 +223,9 @@ class L2AdapterClient:
 
     def drain_errors(self) -> list[LogEvent]:
         result = self._request("drain_errors")
+        dropped = result.get("dropped_error_count")
+        if type(dropped) is int and dropped >= 0:
+            self.dropped_error_count = dropped
         return [LogEvent(**event) for event in result["errors"]]
 
     def get_frame_stats(self) -> dict[str, Any]:

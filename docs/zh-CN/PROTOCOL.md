@@ -51,6 +51,24 @@
 | `reload_or_relogin` | `{}` | 可选，触发无需重启客户端的重新登录 |
 | `shutdown` | `{}` | 正常退出测试客户端 |
 
+### 可选的连接状态和错误采集字段
+
+能确定连接状态时，通过 `get_state.extra.net_connected` 或顶层 `net_connected` 返回布尔值。登录、换图等状态不明时省略该字段。只有确定当前会话断连才返回 `false`。开启 `blackbox.fail_on_disconnect` 后框架才会据此停止。
+
+`drain_errors` 可在原有字段基础上携带聚合次数和累计丢失数。
+
+```json
+{
+  "errors": [
+    {"ts": 1620000005.2, "source": "client", "level": "ERROR", "message": "KeyError: journal",
+     "stack": "  File \"menu.py\", line 83, in show", "first_ts": 1620000000.1, "count": 877}
+  ],
+  "dropped_error_count": 2
+}
+```
+
+`ts` 为末次发生时间，使用 Unix 秒。`count` 是上一次读取后新增的次数，必须是正整数。建议在写入传输缓冲区前按签名计数，每个签名只保留有限样本。未聚合的事件可按来源提供连续递增的整数 `seq`，框架由相邻记录识别缺口。若首批已丢记录，可在首条保留事件上填入增量 `dropped_before`。`dropped_error_count` 是本轮累计丢失数，也可由 `get_state.extra` 上报。框架取累计上报数和推断缺失数中的较大值，避免重复计数。旧插件未提供这些字段时，框架无法自动识别上游丢失。
+
 ### 能力协商
 
 客户端连接时发送参数为空对象的 `ping` 请求。1.1 服务端在 `result` 中返回以下字段。

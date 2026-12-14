@@ -8,7 +8,7 @@ from collections.abc import Callable, Iterator
 from time import monotonic, sleep
 from typing import Any
 
-from openplaytest.brains.base import PatrolContext
+from openplaytest.brains.base import PatrolContext, begin_step, finish_step
 from openplaytest.brains.scripted import _find_element
 from openplaytest.core.llm_client import (
     LLMBudgetExceededError,
@@ -183,6 +183,11 @@ class AgentBrain:
             client = OpenAICompatibleClient(client_config)
 
         results: list[StepResult] = []
+
+        def record(step: StepResult) -> None:
+            results.append(step)
+            finish_step(context, step)
+
         visited_scenes: set[str] = set()
         visited_targets: list[str] = []
         history: list[str] = []
@@ -195,10 +200,11 @@ class AgentBrain:
                 break
             if step_idx > cfg.max_llm_calls:
                 context.run_status = RunStatus.INCONCLUSIVE.value
-                results.append(StepResult(f"agent_step_{step_idx}:budget_exhausted", True, 0.0, "LLM call budget exhausted", data={"stopped": "budget_exhausted"}, soft_failed=True))
+                record(StepResult(f"agent_step_{step_idx}:budget_exhausted", True, 0.0, "LLM call budget exhausted", data={"stopped": "budget_exhausted"}, soft_failed=True))
                 break
             started = monotonic()
             name = f"agent_step_{step_idx}"
+            begin_step(context, name)
             state = context.adapter.get_state()
             if self._should_stop(context):
                 break
@@ -223,7 +229,7 @@ class AgentBrain:
             if self._should_stop(context):
                 break
             if step_idx > cfg.max_llm_calls:
-                results.append(StepResult(
+                record(StepResult(
                     f"{name}:budget_exhausted", True, monotonic() - started,
                     "LLM call budget exhausted", data={"stopped": "budget_exhausted"},
                     soft_failed=True,
@@ -239,7 +245,7 @@ class AgentBrain:
                     prompt, system_prompt=_SYSTEM_PROMPT, images=images, json_mode=True,
                 )
             except LLMBudgetExceededError:
-                results.append(
+                record(
                     StepResult(
                         f"{name}:budget_exhausted", True, monotonic() - started,
                         "LLM call budget exhausted", data={"stopped": "budget_exhausted"},
@@ -252,7 +258,7 @@ class AgentBrain:
                 consecutive_errors += 1
                 category = type(exc).__name__
                 local_detail = str(exc)[:200] or category
-                results.append(StepResult(f"{name}:llm_error", False, monotonic() - started, local_detail, data={"diagnostic_error": True, "reason": "llm_unavailable", "error_type": category}))
+                record(StepResult(f"{name}:llm_error", False, monotonic() - started, local_detail, data={"diagnostic_error": True, "reason": "llm_unavailable", "error_type": category}))
                 history.append(json.dumps({"error_type": category}))
                 if consecutive_errors >= 3:
                     context.run_status = RunStatus.INCONCLUSIVE.value
@@ -262,7 +268,7 @@ class AgentBrain:
                     break
                 consecutive_errors = 0
                 result = self._apply_decision(context, state, elements, decision, name, started)
-                results.append(result)
+                record(result)
                 if self._should_stop(context):
                     break
                 op = decision.get("op")

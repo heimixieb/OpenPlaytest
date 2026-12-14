@@ -7,6 +7,7 @@ import os
 import re
 import sys
 import threading
+from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -17,6 +18,7 @@ from typing import Any
 from openplaytest.adapters.l0_blackbox import build_adapter
 from openplaytest.config import PlaytestConfig
 from openplaytest.core.blackbox import DualSideBlackbox, Watchdog
+from openplaytest.core.build_info import collect_build, public_labels
 from openplaytest.core.capture import RingBufferRecorder, ScreenCapturer, build_capturer
 from openplaytest.core.input import build_input_driver
 from openplaytest.core.report import ReportGenerator
@@ -64,12 +66,79 @@ class PatrolContext:
     quiet: bool = False
     cancel_event: threading.Event | None = None
     run_status: str | None = None
+    on_step: Callable[[StepResult], None] | None = None
+    disconnected: bool = False
+    _clip_count: int = 0
+    _clip_ts: float = 0.0
+    _clip_bundle: dict[str, str] = field(default_factory=dict)
+    _clip_step: str = ""
+    _clip_action: object | None = None
 
-    def _attach_dashcam_bundle(self, finding: Finding) -> None:
+    def snapshot(
+        self, run_id: str, brain_name: str, started: float, steps: list[StepResult],
+        build_meta: dict[str, str],
+    ) -> PatrolResult:
+        result = PatrolResult(
+            run_id=run_id, ok=False, adapter_level=self.adapter.level, brain_name=brain_name,
+            started_ts=started, finished_ts=time(), output_dir=str(self.output_dir),
+            steps=list(steps), findings=self.blackbox.findings(),
+            telemetry=self.sentinels.telemetry_summary(),
+            snapshots=dict(self.snapshots), snapshot_ui_trees=dict(self.snapshot_ui_trees),
+            build_meta=build_meta,
+        )
+        if any(self.blackbox.ignored.values()):
+            result.telemetry["ignored_events"] = dict(self.blackbox.ignored)
+        return result
+
+    def evaluate_coverage(self, result: PatrolResult, *, scripted: bool) -> None:
+        def flag(name: str, detail: str) -> None:
+            result.steps.append(StepResult(name, False, 0.0, detail, data={"diagnostic_error": True}))
+            if self.run_status in (None, RunStatus.PASS.value):
+                self.run_status = RunStatus.INCONCLUSIVE.value
+
+        gaps = self.blackbox.missing_events
+        incomplete = self.blackbox.matcher.incomplete_batches
+        unread = self.blackbox.unread_bytes
+        if gaps or incomplete or unread:
+            result.telemetry.update(
+                dropped_events=gaps, incomplete_log_batches=incomplete, unread_log_bytes=unread,
+            )
+            flag("log_coverage", f"Missing {gaps} adapter events, {incomplete} incomplete "
+                 f"regex batches, {unread} unread log bytes")
+        minimum = self.config.brain.min_successful_actions
+        if minimum and scripted:
+            executed = sum(
+                1 for step in result.steps if step.ok and not step.soft_failed
+                and step.data.get("action_succeeded") and not step.data.get("blocked")
+            )
+            result.telemetry["successful_actions"] = executed
+            if executed < minimum:
+                flag("action_coverage", f"Only {executed} successful actions, expected at least "
+                     f"{minimum}. Check preconditions.")
+
+    def _attach_dashcam_bundle(self, finding: Finding, *, label_hint: str = "") -> None:
         if finding.meta.get("dashcam_bound"):
             return
-        label = re.sub(r"[^a-zA-Z0-9_-]+", "_", finding.fingerprint)
-        bundle = self.recorder.dump_clip_bundle(self.output_dir, label=label)
+        cfg = self.config.blackbox
+        now = monotonic()
+        action = self.recorder.actions[-1] if self.recorder.actions else None
+        if (
+            self._clip_bundle and now - self._clip_ts < cfg.dashcam_dedupe_window_sec
+            and self._clip_step == self.blackbox.step_name and action is self._clip_action
+        ):
+            bundle = self._clip_bundle
+            finding.meta["dashcam_shared"] = True
+        elif self._clip_count >= cfg.max_dashcam_clips_per_run:
+            finding.meta["dashcam_skipped"] = "clip limit"
+            finding.meta["dashcam_bound"] = True
+            finding.repro_actions = finding.repro_actions or self.recorder.recent_actions()
+            return
+        else:
+            label = re.sub(r"[^a-zA-Z0-9_-]+", "_", label_hint or finding.fingerprint)
+            bundle = self.recorder.dump_clip_bundle(self.output_dir, label=label)
+            self._clip_count += 1
+            self._clip_ts, self._clip_bundle = now, bundle
+            self._clip_step, self._clip_action = self.blackbox.step_name, action
         if bundle.get("video"):
             finding.meta["video"] = str(bundle["video"])
         screenshot_path = bundle.get("screenshot_path") or bundle.get("keyframe")
@@ -83,14 +152,27 @@ class PatrolContext:
             finding.repro_actions = repro_actions
         finding.meta["dashcam_bound"] = True
 
-    def drain_logs(self) -> None:
-        before = {f.fingerprint for f in self.blackbox.findings()}
-        self.blackbox.poll_logs()
-        for event in self.adapter.drain_errors():
-            self.blackbox.ingest_event(event)
+    def drain_logs(self, *, final: bool = False, attach: bool = True) -> None:
+        self.blackbox.poll_logs(final=final)
+        self.blackbox.ingest_events(list(self.adapter.drain_errors()))
+        self.blackbox.observe_dropped_count(getattr(self.adapter, "dropped_error_count", None))
+        if attach:
+            self._attach_pending()
+
+    def _attach_pending(self) -> None:
         for finding in self.blackbox.findings():
-            if finding.fingerprint not in before and finding.severity in (Severity.P0, Severity.P1):
+            if finding.severity in (Severity.P0, Severity.P1) and not finding.meta.get("dashcam_bound"):
                 self._attach_dashcam_bundle(finding)
+
+    def check_connection(self, state: GameStateSnapshot | None = None) -> None:
+        if not self.config.blackbox.fail_on_disconnect:
+            return
+        if self.config.blackbox.server_disconnect_patterns:
+            self.blackbox.poll_logs()
+        if self.blackbox.disconnected or (state is not None and state.extra.get("net_connected") is False):
+            self.disconnected = True
+            reason = "server disconnect marker" if self.blackbox.disconnected else "net_connected=false"
+            raise ConnectionError(f"Session disconnected ({reason})")
 
     def capture_and_check(
         self,
@@ -98,8 +180,10 @@ class PatrolContext:
         save_label: str | None = None,
         state: GameStateSnapshot | None = None,
     ) -> tuple[FrameSample | None, list[Finding]]:
-        before_fps = {f.fingerprint for f in self.blackbox.findings()}
-        self.drain_logs()
+        self.drain_logs(attach=False)
+        if state is not None:
+            self.blackbox.observe_dropped_count(state.extra.get("dropped_error_count"))
+        self.check_connection(state)
         if state is not None and state.memory_mb is None and self.client_pid:
             rss_mb = get_process_tree_rss_mb(self.client_pid)
             if rss_mb is not None:
@@ -130,23 +214,14 @@ class PatrolContext:
                 if ui_nodes:
                     self.snapshot_ui_trees[save_label] = [node.to_dict() for node in ui_nodes]
 
-        for log_finding in self.blackbox.findings():
-            if (
-                log_finding.fingerprint not in before_fps
-                and log_finding.severity in (Severity.P0, Severity.P1)
-                and not log_finding.replay_path
-                and not log_finding.repro_actions
-            ):
-                self._attach_dashcam_bundle(log_finding)
-
+        self._attach_pending()
         findings = self.sentinels.observe(frame=frame, state=state, active_input=active_input)
         if self.vlm_judge is not None and frame is not None:
             findings.extend(
                 self.vlm_judge.judge_frame(frame, context_hint=state.scene if state is not None else "")
             )
         for finding in findings:
-            self._attach_dashcam_bundle(finding)
-            self.blackbox.record_finding(
+            recorded = self.blackbox.record_finding(
                 severity=finding.severity,
                 category=finding.category,
                 title=finding.title,
@@ -155,9 +230,13 @@ class PatrolContext:
                 ts=finding.last_seen_ts,
                 screenshot_path=finding.screenshot_path,
                 replay_path=finding.replay_path,
-                repro_actions=finding.repro_actions,
+                repro_actions=finding.repro_actions or None,
                 meta=finding.meta,
             )
+            self._attach_dashcam_bundle(recorded, label_hint=finding.fingerprint)
+            finding.screenshot_path, finding.replay_path = recorded.screenshot_path, recorded.replay_path
+            finding.repro_actions = recorded.repro_actions
+            finding.meta.update(recorded.meta)
         return frame, findings
 
     def verify_relogin(self) -> StepResult:
@@ -216,6 +295,18 @@ class PatrolContext:
                     meta=finding.meta,
                 )
         return StepResult("restart_client_and_verify", ok, monotonic() - started, detail=detail)
+
+
+def begin_step(context: PatrolContext, name: str) -> None:
+    blackbox = getattr(context, "blackbox", None)
+    if isinstance(blackbox, DualSideBlackbox):
+        blackbox.step_name = name
+
+
+def finish_step(context: PatrolContext, step: StepResult) -> None:
+    callback = getattr(context, "on_step", None)
+    if callable(callback):
+        callback(step)
 
 
 def _connect_adapter(runner: DisplayRunner, adapter: GameAdapter, timeout_sec: float) -> None:
@@ -329,6 +420,14 @@ class PatrolOrchestrator:
         if not self.quiet:
             print(f"[openplaytest] {message}", file=sys.stderr, flush=True)
 
+    def _mark_logs(self) -> DualSideBlackbox | None:
+        cfg = self.config
+        if not cfg.blackbox.skip_existing_logs:
+            return None
+        box = DualSideBlackbox(cfg.blackbox, cfg.runner.client_log_path, cfg.runner.server_log_path)
+        box.mark_start()
+        return box
+
     def run(self) -> PatrolResult:
         from openplaytest.brains.agent import AgentBrain
         from openplaytest.brains.lumine2 import Lumine2Brain
@@ -347,6 +446,18 @@ class PatrolOrchestrator:
                 brain = AgentBrain()
             else:
                 brain = ScriptedPatrolBrain()
+        build_meta: dict[str, str] = {}
+        reports = ReportGenerator(config.report)
+        try:
+            collect_build(config.runner, build_meta)
+        except (ValueError, OSError) as exc:
+            failed = PatrolResult(
+                run_id, False, config.adapter.level, brain.name, started_ts, time(), str(output_dir),
+                steps=[StepResult("build_preflight", False, time() - started_ts, str(exc))],
+                build_meta=build_meta,
+            )
+            failed.report_paths = reports.generate(failed, output_dir)
+            return failed
         runner = self.runner if self.runner is not None else build_runner(config.runner, full_config=config)
         adapter = self.adapter
         if adapter is None:
@@ -358,8 +469,11 @@ class PatrolOrchestrator:
             stage_started = monotonic()
             startup = {}
             startup_error = None
+            box = None
             try:
+                box = self._mark_logs()
                 startup = runner.start()
+                build_meta.update(public_labels(startup.get("build_meta")))
                 if startup.get("ok") is False:
                     raise RuntimeError(startup.get("detail") or "Runner failed to start")
             except Exception as exc:
@@ -369,7 +483,33 @@ class PatrolOrchestrator:
                 runner, adapter, output_dir,
                 client_pid=startup.get("client_pid") if startup_error is None else None,
                 capture_enabled=startup_error is None,
+                blackbox=box,
             )
+            total_steps = {
+                "scripted": len(config.brain.script_steps),
+                "agent": config.agent.max_steps,
+                "lumine2": 2,
+            }.get(brain.name, 0)
+
+            def snapshot() -> PatrolResult:
+                return context.snapshot(run_id, brain.name, started_ts, steps, build_meta)
+
+            def on_step(step: StepResult) -> None:
+                steps.append(step)
+                if config.report.checkpoint_after_step:
+                    reports.checkpoint(snapshot())
+                if not self.quiet:
+                    findings = context.blackbox.findings()
+                    mark = "PASS" if step.ok else "FAIL"
+                    if step.soft_failed or step.data.get("blocked"):
+                        mark = "BLOCKED" if step.data.get("blocked") else "SOFT_FAIL"
+                    self._emit_progress(
+                        f"[{len(steps):02d}/{total_steps:02d}] {mark} {step.name} "
+                        f"({step.elapsed_sec:.2f}s) | P0={sum(f.severity == Severity.P0 for f in findings)} "
+                        f"P1={sum(f.severity == Severity.P1 for f in findings)}"
+                    )
+
+            context.on_step = on_step
             stop_heartbeat = threading.Event()
             current_stage = [stage, stage_started]
 
@@ -407,18 +547,10 @@ class PatrolOrchestrator:
                 stage_started = monotonic()
                 current_stage[:] = [stage, stage_started]
                 brain_steps = brain.run(context)
-                steps.extend(brain_steps)
-                total = len(brain_steps)
-                findings = context.blackbox.findings()
-                p0 = sum(1 for f in findings if f.severity == Severity.P0)
-                p1 = sum(1 for f in findings if f.severity == Severity.P1)
-                for idx, step in enumerate(brain_steps, start=1):
-                    mark = "PASS" if step.ok else "FAIL"
-                    if step.soft_failed or step.data.get("blocked"):
-                        mark = "BLOCKED" if step.data.get("blocked") else "SOFT_FAIL"
-                    self._emit_progress(
-                        f"[{idx:02d}/{total:02d}] {mark} {step.name} ({step.elapsed_sec:.2f}s) | P0={p0} P1={p1}"
-                    )
+                if not steps:
+                    total_steps = len(brain_steps)
+                    for step in brain_steps:
+                        on_step(step)
             except Exception as exc:
                 detail = str(exc)
                 if stage in ("start_runner", "connect_adapter"):
@@ -432,6 +564,7 @@ class PatrolOrchestrator:
                 if hb_thread is not None:
                     hb_thread.join(timeout=0.5)
 
+            context.blackbox.step_name = ""
             cancelled = context.cancel_event is not None and context.cancel_event.is_set()
             aborted = cancelled or (context.run_status or "").upper() == RunStatus.ABORTED.value
             if stage not in ("start_runner", "connect_adapter"):
@@ -443,6 +576,7 @@ class PatrolOrchestrator:
                 stage == brain.name
                 and config.blackbox.relogin_deadlock_check
                 and not context.relogin_verified
+                and not context.disconnected
                 and not aborted
             ):
                 stage_started = monotonic()
@@ -459,20 +593,15 @@ class PatrolOrchestrator:
                 except Exception as exc:
                     steps.append(StepResult("relogin_drain_logs", False, 0.0, f"{type(exc).__name__}: {exc}", data={"diagnostic_error": True}))
 
-            result = PatrolResult(
-                run_id=run_id,
-                ok=True,
-                adapter_level=adapter.level,
-                brain_name=brain.name,
-                started_ts=started_ts,
-                finished_ts=time(),
-                output_dir=str(output_dir),
-                steps=steps,
-                findings=list(context.blackbox.findings()),
-                telemetry=context.sentinels.telemetry_summary(),
-                snapshots=dict(context.snapshots),
-                snapshot_ui_trees=dict(context.snapshot_ui_trees),
-            )
+            try:
+                context.blackbox.finish_logs()
+                context._attach_pending()
+            except Exception as exc:
+                steps.append(StepResult("final_evidence", False, 0, str(exc), data={"diagnostic_error": True}))
+                if context.run_status in (None, RunStatus.PASS.value):
+                    context.run_status = RunStatus.INCONCLUSIVE.value
+            result = snapshot()
+            context.evaluate_coverage(result, scripted=brain.name == "scripted" and stage == brain.name)
             if config.triage.enabled and result.findings:
                 from openplaytest.core.triage import triage_findings
 
@@ -496,23 +625,28 @@ class PatrolOrchestrator:
                 explicit = RunStatus.PASS.value if base_ok else RunStatus.FAIL.value
             result.status = explicit
             result.ok = explicit == RunStatus.PASS.value
-            result.report_paths = ReportGenerator(config.report).generate(result, output_dir)
+            result.report_paths = reports.generate(result, output_dir)
             return result
         finally:
+            cleanup_failed = False
+            if "context" in locals():
+                context.blackbox.close()
             for name, cleanup in (("adapter.close", adapter.close), ("runner.stop", runner.stop)):
                 try:
                     cleanup()
                 except Exception as exc:
+                    cleanup_failed = True
                     # Cleanup diagnostics must not replace the generated patrol result.
                     if 'result' in locals():
                         result.steps.append(StepResult(name, False, 0.0, f"{type(exc).__name__}: {exc}", data={"diagnostic_error": True}))
-            if 'result' in locals() and result.report_paths:
+            if cleanup_failed and 'result' in locals() and result.report_paths:
                 with suppress(Exception):
                     result.report_paths = ReportGenerator(config.report).generate(result, output_dir)
 
     def _build_context(
         self, runner: DisplayRunner, adapter: GameAdapter, output_dir: Path,
         *, client_pid: int | None = None, capture_enabled: bool = True,
+        blackbox: DualSideBlackbox | None = None,
     ) -> PatrolContext:
         config = self.config
         input_driver = self.input_driver
@@ -542,7 +676,7 @@ class PatrolOrchestrator:
                 getattr(config.capture, "prefer_in_game_capture", True)
             )
         recorder = RingBufferRecorder(max_seconds=config.blackbox.ring_buffer_sec)
-        blackbox = DualSideBlackbox(
+        blackbox = blackbox or DualSideBlackbox(
             config.blackbox,
             client_log_path=config.runner.client_log_path,
             server_log_path=config.runner.server_log_path,

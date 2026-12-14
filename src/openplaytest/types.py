@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import asdict, dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -201,6 +202,21 @@ class LogEvent:
     message: str
     stack: str = ""
     raw_line: str = ""
+    count: int = 1
+    first_ts: float | None = None
+    seq: int | None = None
+    dropped_before: int = 0
+
+    def __post_init__(self) -> None:
+        if type(self.count) is not int or self.count < 1:
+            raise ValueError("LogEvent.count must be a positive integer")
+        for value in (self.dropped_before, self.seq if self.seq is not None else 0):
+            if type(value) is not int or value < 0:
+                raise ValueError("LogEvent sequence and lost event counts must be non-negative integers")
+        if self.first_ts is not None and (
+            type(self.first_ts) not in (int, float) or not math.isfinite(self.first_ts)
+        ):
+            raise ValueError("LogEvent.first_ts must be a finite timestamp")
 
 
 @dataclass(slots=True)
@@ -279,6 +295,8 @@ class PatrolResult:
     snapshots: dict[str, str] = field(default_factory=dict)
     snapshot_ui_trees: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     status: str = ""
+    build_meta: dict[str, str] = field(default_factory=dict)
+    partial: bool = False
 
     def __post_init__(self) -> None:
         if isinstance(self.status, RunStatus):
@@ -314,6 +332,8 @@ class PatrolResult:
             "elapsed_sec": round(self.elapsed_sec, 3),
             "output_dir": self.output_dir,
             "steps_passed": sum(1 for s in self.steps if s.ok),
+            "build_meta": dict(self.build_meta),
+            "partial": self.partial,
             "steps_total": len(self.steps),
             "findings_unique": len(self.findings),
             "findings_total": sum(f.count for f in self.findings),

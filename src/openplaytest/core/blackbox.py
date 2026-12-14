@@ -2,12 +2,10 @@
 
 from __future__ import annotations
 
-import json
 import math
 import re
-import subprocess
-import sys
 import time
+from bisect import bisect_left
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -22,6 +20,8 @@ from time import monotonic as _system_monotonic
 from typing import Any
 
 from openplaytest.config import BlackboxConfig
+from openplaytest.core.log_matcher import LogMatcher
+from openplaytest.core.log_matcher import compile_patterns as _compile_patterns
 from openplaytest.types import (
     DisplayRunner,
     Finding,
@@ -61,20 +61,11 @@ _TAIL_LEVEL = re.compile(
 _MAX_MATCH_CHARS = 4096
 _MAX_CONTEXT_ENTRIES = 4096
 _MAX_CLOCK_SKEW_SEC = 300.0
-_MAX_REGEX_CHARS = 1024
-_MAX_TAIL_PATTERNS = 64
-_REGEX_TIMEOUT_SEC = 1.0
-_REGEX_WORKER = """
-import json
-import re
-import sys
-
-patterns, lines = json.load(sys.stdin)
-compiled = [re.compile(pattern) for pattern in patterns]
-for index, line in enumerate(lines):
-    if any(pattern.search(line) for pattern in compiled):
-        print(index, flush=True)
-"""
+_RESOURCE_PATH = re.compile(r"""(?i)(\b(?:path|file|asset)=)(?:"[^"]*"|'[^']*'|[^\s,;]+)""")
+_TRACEBACK = "Traceback (most recent call last):"
+_TRACE_PREFIX = re.compile(rf"^(?:\[(?:{_LOG_LEVELS})\]|(?:{_LOG_LEVELS})[|:])[ \t]?")
+_FRAME = re.compile(r'File "([^"\n]+)"(?:, line (\d+))?(?:, in ([^\r\n]+))?')
+_EXCEPTION = re.compile(r"^(?:[\w.]+\.)?[A-Z]\w*(?:Error|Exception|Interrupt|Exit|Warning|Iteration|Fault|Failure)\b|^(?:Error|Exception|SystemExit)\b")
 _TRUNCATED = "... [truncated]"
 _SEVERITY_ORDER = {severity: index for index, severity in enumerate(Severity)}
 _EVENT_SEVERITY = {
@@ -108,6 +99,47 @@ def _truncate(text: str, limit: int) -> str:
     return text[:max(0, limit - len(_TRUNCATED))] + _TRUNCATED[:limit]
 
 
+def _sample(text: str, limit: int) -> str:
+    if "\n" not in text or len(text) <= limit:
+        return _truncate(text, limit)
+    if limit <= len(_TRUNCATED) + 4:
+        return text[-limit:] if limit > 0 else ""
+    marker = f"\n{_TRUNCATED}\n"
+    room = limit - len(marker)
+    head = min(len(text.partition("\n")[0]), room // 4)
+    tail = text[-(room - head):]
+    if _TRACEBACK in text:
+        # Start on a complete frame, avoiding half a file name or function.
+        complete = re.search(r'(?m)^[ \t]*File "', tail)
+        if complete:
+            tail = tail[complete.start():]
+    return text[:head] + marker + tail
+
+
+def _trace_body(line: str) -> str:
+    """Drop log envelopes without swallowing Python's source-line indentation."""
+    stripped = line.lstrip("[")
+    if stamp := _TIMESTAMP.match(stripped):
+        line = stripped[stamp.end():].lstrip("]:|-").removeprefix(" ")
+    return _TRACE_PREFIX.sub("", line, count=1)
+
+
+def _stack_signature(message: str, stack: str) -> str:
+    """Include the last Python frame, without normalizing its line number away."""
+    frames = _FRAME.findall(stack or message)
+    if not frames:
+        return ""
+    path, line, func = frames[-1]
+    if not (line or func):
+        return ""
+    for text in (message, stack):
+        for raw in reversed(text.splitlines()):
+            body = _trace_body(raw).strip()
+            if match := _EXCEPTION.match(body):
+                return f"{match[0]}|{path.replace(chr(92), '/')}|L{line}|{func.strip()}"
+    return ""
+
+
 def _line_timestamp(line: str, polled_at: float, poll_date: datetime) -> float | None:
     match = _TIMESTAMP.search(line)
     if match is None:
@@ -135,45 +167,12 @@ def _tail_level(line: str, default: str) -> str:
     return (match["bracketed"] or match["plain"]).upper() if match else default
 
 
-def _compile_patterns(patterns: Any) -> tuple[str, ...]:
-    valid = []
-    for index, pattern in enumerate(patterns):
-        if index >= _MAX_TAIL_PATTERNS:
-            break
-        if not isinstance(pattern, str) or len(pattern) > _MAX_REGEX_CHARS:
-            continue
-        try:
-            re.compile(pattern)
-        except (ValueError, OverflowError, RecursionError, re.error):
-            continue
-        valid.append(pattern)
-    return tuple(valid)
-
-
-def _match_indices(
-    patterns: tuple[str, ...], lines: list[str], *, timeout: float = _REGEX_TIMEOUT_SEC
-) -> set[int]:
-    if not patterns or not lines:
-        return set()
-    # The standard regex engine has no per-match timeout. Isolate configured
-    # patterns in a process that subprocess.run can kill and reap on timeout.
+def _match_indices(patterns: tuple[str, ...], lines: list[str], *, timeout: float = 1.0) -> set[int]:
+    matcher = LogMatcher()
     try:
-        completed = subprocess.run(
-            [sys.executable, "-I", "-c", _REGEX_WORKER],
-            input=json.dumps((patterns, lines)).encode("ascii"),
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            check=True, timeout=min(timeout, _REGEX_TIMEOUT_SEC),
-        )
-        output = completed.stdout
-    except subprocess.TimeoutExpired as exc:
-        output = exc.stdout or b""
-    except (OSError, subprocess.SubprocessError):
-        return set()
-    # A timeout may interrupt the last write. Keep only complete results.
-    return {
-        int(index) for raw in output.split(b"\n")[:-1]
-        if (index := raw.rstrip(b"\r")).isdigit()
-    }
+        return set(matcher.match(lines, patterns, timeout=timeout))
+    finally:
+        matcher.close()
 
 
 def _log_title(source: str, level: str, message: str) -> str:
@@ -188,6 +187,52 @@ def _log_title(source: str, level: str, message: str) -> str:
     return _truncate(f"{label}: {phrase}" if phrase else label.capitalize(), 120)
 
 
+class _ContextIndex:
+    """Search nearest timestamp buckets once per source instead of rescanning a burst."""
+
+    def __init__(self, history: list[tuple[float, str]], batch: list[tuple[float, str]]) -> None:
+        self.entries = history + batch
+        self.offset = len(history)
+        self.buckets: dict[float, list[int]] = {}
+        for index, (ts, _) in enumerate(self.entries):
+            self.buckets.setdefault(ts, []).append(index)
+        self.times = sorted(self.buckets)
+
+    def select(self, ts: float, anchor: int | None, window: float, limit: int) -> list[str]:
+        if limit <= 0 or not self.times:
+            return []
+        pivot = None if anchor is None else self.offset + anchor
+        right = bisect_left(self.times, ts)
+        left = right - 1
+        ranked = []
+        while len(ranked) < limit:
+            before = ts - self.times[left] if left >= 0 else math.inf
+            after = self.times[right] - ts if right < len(self.times) else math.inf
+            delta = min(before, after)
+            if delta > window or not math.isfinite(delta):
+                break
+            # Include both sides of a tie before applying the stable line-order tie-break.
+            nearby = []
+            if before == delta:
+                nearby.append(self.times[left])
+                left -= 1
+            if after == delta:
+                nearby.append(self.times[right])
+                right += 1
+            for stamp in nearby:
+                indices = self.buckets[stamp]
+                if pivot is None:
+                    ranked.extend((delta, -i, i) for i in indices[-limit:])
+                else:
+                    middle = bisect_left(indices, pivot)
+                    ranked.extend(
+                        (delta, abs(i - pivot), i)
+                        for i in indices[max(0, middle - limit):middle + limit]
+                    )
+        chosen = sorted(i for _, _, i in sorted(ranked)[:limit])
+        return [self.entries[i][1] for i in chosen]
+
+
 @dataclass
 class _LogTail:
     path: Path
@@ -198,13 +243,34 @@ class _LogTail:
     offset: int = 0
     identity: tuple[int, int] | None = None
     partial: bytes = b""
+    rotated: bool = False
+    unread: int = 0
+    boundary: bytes = b""
 
-    def read_lines(self) -> list[str]:
+    def mark_start(self) -> None:
+        """For append-mode logs, remember the end before the runner starts."""
+        try:
+            with self.path.open("rb") as stream:
+                stat = fstat(stream.fileno())
+                self.identity = (stat.st_dev, stat.st_ino)
+                self.offset = stat.st_size
+                stream.seek(max(0, self.offset - 256))
+                self.boundary = stream.read(256)
+        except FileNotFoundError:
+            pass
+
+    def read_lines(self, *, final: bool = False) -> list[str]:
+        self.rotated = False
         try:
             with self.path.open("rb") as stream:
                 stat = fstat(stream.fileno())
                 identity = (stat.st_dev, stat.st_ino)
-                if identity != self.identity or stat.st_size < self.offset:
+                self.rotated = identity != self.identity or stat.st_size < self.offset
+                if self.boundary and not self.rotated:
+                    stream.seek(self.offset - len(self.boundary))
+                    self.rotated = stream.read(len(self.boundary)) != self.boundary
+                self.boundary = b""
+                if self.rotated:
                     self.offset = 0
                     self.partial = b""
                 stream.seek(self.offset)
@@ -223,12 +289,30 @@ class _LogTail:
         if lines:
             lines[0] = self.partial + lines[0][:self.max_partial_bytes - len(self.partial)]
             self.partial = b""
-        self.partial = (self.partial + remainder[:self.max_partial_bytes - len(self.partial)])
+        self.partial += remainder[:self.max_partial_bytes - len(self.partial)]
+        self.unread = max(0, stat.st_size - self.offset)
+        if final and not self.unread and self.partial:
+            lines.append(self.partial)
+            self.partial = b""
         return [
             line[:_MAX_MATCH_CHARS * 4].rstrip(b"\r").decode("utf-8", errors="replace")
             [:_MAX_MATCH_CHARS]
             for line in lines
         ]
+
+
+@dataclass
+class _Trace:
+    event: LogEvent
+    matched: bool
+    lines: deque[str]
+
+    def finish(self) -> LogEvent | None:
+        if not self.matched:
+            return None
+        self.event.message = "\n".join([self.event.message, *self.lines])
+        self.event.stack = self.event.message
+        return self.event
 
 
 class DualSideBlackbox:
@@ -239,6 +323,21 @@ class DualSideBlackbox:
         server_log_path: str | Path | None = None,
     ) -> None:
         self.cfg = cfg
+        self.matcher = LogMatcher()
+        self._ignore = {
+            "client": _compile_patterns(cfg.client_ignore_patterns),
+            "server": _compile_patterns(cfg.server_ignore_patterns),
+        }
+        self._disconnect = _compile_patterns(cfg.server_disconnect_patterns)
+        self.disconnected = False
+        self.ignored = {"client": 0, "server": 0}
+        self.dropped_events = 0
+        self._reported_drops = 0
+        self.unread_bytes = 0
+        self._last_seq: dict[str, int] = {}
+        self._pending: dict[str, _Trace] = {}
+        self._paired: dict[str, deque[tuple[str, float]]] = {}
+        self.step_name = ""
         self._tails = {
             source: _LogTail(Path(path), _compile_patterns(patterns))
             for source, path, patterns in (
@@ -266,7 +365,79 @@ class DualSideBlackbox:
             while lines and lines[0][0] < cutoff:
                 lines.popleft()
 
-    def poll_logs(self) -> list[LogEvent]:
+    def close(self) -> None:
+        self.matcher.close()
+
+    def mark_start(self) -> None:
+        for tail in self._tails.values():
+            tail.mark_start()
+
+    def observe_dropped_count(self, count: Any) -> None:
+        if type(count) is int and count >= 0:
+            self._reported_drops = max(self._reported_drops, count)
+
+    @property
+    def missing_events(self) -> int:
+        # The same lost records can be reported by both a sequence gap and a counter.
+        return max(self._reported_drops, self.dropped_events)
+
+    def _flush_trace(self, source: str) -> LogEvent | None:
+        trace = self._pending.pop(source, None)
+        return trace.finish() if trace else None
+
+    def _consume_line(
+        self, source: str, line: str, ts: float, flags: int
+    ) -> list[LogEvent]:
+        """Assemble Python tracebacks across polls, keeping the header and a bounded tail."""
+        level = _tail_level(line, self._default_log_level)
+        if source == "server" and flags & 4:
+            self.disconnected = True
+        hit = bool(flags & 1)
+        ignored = bool(flags & 2) and _EVENT_SEVERITY.get(level) != Severity.P0
+        if ignored:
+            if hit:
+                self.ignored[source] += 1
+            hit = False
+        header = _TRACEBACK in line
+        trace = self._pending.get(source)
+        ready = []
+        if trace:
+            body = _trace_body(line)
+            end = _EXCEPTION.match(body) or (
+                not body.startswith((" ", "\t")) and re.match(r"^[\w.]+:\s", body)
+            )
+            if not header and (end or not body or body.startswith((" ", "\t", "File ", "^", "[Previous line"))):
+                trace.lines.append(line)
+                trace.matched |= hit
+                if _EVENT_SEVERITY.get(level) == Severity.P0:
+                    trace.event.level = level
+                elif end and _EVENT_SEVERITY.get(trace.event.level) != Severity.P0:
+                    if ignored:
+                        trace.matched = False
+                    elif trace.event.level not in _EVENT_SEVERITY:
+                        trace.event.level = self._default_log_level
+                if end and (event := self._flush_trace(source)):
+                    ready.append(event)
+                return ready
+            if event := self._flush_trace(source):
+                ready.append(event)
+        if header:
+            self._pending[source] = _Trace(
+                LogEvent(ts, source, level, line, raw_line=line), hit, deque(maxlen=48)
+            )
+        elif hit:
+            ready.append(LogEvent(ts, source, level, line, raw_line=line))
+        return ready
+
+    def finish_logs(self) -> None:
+        """Catch up bounded batches at shutdown, including an unterminated last line."""
+        for _ in range(8):
+            self.poll_logs(final=True)
+            self.unread_bytes = sum(tail.unread for tail in self._tails.values())
+            if not self.unread_bytes:
+                break
+
+    def poll_logs(self, *, final: bool = False) -> list[LogEvent]:
         ts = time.time()
         now = time.monotonic()
         self._prune_context(now)
@@ -278,41 +449,75 @@ class DualSideBlackbox:
         batches: dict[str, list[tuple[float, str]]] = {}
         matches: list[tuple[LogEvent, bool, int]] = []
         for source, tail in self._tails.items():
-            lines = tail.read_lines()
-            hit_indices = _match_indices(tail.patterns, lines)
+            lines = tail.read_lines(final=final)
+            if tail.rotated and (pending := self._flush_trace(source)):
+                matches.append((pending, False, 0))
+            flags = self.matcher.match(
+                lines, tail.patterns, self._ignore[source], self._disconnect if source == "server" else ()
+            )
             batch = batches[source] = []
             for index, line in enumerate(lines):
                 line_ts = _line_timestamp(line, ts, poll_date)
                 event_ts = ts if line_ts is None else line_ts
                 batch.append((event_ts, line))
                 self._remember_line(source, now, event_ts, line)
-                if index in hit_indices:
-                    level = _tail_level(line, self._default_log_level)
-                    event = LogEvent(event_ts, source, level, line, raw_line=line)
+                for event in self._consume_line(source, line, event_ts, flags.get(index, 0)):
                     matches.append((event, line_ts is not None, index))
+            if final and not tail.unread and (pending := self._flush_trace(source)):
+                matches.append((pending, False, max(0, len(lines) - 1)))
 
+        if not matches:
+            return []
+        indexes = {
+            source: _ContextIndex(history[source], batches.get(source, []))
+            for source in self._context
+        }
         for event, has_timestamp, index in matches:
             contexts = {
-                f"{source}_context": self._select_context(
-                    event.ts,
-                    history[source],
-                    batches.get(source, []),
-                    index if not has_timestamp and source == event.source else None,
+                f"{source}_context": lookup.select(
+                    event.ts, index if not has_timestamp and source == event.source else None,
+                    self.cfg.correlation_window_sec, self.cfg.max_context_lines,
                 )
-                for source in self._context
+                for source, lookup in indexes.items()
             }
             self._record_event(event, **contexts, observed_at=ts)
         return [event for event, _, _ in matches]
 
+    def ingest_events(self, events: list[LogEvent]) -> list[Finding | None]:
+        """Batch filters for plugin events. Sequence diagnostics precede noise suppression."""
+        sides = ["server" if e.source.strip().lower() == "server" else "client" for e in events]
+        ignored = set()
+        for side, patterns in self._ignore.items():
+            if not patterns:
+                continue
+            indices = [i for i, value in enumerate(sides) if value == side]
+            hits = self.matcher.match([events[i].message[:_MAX_MATCH_CHARS] for i in indices], patterns)
+            ignored.update(indices[i] for i in hits)
+        results = []
+        for i, event in enumerate(events):
+            source = event.source.strip().lower()
+            lost = event.dropped_before
+            if event.seq is not None:
+                last = self._last_seq.get(source)
+                if last is not None and event.seq > last + 1:
+                    lost = max(lost, event.seq - last - 1)
+                self._last_seq[source] = event.seq
+            self.dropped_events += lost
+            if source in self._context:
+                now = time.monotonic()
+                self._prune_context(now)
+                self._remember_line(
+                    source, now, event.ts, (event.raw_line or event.message)[:_MAX_MATCH_CHARS]
+                )
+            if i in ignored and _EVENT_SEVERITY.get(event.level.strip().upper()) != Severity.P0:
+                self.ignored[sides[i]] += event.count
+                results.append(None)
+            else:
+                results.append(self._record_event(event, observed_at=time.time(), channel="adapter"))
+        return results
+
     def ingest_event(self, event: LogEvent) -> Finding | None:
-        source = event.source.strip().lower()
-        if source in self._context:
-            now = time.monotonic()
-            self._prune_context(now)
-            self._remember_line(
-                source, now, event.ts, (event.raw_line or event.message)[:_MAX_MATCH_CHARS]
-            )
-        return self._record_event(event, observed_at=time.time())
+        return self.ingest_events([event])[0]
 
     def _record_event(
         self,
@@ -321,6 +526,7 @@ class DualSideBlackbox:
         client_context: list[str] | None = None,
         server_context: list[str] | None = None,
         observed_at: float | None = None,
+        channel: str = "log",
     ) -> Finding | None:
         severity = _EVENT_SEVERITY.get(event.level.strip().upper())
         if severity is None:
@@ -330,19 +536,28 @@ class DualSideBlackbox:
             FindingCategory.SERVER_ERROR if source == "server" else FindingCategory.CLIENT_ERROR
         )
         message = event.message or event.raw_line or event.stack or ""
-        meta = {"stack": event.stack} if event.stack else {}
+        stack = event.stack[-32768:]
+        signature = _stack_signature(message[-32768:], stack)
+        meta: dict[str, Any] = {"stack": _sample(stack, 8192)} if stack else {}
+        if signature:
+            meta["stack_signature"] = signature
+        if stack and "\n" not in message and message not in stack:
+            message = stack.rstrip() + "\n" + message
+        elif stack and message in stack:
+            message = stack
         if observed_at is not None and abs(event.ts - observed_at) > _MAX_CLOCK_SKEW_SEC:
             meta["clock_skew_sec"] = event.ts - observed_at
         return self.record_finding(
             severity,
             category,
-            _log_title(source, event.level, message),
+            _log_title(source, event.level, message.rstrip().split("\n")[-1] if signature else message),
             source,
             message,
             ts=event.ts,
             meta=meta,
             client_context=client_context,
             server_context=server_context,
+            signature=signature, channel=channel, count=event.count, first_ts=event.first_ts,
         )
 
     def record_finding(
@@ -360,9 +575,27 @@ class DualSideBlackbox:
         *,
         client_context: list[str] | None = None,
         server_context: list[str] | None = None,
+        signature: str = "",
+        channel: str = "",
+        count: int = 1,
+        first_ts: float | None = None,
     ) -> Finding:
         seen_ts = time.time() if ts is None else ts
-        fingerprint = normalize_fingerprint(source, category, message)
+        key = signature or message
+        if not signature and channel and self.cfg.normalize_resource_paths:
+            key = _RESOURCE_PATH.sub(r"\1<path>", key[:_MAX_MATCH_CHARS])
+        fingerprint = normalize_fingerprint(source, category, key)
+        first = min(first_ts, seen_ts) if first_ts is not None else seen_ts
+        increment = count
+        if signature and channel and self.cfg.cross_source_window_sec and count == 1:
+            unmatched = self._paired.setdefault(fingerprint, deque(maxlen=128))
+            for other in unmatched:
+                if other[0] != channel and abs(seen_ts - other[1]) <= self.cfg.cross_source_window_sec:
+                    unmatched.remove(other)
+                    increment = 0
+                    break
+            else:
+                unmatched.append((channel, seen_ts))
         limit = max(0, self.cfg.max_context_lines)
         if client_context is None:
             client_context = self.recent_context("client", seen_ts)
@@ -374,16 +607,32 @@ class DualSideBlackbox:
             server_context = [_truncate(line, self.cfg.max_line_chars) for line in server_context[:limit]]
         finding = self._findings.get(fingerprint)
         if finding is None:
-            finding = Finding(fingerprint, severity, category, title, source, seen_ts, seen_ts)
-            finding.sample_message = _truncate(message, self.cfg.max_sample_message_chars)
+            finding = Finding(fingerprint, severity, category, title, source, first, seen_ts, count=count)
+            finding.sample_message = _sample(message, self.cfg.max_sample_message_chars)
+            if self.step_name:
+                finding.meta["step"] = self.step_name
             self._findings[fingerprint] = finding
         else:
-            finding.count += 1
-            finding.first_seen_ts = min(finding.first_seen_ts, seen_ts)
+            finding.count += increment
+            finding.first_seen_ts = min(finding.first_seen_ts, first)
             finding.last_seen_ts = max(finding.last_seen_ts, seen_ts)
             if _SEVERITY_ORDER[severity] < _SEVERITY_ORDER[finding.severity]:
                 finding.severity = severity
+                finding.title = title
+                finding.sample_message = _sample(message, self.cfg.max_sample_message_chars)
 
+        if channel:
+            sources = finding.meta.setdefault("sources", [])
+            name = f"{source}_log" if channel == "log" else channel
+            if name not in sources:
+                sources.append(name)
+            if increment != count:
+                finding.meta["paired_events"] = finding.meta.get("paired_events", 0) + 1
+            if signature or (self.cfg.normalize_resource_paths and key != message):
+                samples = finding.meta.setdefault("samples", [])
+                sample = _sample(message, self.cfg.max_sample_message_chars)
+                if len(samples) < 3 and sample not in samples:
+                    samples.append(sample)
         if seen_ts == finding.last_seen_ts:
             finding.client_context = client_context or finding.client_context
             finding.server_context = server_context or finding.server_context

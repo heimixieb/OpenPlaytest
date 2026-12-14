@@ -9,7 +9,7 @@ from collections.abc import Iterator
 from time import monotonic, sleep
 from typing import Any
 
-from openplaytest.brains.base import PatrolContext
+from openplaytest.brains.base import PatrolContext, begin_step, finish_step
 from openplaytest.types import (
     ActionChunk30Hz,
     FindingCategory,
@@ -111,6 +111,50 @@ def _resolve_last_result(value: Any, last_data: dict[str, Any]) -> Any:
     return _LAST_RESULT_TEMPLATE.sub(substitute, value)
 
 
+def _observed_state(context: PatrolContext) -> GameStateSnapshot:
+    state = context.adapter.get_state()
+    if isinstance(context, PatrolContext):
+        context.check_connection(state)
+    return state
+
+
+def _check_wait_connection(context: PatrolContext) -> None:
+    if isinstance(context, PatrolContext) and context.config.blackbox.fail_on_disconnect:
+        _observed_state(context)
+
+
+def _failure_detail(data: dict[str, Any], fallback: str) -> str:
+    """Keep the plugin summary, then identify the first failed child operation."""
+    detail = str(data.get("detail") or data.get("error") or fallback)
+    for key, children in data.items():
+        for child in children if isinstance(children, list) else (children,):
+            if not isinstance(child, dict):
+                continue
+            if child.get("ok") is not False and not child.get("still_active"):
+                continue
+            target = child.get("method") or child.get("action") or child.get("name") or ""
+            error = child.get("error") or child.get("detail") or child.get("message")
+            reason = error or ("still active" if child.get("still_active") else "failed")
+            summary = " ".join(f"{key} {target} → {reason}".split())[:320]
+            return f"{detail} · {summary}" if detail else summary
+    return detail
+
+
+def _cleanup(context: PatrolContext, cleanup: dict[str, Any], outcome: StepResult) -> None:
+    try:
+        action = cleanup["action"]
+        context.recorder.record_action("invoke", {**cleanup, "cleanup": True})
+        result = context.adapter.invoke_action(action, cleanup.get("params", {}))
+        if result.get("ok") is False:
+            raise RuntimeError(_failure_detail(result, "failed"))
+        outcome.data["cleanup"] = {"ok": True, "action": action}
+    except Exception as exc:
+        error = str(exc)[:320]
+        outcome.data["cleanup"] = {"ok": False, "error": error}
+        outcome.detail = (outcome.detail + f" · Cleanup failed: {error}").lstrip(" ·")
+        outcome.ok = False
+
+
 class ScriptedPatrolBrain:
     name = "scripted"
 
@@ -119,6 +163,8 @@ class ScriptedPatrolBrain:
         last_data: dict[str, Any] = {}
         last_signal_seq: dict[str, int] = {}
         for index, original in enumerate(context.config.brain.script_steps, start=1):
+            if isinstance(context, PatrolContext) and context.cancel_event is not None and context.cancel_event.is_set():
+                break
             started = monotonic()
             step_name = str(original.get("op") or original.get("kind") or "")
             step = original
@@ -142,6 +188,7 @@ class ScriptedPatrolBrain:
                 if op == "invoke_action":
                     op = "invoke"
                 step_name = self._step_name(step, op)
+                begin_step(context, step_name)
                 if op == "signal" and coordinator is not None:
                     payload = step.get("payload", {})
                     if not isinstance(payload, dict):
@@ -165,7 +212,15 @@ class ScriptedPatrolBrain:
                     last_signal_seq[signal] = max(last_signal_seq.get(signal, 0), outcome.data["seq"])
             except Exception as exc:
                 outcome = StepResult(step_name, False, 0.0, f"step {index}: {exc}")
-            if not outcome.ok and step.get("continue_on_error", False):
+            disconnected = getattr(context, "disconnected", False) is True
+            cleanup = step.get("teardown", getattr(context.config.brain, "after_each_step", None))
+            if disconnected:
+                outcome.ok = False
+                outcome.data["disconnected"] = True
+                outcome.data.pop("diagnostic_error", None)
+            elif isinstance(cleanup, dict) and cleanup:
+                _cleanup(context, cleanup, outcome)
+            if not outcome.ok and not disconnected and step.get("continue_on_error", False):
                 outcome.data.update(continued_on_error=True, error=outcome.detail, soft_failed=True)
                 meta = getattr(outcome, "meta", outcome.data)
                 meta["soft_failed"] = True
@@ -176,6 +231,9 @@ class ScriptedPatrolBrain:
             outcome.elapsed_sec = monotonic() - started
             results.append(outcome)
             last_data = outcome.data
+            finish_step(context, outcome)
+            if disconnected:
+                break
         return results
 
     @staticmethod
@@ -216,6 +274,8 @@ class ScriptedPatrolBrain:
                 outcome = self._execute(context, step, op, index, step_name)
             except Exception as exc:
                 outcome = StepResult(step_name, False, 0.0, str(exc))
+            if getattr(context, "disconnected", False) is True:
+                break
             if outcome.ok or attempt > retries or outcome.data.get("action_succeeded"):
                 break
             sleep(float(step.get("retry_delay_sec", 0.2)))
@@ -300,7 +360,7 @@ class ScriptedPatrolBrain:
             ok = context.adapter.connect(timeout_sec=float(timeout))
             detail = "" if ok else "Adapter did not become ready"
         elif op == "get_state":
-            state = context.adapter.get_state()
+            state = _observed_state(context)
             data = state.to_dict()
         elif op == "dump_ui":
             data = {"elements": [element.to_dict() for element in context.adapter.dump_ui()]}
@@ -321,7 +381,12 @@ class ScriptedPatrolBrain:
             self._move_keys(context, step)
             data["action_succeeded"] = True
         elif op == "wait":
-            sleep(float(step.get("seconds", step.get("duration_sec", 1.0))))
+            seconds = float(step.get("seconds", step.get("duration_sec", 1.0)))
+            if isinstance(context, PatrolContext) and context.config.blackbox.fail_on_disconnect:
+                for _ in _poll({"timeout_sec": seconds, "poll_interval_sec": 0.5}):
+                    _check_wait_connection(context)
+            else:
+                sleep(seconds)
         elif op == "snapshot":
             save_label = str(step.get("label") or f"snapshot_{index}")
         elif op == "restart_client_and_verify":
@@ -333,7 +398,7 @@ class ScriptedPatrolBrain:
 
         if data.get("ok") is False:
             ok = False
-            detail = str(data.get("detail") or data.get("error") or detail)
+            detail = _failure_detail(data, detail)
         action_succeeded = data.get("action_succeeded") or (
             op in {"click_element", "invoke", "move_keys", "restart_client_and_verify"} and ok
         )
@@ -341,9 +406,11 @@ class ScriptedPatrolBrain:
             data["action_succeeded"] = True
         try:
             if state is None and (op != "wait_ready" or ok):
-                state = context.adapter.get_state()
+                state = _observed_state(context)
             frame, _ = context.capture_and_check(save_label=save_label, state=state)
         except Exception as exc:
+            if getattr(context, "disconnected", False) is True:
+                return StepResult(step_name, False, 0.0, str(exc), data=data)
             if action_succeeded:
                 return StepResult(step_name, False, 0.0, f"Post-action observation failed: {type(exc).__name__}", data={**data, "action_succeeded": True, "diagnostic_error": True})
             raise
@@ -370,7 +437,7 @@ class ScriptedPatrolBrain:
             raise ValueError("A scene or pattern is required")
         regex = re.compile(pattern) if pattern is not None else None
         for _ in _poll(step) if wait else (None,):
-            state = context.adapter.get_state()
+            state = _observed_state(context)
             if (scene is not None and state.scene == scene) or (
                 regex is not None and regex.search(state.scene) is not None
             ):
@@ -400,6 +467,7 @@ class ScriptedPatrolBrain:
         visible = desired == "visible"
         require_enabled = visible and step.get("require_enabled", False)
         for _ in _poll(step) if wait else (None,):
+            _check_wait_connection(context)
             element = _find_element(
                 context.adapter.dump_ui(), str(target), role=role, require_enabled=require_enabled
             )
@@ -420,7 +488,7 @@ class ScriptedPatrolBrain:
             raise ValueError("wait_for_panel requires a panel")
         open_panel = bool(step.get("open", True))
         for _ in _poll(step):
-            state = context.adapter.get_state()
+            state = _observed_state(context)
             if (panel in state.active_panels) == open_panel:
                 return True, "", state
         desired = "open" if open_panel else "closed"
@@ -443,7 +511,7 @@ class ScriptedPatrolBrain:
         if key == "exists" and not isinstance(expected, bool):
             raise ValueError("The exists comparator requires a boolean")
         for _ in _poll(step):
-            state = context.adapter.get_state()
+            state = _observed_state(context)
             actual = _state_value(state.to_dict(), path)
             data = {"path": path, "value": None if actual is _MISSING else actual}
             if compare is None:
@@ -481,6 +549,7 @@ class ScriptedPatrolBrain:
         auto_wait = timeout is not None and float(timeout) > 0
         role = step.get("role")
         for _ in _poll(step) if auto_wait else (None,):
+            _check_wait_connection(context)
             element = _find_element(context.adapter.dump_ui(), str(target), role=role)
             if element is not None:
                 break
