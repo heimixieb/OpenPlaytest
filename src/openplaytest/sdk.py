@@ -102,6 +102,13 @@ class PlaytestSession:
             close()
         except Exception as exc:
             self._orchestrator._emit_progress(f"Failed to close {name}: {exc}")
+            if self.result is not None:
+                self.result.steps.append(StepResult(
+                    name + ".close", False, 0.0, str(exc), data={"diagnostic_error": True}
+                ))
+                if self.result.status != RunStatus.FAIL:
+                    self.result.status = RunStatus.INCONCLUSIVE.value
+                    self.result.ok = False
 
     def __exit__(
         self,
@@ -122,7 +129,7 @@ class PlaytestSession:
             result = self._snapshot(context)
             context.evaluate_coverage(result, scripted=True)
             status = context.run_status
-            if status == RunStatus.ABORTED:
+            if status == RunStatus.ABORTED or isinstance(exc, KeyboardInterrupt):
                 result.status = RunStatus.ABORTED.value
             elif exc is not None or result.p0_count or not all(step.ok for step in self.steps):
                 result.status = RunStatus.FAIL.value
@@ -132,6 +139,7 @@ class PlaytestSession:
                 result.status = RunStatus.PASS.value
             result.ok = result.status == RunStatus.PASS.value
             self.result = result
+            self._cleanup.close()
             result.report_paths = ReportGenerator(self.config.report).generate(
                 result, context.output_dir
             )

@@ -11,6 +11,12 @@ inputs:
   output-dir:
     description: Directory for playtest results and the PR summary.
     default: runs
+  loop:
+    description: Optional positive number of patrols in run mode.
+    default: ""
+  until-minutes:
+    description: Optional active time budget for run mode.
+    default: ""
   fail-on:
     description: Finding severity threshold (P0, P1, P2, or NONE).
     default: P0
@@ -38,7 +44,7 @@ outputs:
     description: Whether the playtest summary gate passed.
     value: ${{ steps.final.outputs.passed }}
   result-json:
-    description: Path to the patrol result JSON.
+    description: Path to the patrol result JSON or batch manifest.
     value: ${{ steps.summary.outputs.result-json }}
   summary-file:
     description: Path to the generated PR summary.
@@ -63,10 +69,13 @@ runs:
       env:
         PLAYTEST_MODE: ${{ inputs.mode }}
         PLAYTEST_CONFIG: ${{ inputs.config }}
+        PLAYTEST_LOOP: ${{ inputs.loop }}
+        PLAYTEST_MINUTES: ${{ inputs.until-minutes }}
         PLAYTEST_OUTPUT_ROOT: ${{ inputs.output-dir }}
       run: |
         mkdir -p -- "$PLAYTEST_OUTPUT_ROOT"
         report_dir=$(mktemp -d -- "$PLAYTEST_OUTPUT_ROOT/playtest.XXXXXX")
+        printf 'report-dir=%s\n' "$report_dir" >> "$GITHUB_OUTPUT"
         case "$PLAYTEST_MODE" in
           demo)
             openplaytest demo --out "$report_dir"
@@ -77,7 +86,10 @@ runs:
               exit 1
             fi
             status=0
-            OPENPLAYTEST_OUTPUT_DIR="$report_dir" openplaytest run -- "$PLAYTEST_CONFIG" || status=$?
+            options=()
+            if [[ -n "$PLAYTEST_LOOP" ]]; then options+=("--loop=$PLAYTEST_LOOP"); fi
+            if [[ -n "$PLAYTEST_MINUTES" ]]; then options+=("--until-minutes=$PLAYTEST_MINUTES"); fi
+            OPENPLAYTEST_OUTPUT_DIR="$report_dir" openplaytest run "${options[@]}" -- "$PLAYTEST_CONFIG" || status=$?
             # A patrol with failures exits 1. Its result JSON is required by the summary step.
             if [[ "$status" -gt 1 ]]; then
               exit "$status"
@@ -88,7 +100,6 @@ runs:
             exit 1
             ;;
         esac
-        printf 'report-dir=%s\n' "$report_dir" >> "$GITHUB_OUTPUT"
 
     - name: Scan release guardrails
       id: guardrail
@@ -101,6 +112,7 @@ runs:
 
     - name: Write PR summary
       id: summary
+      if: ${{ !cancelled() && steps.playtest.outputs.report-dir != '' }}
       shell: bash
       env:
         REPORT_DIR: ${{ steps.playtest.outputs.report-dir }}
@@ -111,7 +123,7 @@ runs:
           --out "$PLAYTEST_OUTPUT_ROOT/PR_SUMMARY.md" --append-step-summary
 
     - name: Upload playtest reports
-      if: ${{ inputs.upload-artifact == 'true' }}
+      if: ${{ !cancelled() && inputs.upload-artifact == 'true' && steps.playtest.outputs.report-dir != '' }}
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
       with:
         name: ${{ inputs.artifact-name }}
@@ -119,6 +131,9 @@ runs:
           ${{ steps.playtest.outputs.report-dir }}/**/*.html
           ${{ steps.playtest.outputs.report-dir }}/**/*.md
           ${{ steps.playtest.outputs.report-dir }}/**/*.json
+          ${{ steps.playtest.outputs.report-dir }}/**/*.png
+          ${{ steps.playtest.outputs.report-dir }}/**/*.mp4
+          ${{ steps.playtest.outputs.report-dir }}/**/*.jsonl
           ${{ steps.summary.outputs.summary-file }}
         if-no-files-found: error
 
@@ -155,12 +170,13 @@ runs:
       if: ${{ always() }}
       shell: bash
       env:
+        RUN_OUTCOME: ${{ steps.playtest.outcome }}
         PLAYTEST_PASSED: ${{ steps.summary.outputs.passed }}
         GUARDRAIL_OUTCOME: ${{ steps.guardrail.outcome }}
         SUMMARY_OUTCOME: ${{ steps.summary.outcome }}
       run: |
         passed=true
-        if [[ "$SUMMARY_OUTCOME" != success || "$GUARDRAIL_OUTCOME" == failure || "$PLAYTEST_PASSED" != true ]]; then passed=false; fi
+        if [[ "$RUN_OUTCOME" != success || "$SUMMARY_OUTCOME" != success || "$GUARDRAIL_OUTCOME" == failure || "$PLAYTEST_PASSED" != true ]]; then passed=false; fi
         echo "passed=$passed" >> "$GITHUB_OUTPUT"
         if [[ "$passed" != true ]]; then
           echo '::error::OpenPlaytest quality or guardrail gate failed. See the step summary.'

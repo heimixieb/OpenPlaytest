@@ -80,7 +80,16 @@
 - [x] 发布 Python Fluent SDK、`pytest` fixture 和 `openplaytest init --engine python`。
 - [x] 记录证据闭环和编码智能体的运行、导出、复验流程。新增 60 秒 `uvx` 快速上手和 30 秒 AI Agent 接入提示词，明确平台隔离边界和三级验证矩阵。
 
-## 第 7 阶段（`v0.5.0+`）— 生态扩展与云端运行器
+## 第 7 阶段（v0.5.0–v0.6.0）— 巡检可靠性
+
+- [x] 记录构建摘要，关联多源异常，提供覆盖率诊断与步骤检查点。
+- [x] 支持[按批次续跑](guides/long-patrol.md#批次续跑)、跨轮缺陷汇总及不完整证据拦截。
+- [ ] 在代表性项目中测量超大批次清单写入成本及数小时录像存储占用。
+- [ ] 在真实 GPU 主机验证意外重启后的恢复，并记录运行限制。
+
+[可靠性审查与后续维护清单](RELIABILITY.md)
+
+## 第 8 阶段 — 生态扩展与云端运行器
 
 - [ ] 面向 Unity/UE5 编辑器构建和 Lumine 2 + Wine + DXVK 实测的自托管 Windows/GPU CI 运行器。
 - [ ] 在 Colab L4/A100 实际运行 Lumine 2 Server 与 Xvfb + Wine + DXVK 并完成基准测试。

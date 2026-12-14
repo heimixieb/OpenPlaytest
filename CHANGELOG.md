@@ -4,6 +4,15 @@ All notable changes to **OpenPlaytest** will be documented in this file.
 
 ## [Unreleased]
 
+### v0.6.0 candidate
+
+- Persist semantic snapshot trees for offline comparison, omitting plugin metadata and editable control text.
+
+- Add resumable JSON-backed patrol batches, per-step checkpoints, build and configuration checks, exclusive resume locks and offline HTML, Markdown and JSON overviews.
+- Aggregate final rounds by fingerprint. Keep previous interruptions visible and separate from CI thresholds. The reusable Action accepts `loop` and `until-minutes` and uploads available evidence after a failed gate.
+- Reject contradictory or incomplete outcomes, enforce scoped step quarantine and exclude checkpoints and aborted attempts from trends. Finalize reports after process cleanup.
+- Fix triage regeneration with step data, role-specific agent overrides, configuration validation and missed runner exits. Keep zero mandatory dependencies.
+
 ## [0.5.0] - 2026-12-14
 
 ### Added

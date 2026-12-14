@@ -51,7 +51,20 @@ openplaytest export <run-dir> --format agent-brief 导出证据。
 
 </details>
 
-## v0.5.0 更新亮点
+## v0.6.0 · 连续巡检与续跑
+
+从源码安装后，在仓库根目录试跑两轮。无需游戏进程、显卡或在线服务。
+
+```shell
+openplaytest run examples/configs/long_patrol.toml --loop 2
+openplaytest summarize runs/long-patrol --fail-on P0
+```
+
+第一行输出的 `Batch` 路径指向本次批次清单。同名 HTML 可离线查看各轮证据和重复缺陷。意外中断后，使用 `openplaytest run game.toml --resume <批次清单路径>`，已通过的轮次会跳过，中断轮从头开始。正式失败及结果未定的批次不可续跑。多个批次共用目录时，汇总请指定清单文件。
+
+[续跑条件、CI 门禁与故障恢复](docs/zh-CN/guides/long-patrol.md#批次续跑)
+
+### v0.5.0 更新亮点
 
 - 启动前核对实际安装文件的摘要，在回归报告中对照基线与候选版本。
 - 跨日志与适配器合并 Python 异常堆栈，过滤已知噪声，同一次操作共享录像。

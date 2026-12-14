@@ -264,6 +264,15 @@ class PlaytestConfig:
                     or any(c not in "0123456789abcdefABCDEF" for c in value)
                 ):
                     raise ConfigError("runner.expected_sha256 requires a build_files name and SHA-256 hex digest")
+        if config.brain.kind not in ("scripted", "mcp", "lumine2", "agent"):
+            raise ConfigError("brain.kind must be scripted, mcp, lumine2, or agent")
+        for key in ("client_error_patterns", "server_error_patterns"):
+            patterns = getattr(config.blackbox, key)
+            if len(patterns) > 64:
+                raise ConfigError(f"blackbox.{key} supports up to 64 patterns")
+            for i, pattern in enumerate(patterns):
+                if not compile_patterns([pattern]) or not pattern.strip():
+                    raise ConfigError(f"blackbox.{key}[{i}] has an invalid regular expression (1–1024 characters)")
         for key in ("client_ignore_patterns", "server_ignore_patterns", "server_disconnect_patterns"):
             patterns = getattr(config.blackbox, key)
             if len(compile_patterns(patterns)) != len(patterns) or any(not p.strip() for p in patterns):
@@ -292,6 +301,15 @@ class PlaytestConfig:
             defaults = MultiClientConfig()
             for key, value in values.items():
                 _check_value(f"multi_client.{key}", value, getattr(defaults, key))
+            for i, role in enumerate(values.get("roles", [])):
+                if not isinstance(role, dict):
+                    raise ConfigError(f"multi_client.roles[{i}] must be an object")
+                if role.get("brain_kind", "") not in ("", "scripted", "agent", "lumine2"):
+                    raise ConfigError(f"Invalid multi_client.roles[{i}].brain_kind")
+                overrides = role.get("agent", {})
+                _check_fields(overrides, {f.name for f in fields(AgentConfig)}, f"multi_client.roles[{i}].agent")
+                for key, value in overrides.items():
+                    _check_value(f"agent.{key}", value, getattr(config.agent, key))
             config.multi_client = dict(values)
         return config
 

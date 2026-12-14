@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenPlaytest · Patrol batch</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--bg:#0b1220;--panel:#142033;--ink:#eef4fa;--muted:#a5b8ce;--line:#29394f;--accent:#62e4c5;--warn:#ffcf78;--err:#ff969a}
+[data-theme=light]{color-scheme:light;--bg:#f1f5f9;--panel:white;--ink:#132139;--muted:#465970;--line:#cedbe8;--accent:#00705d;--warn:#965300;--err:#b12438}
+html[lang=en] span[lang=zh],html[lang=zh] span[lang=en]{display:none}
+body{margin:auto;max-width:1120px;padding:24px clamp(14px,4vw,48px) 80px;background:var(--bg);color:var(--ink);font:16px/1.6 system-ui,sans-serif;overflow-wrap:anywhere}
+nav,header,.row{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+nav{justify-content:end}
+button,details,article{background:var(--panel);border:1px solid var(--line);border-radius:12px;color:inherit}
+button,summary{cursor:pointer}
+button{padding:8px 14px;font:inherit}
+button:hover,details[open]{border-color:var(--accent)}
+header{justify-content:space-between;margin:26px 0 32px}
+h1{font-size:clamp(25px,4vw,38px);letter-spacing:-.035em;margin:4px 0}
+.eyebrow{font:bold 13px ui-monospace,monospace;letter-spacing:.13em;color:var(--accent)}
+h2{margin:38px 0 12px;font-size:20px}
+strong{font-size:20px}
+.metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(155px,100%),1fr));gap:12px}
+article{padding:16px}
+article,code,small{color:var(--muted);font-size:14px}
+b{font-variant-numeric:tabular-nums}
+article b{display:block;color:var(--ink);font-size:25px}
+.P0,.bad{color:var(--err)}
+.P1{color:var(--warn)}
+.good,a{color:var(--accent)}
+a{text-underline-offset:4px}
+details{margin:10px 0;padding:0 18px}
+summary{padding:15px 0;font-weight:600}
+.row{border-top:1px solid var(--line);padding:13px 0;font-size:14px}
+.row small{margin-left:auto}
+code{display:block;padding:4px 0}
+</style>
+<nav><button id="lang">中文</button><button id="theme"><span lang="en">Light / Dark</span><span lang="zh">浅色 / 深色</span></button></nav>
+<main><!--BODY--></main>
+<script>
+const root=document.documentElement;
+function set(key,value){
+  if(key==="lang"){root.lang=value==="zh"?"zh":"en";document.querySelector("#lang").textContent=root.lang==="zh"?"English":"中文"}
+  else root.dataset.theme=value==="light"?"light":"dark";
+  try{localStorage.setItem("openplaytest-"+key,value)}catch{}
+}
+for(const key of ["theme","lang"]){
+  let value=key==="lang"?navigator.language.slice(0,2):"dark";
+  try{value=localStorage.getItem("openplaytest-"+key)||value}catch{}
+  set(key,value)
+}
+document.querySelector("#lang").onclick=()=>set("lang",root.lang==="en"?"zh":"en");
+document.querySelector("#theme").onclick=()=>set("theme",root.dataset.theme==="light"?"dark":"light");
+</script>
+</html>

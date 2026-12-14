@@ -35,3 +35,9 @@ OpenPlaytest solves four chronic bottlenecks in game QA automation:
 
 - **Fast Regression Gate (5 min, every PR/fix)**: Run `ScriptedPatrolBrain` or `MCP` via `L2` to deterministically verify login, core HUD/panels, gameplay actions, and kill/relogin save integrity.
 - **Overnight Chaos Exploration (1–3 hours, before release)**: Run `Lumine2Brain` against the sandbox to play from scratch like a real human—hitting unscripted edge cases while `DualSideBlackbox` + `Sentinels` + `RingBufferRecorder` capture every silent exception, dropped RPC, stuck wall, or memory leak automatically.
+
+## 4. Durable patrol batches
+
+The CLI delegates JSON-backed loops to `core.batch`. A single writer holds a local OS lock. Before launch it writes an attempt ID, then replaces the per-run JSON checkpoint and records progress after each completed step. Cleanup and requested human-readable reports precede publication of the final patrol JSON. A crash between that commit and the manifest update can be reconciled without repeating the round.
+
+The `openplaytest.batch/1` manifest stores a configuration digest, measured build metadata, limits, elapsed active time and an ordered attempt history. A round can have several interrupted attempts but only one final result. `core.batch_report` checks the per-run files, groups occurrences by fingerprint and applies the CI gate to each final round. The HTML report uses local relative links. Keep the run directories beside the manifest. No service or database is required.

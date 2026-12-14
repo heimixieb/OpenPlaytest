@@ -48,7 +48,20 @@ Report the RunStatus, artifact paths, and any steps needing manual verification.
 
 </details>
 
-## What's New in v0.5.0
+## v0.6.0 · Resumable patrol batches
+
+After installing from source, try two offline rounds from the repository root. No game, GPU or network service is required.
+
+```shell
+openplaytest run examples/configs/long_patrol.toml --loop 2
+openplaytest summarize runs/long-patrol --fail-on P0
+```
+
+The first line prints the batch manifest. Open the matching HTML file for recurring findings and per-round evidence. After an interruption, use `openplaytest run game.toml --resume <manifest-path>` with your original configuration. It skips completed rounds and restarts the unfinished round. Final failures and inconclusive runs are terminal. When a directory contains multiple batches, pass the manifest to `summarize`.
+
+[Recovery, time budgets and CI gates](docs/guides/long-patrol.md#resume-a-batch)
+
+### What's New in v0.5.0
 
 - Verify installed build digests before startup. Compare baseline and candidate versions in regression reports.
 - Group Python tracebacks across logs and adapters, filter known noise, and share clips within an action.

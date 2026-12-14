@@ -283,6 +283,17 @@ class StepResult:
         return asdict(self)
 
 
+def _ui_evidence(node: dict[str, Any]) -> dict[str, Any]:
+    """Keep fields used by visual diff, omitting plugin metadata and editable values."""
+    keys = ("id", "role", "name", "text", "visible", "enabled", "bounds")
+    item = {key: node[key] for key in keys if key in node}
+    if str(node.get("role", "")).casefold() in {"input", "textbox", "password", "textfield"}:
+        item.pop("text", None)
+    if node.get("children"):
+        item["children"] = [_ui_evidence(child) for child in node["children"]]
+    return item
+
+
 @dataclass(slots=True)
 class PatrolResult:
     """Top-level run summary produced by PatrolOrchestrator."""
@@ -303,6 +314,7 @@ class PatrolResult:
     status: str = ""
     build_meta: dict[str, str] = field(default_factory=dict)
     partial: bool = False
+    project_name: str = ""
 
     def __post_init__(self) -> None:
         if isinstance(self.status, RunStatus):
@@ -340,6 +352,7 @@ class PatrolResult:
             "steps_passed": sum(1 for s in self.steps if s.ok),
             "build_meta": dict(self.build_meta),
             "partial": self.partial,
+            "project_name": self.project_name,
             "steps_total": len(self.steps),
             "findings_unique": len(self.findings),
             "findings_total": sum(f.count for f in self.findings),
@@ -350,6 +363,10 @@ class PatrolResult:
             "telemetry": dict(self.telemetry),
             "report_paths": dict(self.report_paths),
             "snapshots": dict(self.snapshots),
+            "snapshot_ui_trees": {
+                label: [_ui_evidence(node) for node in tree]
+                for label, tree in self.snapshot_ui_trees.items()
+            },
         }
 
 

@@ -101,6 +101,8 @@ def collect_trend(
             data = json.loads(path.read_text(encoding="utf-8"))
             if not isinstance(data, dict):
                 raise ValueError("Expected a JSON object")
+            if data.get("partial") or data.get("status") == "ABORTED":
+                continue
             collections = [
                 data.get("findings") or [],
                 data.get("steps") or data.get("step_results") or [],
@@ -208,6 +210,16 @@ class QuarantineSteps(set[str]):
 
 def load_quarantine(path: str | Path) -> set[str]:
     data = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or not isinstance(data.get("quarantined_steps"), list) or not all(
+        isinstance(name, str) for name in data["quarantined_steps"]
+    ):
+        raise ValueError("Invalid quarantine list")
+    if not isinstance(data.get("details", []), list) or any(
+        not isinstance(step, dict) or any(not isinstance(step.get(k, ""), str)
+                                          for k in ("project", "suite", "name"))
+        for step in data.get("details", [])
+    ):
+        raise ValueError("Invalid quarantine scope")
     scoped = {
         (step["project"], step["suite"], step["name"])
         for step in data.get("details", [])

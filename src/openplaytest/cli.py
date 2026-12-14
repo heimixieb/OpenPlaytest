@@ -115,6 +115,21 @@ def _run(args: argparse.Namespace) -> int:
     minutes = args.until_minutes
     if minutes is not None and (not math.isfinite(minutes) or minutes <= 0):
         raise ValueError("--until-minutes requires a positive finite duration")
+    if args.resume and (args.loop is not None or minutes is not None):
+        raise ValueError("--resume uses the original limits, omit --loop and --until-minutes")
+    if args.resume and not config.report.generate_json:
+        raise ValueError("--resume requires report.generate_json")
+    if config.brain.kind == "mcp":
+        raise ValueError("Use openplaytest mcp --config for an MCP session")
+    if config.report.generate_json and (args.resume or args.loop or minutes):
+        from openplaytest.core.batch import run_batch
+
+        return run_batch(
+            config, config_path=args.config_path, resume=args.resume, quiet=args.quiet,
+            limit=None if args.loop == sys.maxsize else args.loop,
+            seconds=minutes * 60 if minutes else None, formats=list(formats),
+            print_result=_print_summary,
+        )
     deadline = monotonic() + minutes * 60 if minutes else None
     limit = args.loop if args.loop is not None else (None if minutes else 1)
     completed = 0
@@ -839,6 +854,7 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--loop", nargs="?", const=sys.maxsize, type=int, metavar="N",
                      help="Run up to N patrols, or continuously until interrupted or unsuccessful")
     run.add_argument("--until-minutes", type=float, help="Stop starting patrols after this many minutes")
+    run.add_argument("--resume", type=Path, help="Resume an interrupted batch from its manifest")
     run.set_defaults(handler=_run)
 
     init = commands.add_parser("init", help="Create an engine-specific starter project")

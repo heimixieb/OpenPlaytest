@@ -213,6 +213,8 @@ def verify_reproduction(
 ) -> ReproVerifyResult:
     started = monotonic()
     data, result_path = load_patrol_result_json(baseline_target)
+    if data.get("partial") or data.get("status") in ("ABORTED", "INCONCLUSIVE"):
+        raise ValueError("Cannot verify a fix against an incomplete patrol")
     finding = select_target_finding(data, finding_fingerprint)
     result = ReproVerifyResult(
         status=STATUS_INCONCLUSIVE,

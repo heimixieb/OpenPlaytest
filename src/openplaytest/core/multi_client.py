@@ -591,16 +591,12 @@ class MultiClientOrchestrator:
             brain_overrides: dict[str, Any] = {"kind": role.brain_kind or base.brain.kind}
             if role.script_steps is not None:
                 brain_overrides["script_steps"] = role.script_steps
-            if role.agent:
-                agent_config = base.brain.agent
-                brain_overrides["agent"] = (
-                    {**agent_config, **role.agent}
-                    if isinstance(agent_config, dict)
-                    else replace(agent_config, **role.agent)
-                )
+            if brain_overrides["kind"] not in ("agent", "scripted", "lumine2"):
+                raise ValueError("Unsupported stress brain. Use openplaytest mcp for MCP sessions.")
             config = replace(
                 base,
                 brain=replace(base.brain, **brain_overrides),
+                agent=replace(base.agent, **role.agent),
                 runner=replace(
                     base.runner,
                     client_cmd=[_expand(arg, values) for arg in client_cmd],
@@ -614,6 +610,8 @@ class MultiClientOrchestrator:
                 adapter=replace(base.adapter, host="127.0.0.1", port=slot.port, token=token),
                 report=replace(base.report, output_dir=slot.output_dir),
             )
+            if hasattr(base.runner, "_config_dir"):
+                config.runner._config_dir = base.runner._config_dir
             from openplaytest.brains.base import PatrolOrchestrator
             from openplaytest.brains.lumine2 import Lumine2Brain
             from openplaytest.brains.scripted import ScriptedPatrolBrain

@@ -81,6 +81,9 @@ jobs:
               "openplaytest/core/local_http.py",
               "openplaytest/core/path_safety.py",
               "openplaytest/core/telemetry.py",
+              "openplaytest/core/batch.py",
+              "openplaytest/core/batch_report.py",
+              "openplaytest/core/report_assets/batch.html",
               "openplaytest/core/trend.py",
               "openplaytest/core/trend_report.py",
               "openplaytest/core/report_assets/observatory_tokens.css",
@@ -169,6 +172,10 @@ jobs:
             openplaytest validate examples/configs/l2_demo_patrol.toml
           fi
           openplaytest init --engine godot4 --dir "$RUNNER_TEMP/init-smoke" --with-ci
+          if [[ "${{ matrix.python-version }}" != '3.10' ]]; then
+            openplaytest run examples/configs/long_patrol.toml --loop 2 --output-dir "$RUNNER_TEMP/batch"
+            openplaytest summarize "$RUNNER_TEMP/batch" --fail-on P0
+          fi
           openplaytest diff runs runs --fail-on-new P0 --out runs/diff
           test -s runs/diff/diff_report.html
           openplaytest replay runs --dry-run

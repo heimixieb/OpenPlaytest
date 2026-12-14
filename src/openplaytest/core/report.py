@@ -916,14 +916,20 @@ def _markdown_report(result: PatrolResult) -> str:
 
 
 def _atomic_json(path: Path, payload: dict[str, Any]) -> None:
-    """Publish only complete JSON, even when readers poll during a patrol."""
+    _atomic_text(path, _json(payload) + "\n")
+
+
+def _atomic_text(path: Path, content: str) -> None:
+    """Publish complete files even when readers poll during a patrol."""
     stream = tempfile.NamedTemporaryFile(
         mode="w", encoding="utf-8", dir=path.parent, prefix=".patrol-", delete=False
     )
     temp = Path(stream.name)
     try:
         with stream:
-            stream.write(_json(payload) + "\n")
+            stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
         temp.replace(path)
     finally:
         temp.unlink(missing_ok=True)
@@ -951,12 +957,13 @@ class ReportGenerator:
 
         paths = {kind: str(path) for kind, path in files.items()}
         md = _markdown_report(result)
+        if "markdown" in files:
+            _atomic_text(files["markdown"], md)
+        if "html" in files:
+            _atomic_text(files["html"], _html_report(result, output, md))
+        # The final JSON commits the run only after all requested reports exist.
         if "json" in files:
             payload = result.to_dict()
             payload["report_paths"] = {**result.report_paths, **paths}
             _atomic_json(files["json"], payload)
-        if "markdown" in files:
-            files["markdown"].write_text(md, encoding="utf-8")
-        if "html" in files:
-            files["html"].write_text(_html_report(result, output, md), encoding="utf-8")
         return paths

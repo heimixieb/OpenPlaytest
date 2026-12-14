@@ -84,7 +84,7 @@ class PatrolContext:
             steps=list(steps), findings=self.blackbox.findings(),
             telemetry=self.sentinels.telemetry_summary(),
             snapshots=dict(self.snapshots), snapshot_ui_trees=dict(self.snapshot_ui_trees),
-            build_meta=build_meta,
+            build_meta=build_meta, project_name=self.config.project_name,
         )
         if any(self.blackbox.ignored.values()):
             result.telemetry["ignored_events"] = dict(self.blackbox.ignored)
@@ -96,6 +96,8 @@ class PatrolContext:
             if self.run_status in (None, RunStatus.PASS.value):
                 self.run_status = RunStatus.INCONCLUSIVE.value
 
+        if not result.steps and scripted:
+            flag("action_coverage", "No steps executed")
         gaps = self.blackbox.missing_events
         incomplete = self.blackbox.matcher.incomplete_batches
         unread = self.blackbox.unread_bytes
@@ -405,6 +407,9 @@ class PatrolOrchestrator:
         *,
         quiet: bool = False,
         heartbeat_sec: float = 20.0,
+        on_attempt: Callable[[str], None] | None = None,
+        on_checkpoint: Callable[[int], None] | None = None,
+        expected_build: dict[str, str] | None = None,
     ) -> None:
         self.config = config
         self.runner = runner
@@ -414,6 +419,9 @@ class PatrolOrchestrator:
         self.brain = brain
         self.vlm_judge = vlm_judge
         self.quiet = quiet
+        self.on_attempt = on_attempt
+        self.on_checkpoint = on_checkpoint
+        self.expected_build = expected_build
         self.heartbeat_sec = max(1.0, float(heartbeat_sec))
 
     def _emit_progress(self, message: str) -> None:
@@ -437,6 +445,10 @@ class PatrolOrchestrator:
         started_ts = time()
         run_id = datetime.fromtimestamp(started_ts, timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
         output_dir = Path(config.report.output_dir) / run_id
+        if self.brain is None and config.brain.kind not in ("scripted", "lumine2", "agent"):
+            raise ValueError("Unsupported patrol brain. Use openplaytest mcp for MCP sessions.")
+        if self.on_attempt:
+            self.on_attempt(run_id)
         output_dir.mkdir(parents=True)
         brain = self.brain
         if brain is None:
@@ -450,11 +462,13 @@ class PatrolOrchestrator:
         reports = ReportGenerator(config.report)
         try:
             collect_build(config.runner, build_meta)
+            if self.expected_build is not None and build_meta != self.expected_build:
+                raise ValueError("Build changed during batch. Start a new batch.")
         except (ValueError, OSError) as exc:
             failed = PatrolResult(
                 run_id, False, config.adapter.level, brain.name, started_ts, time(), str(output_dir),
                 steps=[StepResult("build_preflight", False, time() - started_ts, str(exc))],
-                build_meta=build_meta,
+                build_meta=build_meta, project_name=config.project_name,
             )
             failed.report_paths = reports.generate(failed, output_dir)
             return failed
@@ -463,8 +477,11 @@ class PatrolOrchestrator:
         if adapter is None:
             adapter = build_adapter(config.adapter, full_config=config, runner=runner)
 
+        result = None
+        publish = False
+        context = None
+        steps: list[StepResult] = []
         try:
-            steps: list[StepResult] = []
             stage = "start_runner"
             stage_started = monotonic()
             startup = {}
@@ -498,6 +515,8 @@ class PatrolOrchestrator:
                 steps.append(step)
                 if config.report.checkpoint_after_step:
                     reports.checkpoint(snapshot())
+                    if self.on_checkpoint:
+                        self.on_checkpoint(len(steps))
                 if not self.quiet:
                     findings = context.blackbox.findings()
                     mark = "PASS" if step.ok else "FAIL"
@@ -565,6 +584,21 @@ class PatrolOrchestrator:
                     hb_thread.join(timeout=0.5)
 
             context.blackbox.step_name = ""
+            stopped = False
+            if stage == brain.name:
+                try:
+                    stopped = runner.is_alive() is False
+                    if stopped:
+                        codes = getattr(runner, "exit_codes", lambda: {})()
+                        detail = f"Runner exited during patrol: {codes}"
+                        steps.append(StepResult("runner_exit", False, 0, detail))
+                        context.blackbox.record_finding(
+                            severity=Severity.P0, category=FindingCategory.CRASH_OR_HANG,
+                            title="Runner exited during patrol", source="runner", message=detail,
+                        )
+                except Exception as exc:
+                    stopped = True
+                    steps.append(StepResult("runner_liveness", False, 0, str(exc)))
             cancelled = context.cancel_event is not None and context.cancel_event.is_set()
             aborted = cancelled or (context.run_status or "").upper() == RunStatus.ABORTED.value
             if stage not in ("start_runner", "connect_adapter"):
@@ -577,7 +611,7 @@ class PatrolOrchestrator:
                 and config.blackbox.relogin_deadlock_check
                 and not context.relogin_verified
                 and not context.disconnected
-                and not aborted
+                and not aborted and not stopped
             ):
                 stage_started = monotonic()
                 try:
@@ -625,23 +659,44 @@ class PatrolOrchestrator:
                 explicit = RunStatus.PASS.value if base_ok else RunStatus.FAIL.value
             result.status = explicit
             result.ok = explicit == RunStatus.PASS.value
-            result.report_paths = reports.generate(result, output_dir)
+            publish = True
             return result
+        except KeyboardInterrupt:
+            if self.on_attempt:
+                if context is not None:
+                    with suppress(Exception):
+                        context.drain_logs()
+                    with suppress(Exception):
+                        context.blackbox.finish_logs()
+                        context._attach_pending()
+                    result = context.snapshot(run_id, brain.name, started_ts, steps, build_meta)
+                else:
+                    result = PatrolResult(
+                        run_id, False, config.adapter.level, brain.name, started_ts, time(),
+                        str(output_dir), build_meta=build_meta, project_name=config.project_name,
+                    )
+                result.status = RunStatus.ABORTED.value
+                result.ok = False
+                publish = True
+            raise
         finally:
-            cleanup_failed = False
-            if "context" in locals():
-                context.blackbox.close()
-            for name, cleanup in (("adapter.close", adapter.close), ("runner.stop", runner.stop)):
+            cleanups = [("adapter.close", adapter.close), ("runner.stop", runner.stop)]
+            if context is not None:
+                cleanups.insert(0, ("blackbox.close", context.blackbox.close))
+            for name, cleanup in cleanups:
                 try:
                     cleanup()
                 except Exception as exc:
-                    cleanup_failed = True
-                    # Cleanup diagnostics must not replace the generated patrol result.
-                    if 'result' in locals():
-                        result.steps.append(StepResult(name, False, 0.0, f"{type(exc).__name__}: {exc}", data={"diagnostic_error": True}))
-            if cleanup_failed and 'result' in locals() and result.report_paths:
-                with suppress(Exception):
-                    result.report_paths = ReportGenerator(config.report).generate(result, output_dir)
+                    if result is not None:
+                        result.steps.append(StepResult(
+                            name, False, 0.0, f"{type(exc).__name__}: {exc}",
+                            data={"diagnostic_error": True},
+                        ))
+                        if result.status != RunStatus.FAIL:
+                            result.status = RunStatus.INCONCLUSIVE.value
+                            result.ok = False
+            if publish and result is not None:
+                result.report_paths = reports.generate(result, output_dir)
 
     def _build_context(
         self, runner: DisplayRunner, adapter: GameAdapter, output_dir: Path,

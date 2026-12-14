@@ -77,7 +77,14 @@
 - [x] Ship the Python Fluent SDK, `pytest` fixture, and `openplaytest init --engine python`.
 - [x] Document the evidence loop and the Coding Agent run/export/repro-verify workflow. Add the 60-second `uvx` quickstart and 30-second AI Agent Setup Prompt. Publish the platform isolation boundaries and three-tier verification matrix.
 
-## Phase 7 — Future Ecosystem & Cloud Runners (`v0.5.0+`)
+## Phase 7 — Reliable patrols (v0.5.0–v0.6.0)
+
+- [x] Add build digests, correlated error evidence, coverage diagnostics and step checkpoints.
+- [x] Add [batch recovery](guides/long-patrol.md#resume-a-batch), cross-round reports and CI checks for incomplete evidence.
+- [ ] Measure very large manifest write costs and multi-hour clip storage in representative projects.
+- [ ] Verify unexpected host restarts on real GPU runners and publish operating limits.
+
+## Phase 8 — Future Ecosystem & Cloud Runners
 
 - [ ] Self-hosted Windows/GPU CI runners for Unity/UE5 editor builds and live Lumine 2 + Wine + DXVK benchmarks.
 - [ ] Live Colab L4/A100 benchmark running Lumine 2 Server with Xvfb + Wine + DXVK.

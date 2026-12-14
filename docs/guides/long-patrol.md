@@ -83,3 +83,23 @@ Repeat `--set` for dotted keys. Values parse as JSON first, falling back to text
 Run `doctor --wine` inside the target runtime to check Linux, display connectivity, Wine and optional tools. `--colab` additionally requires access to an NVIDIA GPU. DLL and manifest presence cannot confirm successful rendering.
 
 Release scans are strict by default. Use `--binary-fallback` only for expected text files that fail decoding or contain binary controls. It searches bounded chunks for built-in markers and records `binary_scanned_files`. It cannot decrypt code or verify the absence of encrypted test hooks. Unverifiable extra regular expressions still fail the scan.
+
+## Resume a batch
+
+With JSON reporting enabled, `--loop` and `--until-minutes` automatically save checkpoints and print a manifest path before starting the first round. A plain single run keeps its existing output layout. Disabling JSON leaves loop execution available without recovery.
+
+```shell
+openplaytest run game.toml --loop 100 --output-dir runs/night
+# After interruption, use the actual path printed by the first command.
+openplaytest run game.toml --resume runs/night/batch-<id>.json
+openplaytest summarize runs/night/batch-<id>.json --fail-on P1 --out runs/night/CI.md
+```
+
+Replace `<id>` before running the commands. For an eight-hour budget use `--until-minutes 480`. With both limits set, the first limit reached stops new rounds. The current round may finish. Time spent offline is excluded. A hard kill can lose elapsed time since the last saved checkpoint. An unbounded loop has no normal completion until a limit is specified at creation.
+
+- Resume from the same working directory and configuration directory. Repeat any behavioral overrides, including `--set`, `--env` and `--skip-relogin`. Do not repeat the limits. The manifest directory and saved export formats are reused. Only one process may own a batch. The empty lock file may remain after exit.
+- Configure `runner.build_files` for binaries and assets that must stay identical. Unlisted files are not measured. A changed digest, public build label or configuration fingerprint requires a new batch. Credentials can be rotated. Keep public project names and build labels free of sensitive data.
+- Ctrl+C returns 130. A hard stop can leave a RUNNING attempt or a partial checkpoint. Resume reconciles the latest committed result before starting a new attempt. It never replays a completed round. The interrupted round starts at step one with a fresh run ID. Prepare resettable test accounts and game state. External side effects and save files are not rolled back.
+- FAIL and final INCONCLUSIVE stop the batch. Resolve the cause and start a new batch. Missing or malformed completed evidence also blocks resume. If a time budget expires with an incomplete round, start a new batch.
+- Snapshot JSON includes UI labels and structure. Review logs, screenshots and labels before sharing. Keep the entire output directory together. The manifest is the recovery input. Its sibling `.html`, `.md` and `.summary.json` files are derived views. Counts in the overview include occurrences, while each fingerprint appears once. Prior interrupted attempts are shown separately. A live or unfinished batch never passes.
+- `summarize` reads each final result again. It returns 0 on success, 1 on gate failure and 2 for unreadable input. The threshold applies to every completed round, including early rounds. Batch failures cannot be quarantined. In the reusable Action, set `loop` or `until-minutes` under `with` in run mode. The Action uploads available evidence after a failed gate when enabled. Use a dedicated output directory per batch and review its contents before sharing.

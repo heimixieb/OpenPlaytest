@@ -188,6 +188,8 @@ def triage_run(
     update_report: bool = False,
 ) -> dict[str, Any]:
     data, result_path = load_patrol_result_json(target)
+    if update_report and (data.get("partial") or "slots" in data):
+        raise ValueError("Only finalized patrol reports can be updated")
     findings = data.get("findings", [])
     results = triage_findings(findings, cfg=cfg, client=client, base_dir=result_path.parent)
     items = [result.to_dict() for result in results]
@@ -213,11 +215,11 @@ def triage_run(
     markdown_path = dest / "TRIAGE_REPORT.md"
     report_paths = {"json": str(json_path), "markdown": str(markdown_path)}
     if update_report and ok:
-        result_path.write_text(
-            json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-        )
-        report_paths["patrol_result"] = str(result_path)
+        from openplaytest.core.report import _atomic_json
+
         rendered = _rerender_patrol_report(data, result_path.parent)
+        _atomic_json(result_path, data)
+        report_paths["patrol_result"] = str(result_path)
         report_paths.update(rendered)
     if out_dir is not None:
         patrol_path = dest / "patrol_result.json"
@@ -265,7 +267,9 @@ def _rerender_patrol_report(data: dict[str, Any], out_dir: Path) -> dict[str, st
             ok=bool(step.get("ok", False)),
             elapsed_sec=float(step.get("elapsed_sec", 0.0)),
             detail=str(step.get("detail", "")),
-            meta=dict(step.get("meta") or {}),
+            data=dict(step.get("data") or step.get("meta") or {}),
+            screenshot_path=step.get("screenshot_path"),
+            soft_failed=bool(step.get("soft_failed")),
         )
         for step in data.get("steps", [])
         if isinstance(step, dict)
@@ -310,6 +314,10 @@ def _rerender_patrol_report(data: dict[str, Any], out_dir: Path) -> dict[str, st
         run_id=str(data.get("run_id", "")),
         ok=bool(data.get("ok", False)),
         adapter_level=adapter_level,
+        status=data.get("status") or "",
+        project_name=str(data.get("project_name", "")),
+        build_meta=dict(data.get("build_meta") or {}),
+        partial=bool(data.get("partial")),
         brain_name=str(data.get("brain_name", "")),
         started_ts=float(data.get("started_ts", 0.0)),
         finished_ts=float(data.get("finished_ts", 0.0)),
@@ -319,6 +327,7 @@ def _rerender_patrol_report(data: dict[str, Any], out_dir: Path) -> dict[str, st
         telemetry=dict(data.get("telemetry") or {}),
         report_paths=dict(data.get("report_paths") or {}),
         snapshots=dict(data.get("snapshots") or {}),
+        snapshot_ui_trees=dict(data.get("snapshot_ui_trees") or {}),
     )
     gen = ReportGenerator(
         ReportConfig(generate_json=False, generate_markdown=True, generate_html=True)

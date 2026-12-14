@@ -10,7 +10,7 @@ from inspect import Parameter, signature
 from pathlib import Path
 from typing import Any
 
-from openplaytest.ci_summary import load_patrol_result_json
+from openplaytest.ci_summary import incomplete_reason, load_patrol_result_json
 from openplaytest.core.trend import QuarantineSteps, run_step_scope
 from openplaytest.core.visual_diff import (
     IgnoreRegion,
@@ -95,6 +95,7 @@ class RunDiffResult:
     allow_external_snapshots: bool = False
     baseline_build: dict[str, str] = field(default_factory=dict)
     candidate_build: dict[str, str] = field(default_factory=dict)
+    incomplete: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -369,6 +370,14 @@ def compare_run_dicts(
         elif label not in after_trees:
             entry["status"] = "removed"
         diff.ui_diffs.append(entry)
+    for label, run in (("baseline", baseline), ("candidate", candidate)):
+        # In-memory visual comparisons may supply snapshots alone. Files and
+        # explicit patrol outcomes must always pass the evidence checks.
+        if {"status", "ok", "slots", "run_id"} & run.keys():
+            if reason := incomplete_reason(run):
+                diff.incomplete.append(f"{label}: {reason}")
+    if str(candidate.get("status", "")).upper() == "FAIL":
+        diff.incomplete.append("candidate: run status FAIL")
     diff.passed, diff.verdict = evaluate_diff_gate(diff, fail_on_new)
     return diff
 
@@ -423,6 +432,8 @@ def evaluate_diff_gate(diff: RunDiffResult, fail_on_new: str = "P0") -> tuple[bo
     if threshold != "NONE" and threshold not in _SEVERITY_ORDER:
         raise ValueError(f"Invalid fail-on-new value {fail_on_new!r}. Expected NONE, P0, P1, or P2.")
 
+    if diff.incomplete:
+        return False, "Diff gate failed: " + ", ".join(diff.incomplete)
     reasons = []
     options = f"--fail-on-new {threshold}"
     if threshold != "NONE":
