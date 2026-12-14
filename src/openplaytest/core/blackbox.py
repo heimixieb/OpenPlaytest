@@ -315,6 +315,14 @@ class _Trace:
         return self.event
 
 
+@dataclass(slots=True)
+class _Unpaired:
+    channel: str
+    first: float
+    last: float
+    count: int
+
+
 class DualSideBlackbox:
     def __init__(
         self,
@@ -336,7 +344,7 @@ class DualSideBlackbox:
         self.unread_bytes = 0
         self._last_seq: dict[str, int] = {}
         self._pending: dict[str, _Trace] = {}
-        self._paired: dict[str, deque[tuple[str, float]]] = {}
+        self._paired: dict[str, deque[_Unpaired]] = {}
         self.step_name = ""
         self._tails = {
             source: _LogTail(Path(path), _compile_patterns(patterns))
@@ -558,7 +566,36 @@ class DualSideBlackbox:
             client_context=client_context,
             server_context=server_context,
             signature=signature, channel=channel, count=event.count, first_ts=event.first_ts,
+            event_samples=event.samples,
         )
+
+    def _unmatched_count(self, key: str, channel: str, first: float, last: float, count: int) -> int:
+        """Pair only observations whose entire time range fits in the correlation window."""
+        window = self.cfg.cross_source_window_sec
+        if not window or last - first > window:
+            return count
+        pending = self._paired.setdefault(key, deque(maxlen=128))
+        for other in pending:
+            if other.channel == channel or max(last, other.last) - min(first, other.first) > window:
+                continue
+            paired = min(count, other.count)
+            count -= paired
+            other.count -= paired
+            if not count:
+                break
+        while pending and not pending[0].count:
+            pending.popleft()
+        if count:
+            # Compact dense bursts without expanding a plugin count into individual records.
+            if pending and pending[-1].count and pending[-1].channel == channel:
+                tail = pending[-1]
+                start, end = min(first, tail.first), max(last, tail.last)
+                if end - start <= window / 32:
+                    tail.first, tail.last = start, end
+                    tail.count += count
+                    return count
+            pending.append(_Unpaired(channel, first, last, count))
+        return count
 
     def record_finding(
         self,
@@ -579,6 +616,7 @@ class DualSideBlackbox:
         channel: str = "",
         count: int = 1,
         first_ts: float | None = None,
+        event_samples: tuple[str, ...] = (),
     ) -> Finding:
         seen_ts = time.time() if ts is None else ts
         key = signature or message
@@ -587,15 +625,8 @@ class DualSideBlackbox:
         fingerprint = normalize_fingerprint(source, category, key)
         first = min(first_ts, seen_ts) if first_ts is not None else seen_ts
         increment = count
-        if signature and channel and self.cfg.cross_source_window_sec and count == 1:
-            unmatched = self._paired.setdefault(fingerprint, deque(maxlen=128))
-            for other in unmatched:
-                if other[0] != channel and abs(seen_ts - other[1]) <= self.cfg.cross_source_window_sec:
-                    unmatched.remove(other)
-                    increment = 0
-                    break
-            else:
-                unmatched.append((channel, seen_ts))
+        if signature and channel:
+            increment = self._unmatched_count(fingerprint, channel, first, seen_ts, count)
         limit = max(0, self.cfg.max_context_lines)
         if client_context is None:
             client_context = self.recent_context("client", seen_ts)
@@ -627,12 +658,15 @@ class DualSideBlackbox:
             if name not in sources:
                 sources.append(name)
             if increment != count:
-                finding.meta["paired_events"] = finding.meta.get("paired_events", 0) + 1
-            if signature or (self.cfg.normalize_resource_paths and key != message):
+                finding.meta["paired_events"] = finding.meta.get("paired_events", 0) + count - increment
+            if event_samples or signature or (self.cfg.normalize_resource_paths and key != message):
                 samples = finding.meta.setdefault("samples", [])
-                sample = _sample(message, self.cfg.max_sample_message_chars)
-                if len(samples) < 3 and sample not in samples:
-                    samples.append(sample)
+                for example in (message, *event_samples):
+                    if len(samples) >= 3:
+                        break
+                    sample = _sample(example, self.cfg.max_sample_message_chars)
+                    if sample not in samples:
+                        samples.append(sample)
         if seen_ts == finding.last_seen_ts:
             finding.client_context = client_context or finding.client_context
             finding.server_context = server_context or finding.server_context

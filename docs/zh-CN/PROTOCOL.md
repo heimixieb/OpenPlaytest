@@ -61,11 +61,14 @@
 {
   "errors": [
     {"ts": 1620000005.2, "source": "client", "level": "ERROR", "message": "KeyError: journal",
-     "stack": "  File \"menu.py\", line 83, in show", "first_ts": 1620000000.1, "count": 877}
+     "stack": "  File \"menu.py\", line 83, in show", "first_ts": 1620000000.1, "count": 877,
+     "samples": ["KeyError: red", "KeyError: blue"]}
   ],
   "dropped_error_count": 2
 }
 ```
+
+可选的 `samples` 最多保留同一签名下的三个字符串样本，不额外增加次数。整批事件与对应日志的时间跨度在配置窗口内时，框架按实际次数配对。跨度超过窗口的批次独立计数。
 
 `ts` 为末次发生时间，使用 Unix 秒。`count` 是上一次读取后新增的次数，必须是正整数。建议在写入传输缓冲区前按签名计数，每个签名只保留有限样本。未聚合的事件可按来源提供连续递增的整数 `seq`，框架由相邻记录识别缺口。若首批已丢记录，可在首条保留事件上填入增量 `dropped_before`。`dropped_error_count` 是本轮累计丢失数，也可由 `get_state.extra` 上报。框架取累计上报数和推断缺失数中的较大值，避免重复计数。旧插件未提供这些字段时，框架无法自动识别上游丢失。
 

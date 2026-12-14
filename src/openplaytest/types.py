@@ -206,8 +206,14 @@ class LogEvent:
     first_ts: float | None = None
     seq: int | None = None
     dropped_before: int = 0
+    samples: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
+        if not isinstance(self.samples, (tuple, list)) or len(self.samples) > 3 or not all(
+            isinstance(sample, str) for sample in self.samples
+        ):
+            raise ValueError("LogEvent.samples must contain at most three strings")
+        self.samples = tuple(self.samples)
         if type(self.count) is not int or self.count < 1:
             raise ValueError("LogEvent.count must be a positive integer")
         for value in (self.dropped_before, self.seq if self.seq is not None else 0):

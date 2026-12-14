@@ -93,6 +93,32 @@ def test_timestamped_trace_pairs_with_adapter_and_ignored_root_is_suppressed(tmp
         box.close()
 
 
+@pytest.mark.parametrize("adapter_first", [True, False])
+def test_dense_trace_burst_pairs_by_count_in_either_order(adapter_first):
+    box = DualSideBlackbox(BlackboxConfig(cross_source_window_sec=1.0))
+    trace = 'Traceback (most recent call last):\n  File "menu.py", line 9, in show\nKeyError: '
+    samples = [trace + key for key in ("red", "blue", "green")]
+    batch = LogEvent(10.2, "client", "ERROR", samples[0], first_ts=10, count=877, samples=samples)
+    try:
+        if adapter_first:
+            box.ingest_event(batch)
+        for i in range(880):
+            box._record_event(LogEvent(10 + i / 5000, "client", "ERROR", samples[0]))
+        if not adapter_first:
+            box.ingest_event(batch)
+        finding, = box.findings()
+        assert finding.count == 880
+        assert finding.meta["samples"] == samples
+        assert finding.meta["paired_events"] == 877
+        # Long batches have no individual timestamps and cannot safely be paired.
+        box.ingest_event(LogEvent(10.2, "client", "ERROR", samples[0], first_ts=5, count=100))
+        assert finding.count == 980
+        with pytest.raises(ValueError, match="samples"):
+            LogEvent(1, "client", "ERROR", "bad", samples=["bad"] * 4)
+    finally:
+        box.close()
+
+
 def test_group_paths_protect_fatal_and_keep_samples(tmp_path):
     cfg = BlackboxConfig(normalize_resource_paths=True, server_ignore_patterns=["noise"])
     server = tmp_path / "server.log"
