@@ -17,13 +17,13 @@ from pathlib import Path
 from openplaytest.brains.base import PatrolOrchestrator
 from openplaytest.ci_summary import incomplete_reason, load_patrol_result_json
 from openplaytest.config import PlaytestConfig
+from openplaytest.core.batch_store import SCHEMA, BatchStore
 from openplaytest.core.build_info import collect_build
 from openplaytest.core.exporter import EXPORT_FORMATS, export_run
 from openplaytest.core.path_safety import is_reparse_or_symlink, resolve_within_root
-from openplaytest.core.report import _atomic_json, _atomic_text
+from openplaytest.core.report import _atomic_text
 from openplaytest.types import PatrolResult
 
-SCHEMA = "openplaytest.batch/1"
 TERMINAL = {"FAIL", "INCONCLUSIVE", "PASS"}
 RUN_ID = re.compile(r"[0-9]{8}T[0-9]{12}Z")
 
@@ -76,9 +76,10 @@ def reached_limit(batch: dict) -> bool:
 
 
 def load_batch(path: Path) -> dict:
-    if is_reparse_or_symlink(path):
-        raise ValueError("Batch manifest must not be a link")
-    data = json.loads(path.read_text(encoding="utf-8"))
+    return _validate_batch(BatchStore(path).read())
+
+
+def _validate_batch(data: dict) -> dict:
     try:
         if data["schema"] != SCHEMA or not isinstance(data["attempts"], list):
             raise ValueError("Unsupported batch manifest")
@@ -243,8 +244,9 @@ def run_batch(
     collect_build(cfg.runner, build)
     signature = _signature(cfg)
     with batch_lock(path):
+        store = BatchStore(path)
         if resume:
-            batch = load_batch(path)
+            batch = _validate_batch(store.read())
             if batch["status"] in TERMINAL:
                 raise ValueError("Batch already finalized. Start a new batch.")
             if signature != batch["config_sha256"] or build != batch["build_meta"]:
@@ -278,7 +280,19 @@ def run_batch(
 
         def save() -> None:
             batch["elapsed_sec"] = prior + time.monotonic() - start
-            _atomic_json(path, batch)
+            store.checkpoint(batch)
+
+        def finish() -> None:
+            # Freeze active time before rendering so all views agree. A failed
+            # overview must leave a passing batch resumable, but a terminal
+            # failure must stay committed even if rendering fails.
+            batch["elapsed_sec"] = prior + time.monotonic() - start
+            if batch["status"] == "PASS":
+                write_reports(path, final=batch)
+                store.finish(batch)
+            else:
+                store.finish(batch)
+                write_reports(path)
 
         def begin(rid: str) -> None:
             batch["status"] = "RUNNING"
@@ -335,15 +349,7 @@ def run_batch(
                 _record(batch, row, evidence(path, row, build), type(exc).__name__)
             if batch["status"] == "RUNNING":
                 batch["status"] = "ABORTED"
-            save()
-            write_reports(path)
+            finish()
             raise
-        # A missing overview must never leave a passing manifest. In that case
-        # resume rebuilds the overview without running a committed patrol twice.
-        if batch["status"] == "PASS":
-            write_reports(path, final=batch)
-            save()
-        else:
-            save()
-            write_reports(path)
+        finish()
         return 0 if batch["status"] == "PASS" else 1

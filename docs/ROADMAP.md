@@ -81,7 +81,8 @@
 
 - [x] Add build digests, correlated error evidence, coverage diagnostics and step checkpoints.
 - [x] Add [batch recovery](guides/long-patrol.md#resume-a-batch), cross-round reports and CI checks for incomplete evidence.
-- [ ] Measure very large manifest write costs and multi-hour clip storage in representative projects.
+- [x] Bound live checkpoint writes and [benchmark 10,000 synthetic attempts](guides/long-patrol.md#measure-checkpoint-writes-and-clip-storage). Provide a read-only clip storage measurement tool.
+- [ ] Measure multi-hour clip storage and end-to-end checkpoint overhead in representative game projects.
 - [ ] Verify unexpected host restarts on real GPU runners and publish operating limits.
 
 ## Phase 8 — Future Ecosystem & Cloud Runners

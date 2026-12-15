@@ -62,7 +62,7 @@ openplaytest summarize runs/long-patrol --fail-on P0
 
 第一行输出的 `Batch` 路径指向本次批次清单。同名 HTML 可离线查看各轮证据和重复缺陷。意外中断后，使用 `openplaytest run game.toml --resume <批次清单路径>`，已通过的轮次会跳过，中断轮从头开始。正式失败及结果未定的批次不可续跑。多个批次共用目录时，汇总请指定清单文件。
 
-[续跑条件、CI 门禁与故障恢复](docs/zh-CN/guides/long-patrol.md#批次续跑)
+批次收尾前请保留整个输出目录，包括可能出现的 `.history` 文件夹。[续跑条件与 CI 门禁](docs/zh-CN/guides/long-patrol.md#批次续跑) · [测量检查点写入和录像占用](docs/zh-CN/guides/long-patrol.md#测量检查点写入和录像占用)
 
 ### v0.5.0 更新亮点
 

@@ -103,3 +103,38 @@ Replace `<id>` before running the commands. For an eight-hour budget use `--unti
 - FAIL and final INCONCLUSIVE stop the batch. Resolve the cause and start a new batch. Missing or malformed completed evidence also blocks resume. If a time budget expires with an incomplete round, start a new batch.
 - Snapshot JSON includes UI labels and structure. Review logs, screenshots and labels before sharing. Keep the entire output directory together. The manifest is the recovery input. Its sibling `.html`, `.md` and `.summary.json` files are derived views. Counts in the overview include occurrences, while each fingerprint appears once. Prior interrupted attempts are shown separately. A live or unfinished batch never passes.
 - `summarize` reads each final result again. It returns 0 on success, 1 on gate failure and 2 for unreadable input. The threshold applies to every completed round, including early rounds. Batch failures cannot be quarantined. In the reusable Action, set `loop` or `until-minutes` under `with` in run mode. The Action uploads available evidence after a failed gate when enabled. Use a dedicated output directory per batch and review its contents before sharing.
+
+## Migrate name-only step quarantine lists
+
+For individual patrols, `summarize` and `diff` display a `Legacy quarantine` warning in the terminal and report when `--quarantine` contains names that still match across all projects and suites. In mixed files, names with project and suite details retain their scope. Batch summaries reject quarantine lists.
+
+Use a distinct `project_name` for each project. Collect fresh results and export to a new file.
+
+```shell
+openplaytest trend runs/night --last 100 --export-quarantine scoped.json
+```
+
+Review the `project`, `suite`, `name` and failure rates in `details` before switching CI to the new file.
+
+## Measure checkpoint writes and clip storage
+
+Keep `batch-<id>.history/` beside the manifest if present. After 32 attempts (including retries), the live manifest retains only the latest attempts and points to earlier pages. Use `summarize` or `openplaytest.core.batch.load_batch(path)` to read all attempts. A missing or damaged referenced page blocks recovery and CI. Restore the original directory before retrying. A clean shutdown writes the complete v1 manifest, including after Ctrl+C if the final write succeeds. Older readers can use this complete manifest.
+
+Select an existing directory on the target volume. Both commands print JSON. Replace `<id>` with the printed batch ID.
+
+```shell
+openplaytest measure writes --directory runs --rounds 100 1000 10000 --samples 11
+openplaytest measure clips runs/night/batch-<id>.json
+```
+
+`writes` uses a temporary directory inside an existing directory. It alternates full and paged writes of identical synthetic progress, including flush, file sync and replacement. It checks both reads and compares the final manifest byte for byte. One Windows run with Python 3.15.0 gave these steady-state medians.
+
+| Attempts | Full write | Live checkpoint | Full median | Live median |
+| ---: | ---: | ---: | ---: | ---: |
+| 100 | 19,547 B | 1,422 B | 2.720 ms | 2.353 ms |
+| 1,000 | 191,451 B | 2,194 B | 4.300 ms | 2.145 ms |
+| 10,000 | 1,919,455 B | 3,742 B | 23.121 ms | 1.745 ms |
+
+A page rollover costs an extra atomic write every 32 attempts. The 10,000-attempt sample had 312 history pages totaling 1,210,015 bytes. Creating the entire history at once took 806 ms and publishing the full snapshot with cleanup took 194 ms. Regular runs spread page creation across the batch. These measurements cover manifest I/O only. Per-run checkpoints, evidence checks, report generation and gameplay have separate costs. Results vary with filesystem and workload.
+
+`clips` reads the manifest and per-run evidence, then totals logical file sizes in each attempt's `clips/<label>/` once, even when multiple findings share a clip. It reports video, keyframes, replay actions, metadata, other files and the subset from interrupted attempts. Leftover encoder staging files count as other files. Links are rejected. The hourly rate uses saved active time. For capacity planning, measure after a representative multi-hour session with your actual capture settings and check the video count. A short synthetic run can produce only keyframes and replay data. Reports, logs, filesystem overhead and other directories are excluded.

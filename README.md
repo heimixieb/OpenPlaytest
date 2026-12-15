@@ -59,7 +59,7 @@ openplaytest summarize runs/long-patrol --fail-on P0
 
 The first line prints the batch manifest. Open the matching HTML file for recurring findings and per-round evidence. After an interruption, use `openplaytest run game.toml --resume <manifest-path>` with your original configuration. It skips completed rounds and restarts the unfinished round. Final failures and inconclusive runs are terminal. When a directory contains multiple batches, pass the manifest to `summarize`.
 
-[Recovery, time budgets and CI gates](docs/guides/long-patrol.md#resume-a-batch)
+Keep the entire output directory, including any `.history` folder, until the batch has finished. [Recovery and CI gates](docs/guides/long-patrol.md#resume-a-batch) · [Measure checkpoint writes and clip storage](docs/guides/long-patrol.md#measure-checkpoint-writes-and-clip-storage)
 
 ### What's New in v0.5.0
 

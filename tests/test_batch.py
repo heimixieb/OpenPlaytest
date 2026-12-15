@@ -181,6 +181,113 @@ sys.exit(main(sys.argv[1:]))
     assert report["recovered"] == 1 and report["passed"]
 
 
+def test_process_death_after_first_paged_checkpoint(game, tmp_path):
+    from openplaytest.core.batch_store import _PAGE_SIZE
+
+    stop_at = _PAGE_SIZE + 1
+    code = """
+import os, sys
+from openplaytest.cli import main
+from openplaytest.core.batch_store import BatchStore
+original = BatchStore.checkpoint
+def stop(self, data):
+    original(self, data)
+    if len(data["attempts"]) == int(sys.argv[1]) and data["attempts"][-1]["steps"] == 1:
+        os._exit(38)
+BatchStore.checkpoint = stop
+sys.exit(main(sys.argv[2:]))
+"""
+    env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src"))
+    cmd = [sys.executable, "-c", code, str(stop_at), *game, "--loop", str(stop_at)]
+    assert subprocess.run(cmd, env=env, timeout=60).returncode == 38
+    path = manifest(tmp_path)
+    header = read(path)
+    assert header["history_count"] == _PAGE_SIZE
+    assert len(header["attempts"]) == 1 and header["attempts"][0]["steps"] == 1
+    assert main(["summarize", str(tmp_path)]) == 1
+    first = batch.load_batch(path)["attempts"][0]
+    result = tmp_path / first["run_id"] / "patrol_result.json"
+    previous = result.read_bytes()
+    resume = [*game, "--resume", str(path)]
+    page = path.with_suffix(".history") / (header["history"] + ".json")
+    original = page.read_bytes()
+    assert b"secret" not in original
+    page.write_bytes(original + b" ")
+    assert main(resume) == 1
+    page.write_bytes(original)
+    result.write_bytes(b"{}")
+    assert main(resume) == 1
+    result.write_bytes(previous)
+    assert main(resume) == 0
+    assert result.read_bytes() == previous
+    assert not path.with_suffix(".history").exists()
+    final = read(path)
+    assert final["schema"] == batch.SCHEMA and final["completed"] == stop_at
+    assert final["elapsed_sec"] == read(path.with_suffix(".summary.json"))["elapsed_sec"]
+    assert len(final["attempts"]) == stop_at + 1
+    assert [r["status"] for r in final["attempts"][-2:]] == ["ABORTED", "PASS"]
+    assert summarize_batch(path)["recovered"] == 1
+
+
+def test_measure_checkpoint_sizes_on_both_sides_of_rollover(tmp_path, capsys):
+    from openplaytest.core.batch_store import _PAGE_SIZE
+
+    args = ["measure", "writes", "--directory", str(tmp_path), "--samples", "1", "--rounds"]
+    assert main([*args, str(_PAGE_SIZE), str(_PAGE_SIZE + 1)]) == 0
+    small, large = json.loads(capsys.readouterr().out)["writes"]
+    assert small["checkpoint_bytes"] == small["full_bytes"]
+    assert large["history_pages"] == 1 and large["history_bytes"] > 0
+    assert large["checkpoint_bytes"] < large["full_bytes"]
+    assert main([*args, "0"]) == 1
+    assert "positive" in capsys.readouterr().err
+    assert not list(tmp_path.iterdir())
+
+
+def test_measure_clip_storage_includes_interrupted_attempts(game, tmp_path, capsys):
+    path = interrupt(game, tmp_path)
+    assert main([*game, "--resume", str(path)]) == 0
+    snapshot = path.read_bytes()
+    interrupted, first, _ = read(path)["attempts"]
+    old = tmp_path / interrupted["run_id"] / "clips" / "old"
+    current = tmp_path / first["run_id"] / "clips" / "shared"
+    for folder in (old, current):
+        folder.mkdir(parents=True)
+        (folder / "keyframe.png").write_bytes(b"abc")
+        (folder / "clip_manifest.json").write_bytes(b"{}")
+        (folder / "repro.jsonl").write_bytes(b"")
+    (current / "replay.mp4").write_bytes(b"1234")
+    (old / "staging").mkdir()
+    (old / "staging" / "replay.mp4").write_bytes(b"incomplete")
+    other = tmp_path / "other" / "clips" / "unrelated"
+    other.mkdir(parents=True)
+    (other / "replay.mp4").write_bytes(b"ignore")
+    capsys.readouterr()
+    assert main(["measure", "clips", str(path)]) == 0
+    usage = json.loads(capsys.readouterr().out)
+    assert usage["files"] == 8
+    assert usage["total_bytes"] == 24 and usage["interrupted_bytes"] == 15
+    assert usage["bytes_by_type"]["other"] == 10
+    assert usage["clip_directories"] == 2 and usage["videos"] == 1
+    assert usage["bytes_by_type"]["keyframes"] == 6
+    assert usage["bytes_per_active_hour"] == round(24 * 3600 / usage["elapsed_sec"])
+    assert path.read_bytes() == snapshot
+
+
+def test_measure_clips_rejects_linked_files(game, tmp_path, capsys):
+    assert main([*game, "--loop", "1"]) == 0
+    path = manifest(tmp_path)
+    folder = tmp_path / read(path)["attempts"][0]["run_id"] / "clips" / "sample"
+    folder.mkdir(parents=True)
+    try:
+        (folder / "keyframe.png").symlink_to(tmp_path / "asset")
+    except OSError:
+        pytest.skip("File symlinks are unavailable")
+    capsys.readouterr()
+    assert main(["measure", "clips", str(path)]) == 1
+    result = capsys.readouterr()
+    assert not result.out and "Linked clip artifact" in result.err
+
+
 def test_overview_failure_is_resumable_without_game_replay(game, tmp_path):
     with patch("openplaytest.core.batch_report.render_html", side_effect=OSError("disk full")):
         assert main([*game, "--loop", "1"]) == 1

@@ -419,6 +419,11 @@ def render_pr_summary(
     ]
     if metrics:
         lines.extend(("", "## Telemetry", "", *metrics))
+    if quarantine_steps is not None:
+        from openplaytest.core.trend import QuarantineSteps
+
+        if isinstance(quarantine_steps, QuarantineSteps) and (warning := quarantine_steps.migration_warning):
+            lines.extend(("", f"> **Warning** {_markdown_text(warning)}"))
     if passed and status == RunStatus.FAIL and quarantine_steps is not None and not is_stress:
         quarantined = _quarantined_failed_steps(data, quarantine_steps)
         if quarantined:
@@ -488,10 +493,12 @@ def summarize_command(args: argparse.Namespace) -> int:
         if args.quarantine is not None:
             from openplaytest.core.trend import load_quarantine
 
-            quarantine_steps = load_quarantine(args.quarantine)
-        if is_batch:
-            if quarantine_steps is not None:
+            if is_batch:
                 raise ValueError("Batch failures cannot be quarantined")
+            quarantine_steps = load_quarantine(args.quarantine)
+            if warning := quarantine_steps.migration_warning:
+                print(f"Warning           {warning}", file=sys.stderr)
+        if is_batch:
             passed = data["passed"]
             verdict = "Batch passed" if passed else "Batch blocked: " + data["reasons"][0]
             markdown = batch_markdown(data, args.title)

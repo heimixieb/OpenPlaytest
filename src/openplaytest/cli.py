@@ -149,6 +149,21 @@ def _run(args: argparse.Namespace) -> int:
             return 0
 
 
+def _measure(args: argparse.Namespace) -> int:
+    from openplaytest.core.batch_metrics import measure_clips, measure_writes
+
+    if args.metric == "writes":
+        result = {
+            "python": platform.python_version(),
+            "system": platform.system(),
+            "writes": [measure_writes(args.directory, n, args.samples) for n in args.rounds],
+        }
+    else:
+        result = measure_clips(args.manifest)
+    print(json.dumps(result, indent=2, allow_nan=False))
+    return 0
+
+
 def _init(args: argparse.Namespace) -> int:
     from openplaytest.scaffold import init_project
 
@@ -856,6 +871,18 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--until-minutes", type=float, help="Stop starting patrols after this many minutes")
     run.add_argument("--resume", type=Path, help="Resume an interrupted batch from its manifest")
     run.set_defaults(handler=_run)
+
+    measure = commands.add_parser("measure", help="Measure batch writes or clip storage offline")
+    metrics = measure.add_subparsers(dest="metric", required=True)
+    writes = metrics.add_parser("writes", help="Benchmark synthetic batch checkpoints")
+    writes.add_argument("--rounds", type=int, nargs="+", default=[100, 1000, 10000],
+                        help="Synthetic attempt counts (default 100 1000 10000)")
+    writes.add_argument("--samples", type=int, default=11, help="Writes per method (default 11)")
+    writes.add_argument("--directory", type=Path, default=Path("."),
+                        help="Existing directory for temporary files (default current directory)")
+    clips = metrics.add_parser("clips", help="Count local clip bytes in an existing batch")
+    clips.add_argument("manifest", type=Path, help="Path to batch-<id>.json")
+    measure.set_defaults(handler=_measure)
 
     init = commands.add_parser("init", help="Create an engine-specific starter project")
     init.add_argument("--engine", required=True, choices=SUPPORTED_ENGINES)

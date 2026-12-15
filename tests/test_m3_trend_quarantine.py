@@ -2,6 +2,7 @@ import json
 import os
 
 from openplaytest.ci_summary import evaluate_gate, render_pr_summary
+from openplaytest.cli import main
 from openplaytest.core.trend import (
     collect_trend,
     export_quarantine,
@@ -63,6 +64,44 @@ def test_trend_aggregation_and_quarantine_round_trip(tmp_path):
     assert [point.run_id for point in recent.points] == ["id-c", "id-a"]
     assert recent.flaky_steps == []
     assert collect_trend(tmp_path, last=0).runs_analyzed == 0
+
+
+def test_legacy_quarantine_warns_in_cli_and_reports_without_changing_gate(tmp_path, capsys, monkeypatch):
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    _run(tmp_path, "failed", "id-a", 1, ok=False, status="FAIL",
+         steps=[{"name": "login", "ok": False}], findings=[])
+    _run(tmp_path, "passed", "id-b", 2, ok=True, status="PASS",
+         steps=[{"name": "login", "ok": True}], findings=[])
+    path = tmp_path / "flaky_quarantine.json"
+    path.write_text(json.dumps({"quarantined_steps": ["login", "private-step"]}), encoding="utf8")
+    summary = tmp_path / "summary.md"
+    assert main(["summarize", str(tmp_path / "failed"), "--quarantine", str(path),
+                 "--out", str(summary)]) == 0
+    warnings = capsys.readouterr().err
+    assert warnings.count("Legacy quarantine") == 1
+    assert "private-step" not in warnings and "--export-quarantine" in warnings
+    markdown = summary.read_text(encoding="utf8")
+    assert "Legacy quarantine" in markdown and "Quarantined Flaky Steps" in markdown
+
+    passed = str(tmp_path / "passed")
+    assert main(["diff", passed, passed, "--quarantine", str(path)]) == 0
+    output = capsys.readouterr()
+    assert output.err.count("Legacy quarantine") == 1
+    assert "Legacy quarantine" in output.out and "--export-quarantine" in output.out
+
+
+def test_only_unscoped_names_trigger_migration_warning(tmp_path):
+    path = tmp_path / "flaky_quarantine.json"
+    details = [{"project": "A", "suite": "scripted", "name": "login"}]
+    for names, expected in [([], set()), (["login"], set()), (["login", "shop"], {"shop"})]:
+        path.write_text(json.dumps({"quarantined_steps": names, "details": details}), encoding="utf8")
+        rules = load_quarantine(path)
+        assert rules.unscoped == expected
+        assert bool(rules.migration_warning) == bool(expected)
+        assert rules.for_scope(("A", "scripted")) == expected | {"login"}
+        assert rules.for_scope(("B", "scripted")) == expected
+    path.write_text('{"quarantined_steps": []}', encoding="utf8")
+    assert not load_quarantine(path).migration_warning
 
 
 def test_quarantined_step_gate_and_summary():

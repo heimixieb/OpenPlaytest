@@ -354,10 +354,13 @@ def compare_run_dicts(
             "Visual gate requested but 0 snapshot pairs were found. "
             "Check that both runs captured screenshots with matching labels."
         )
-    if isinstance(quarantine_steps, QuarantineSteps) and run_step_scope(baseline) != run_step_scope(candidate):
-        diff.quarantine_steps = sorted(
-            set(diff.quarantine_steps) & quarantine_steps.for_scope(run_step_scope(candidate))
-        )
+    if isinstance(quarantine_steps, QuarantineSteps):
+        if warning := quarantine_steps.migration_warning:
+            diff.warnings.append(warning)
+        if run_step_scope(baseline) != run_step_scope(candidate):
+            diff.quarantine_steps = sorted(
+                set(diff.quarantine_steps) & quarantine_steps.for_scope(run_step_scope(candidate))
+            )
     before_trees = collect_run_ui_trees(baseline)
     after_trees = collect_run_ui_trees(candidate)
     for label in sorted(before_trees.keys() | after_trees.keys()):

@@ -68,6 +68,7 @@ jobs:
           import os
           import subprocess
           import sys
+          from email.parser import BytesParser
           from pathlib import Path
           from tempfile import TemporaryDirectory
           from zipfile import ZipFile
@@ -82,7 +83,9 @@ jobs:
               "openplaytest/core/path_safety.py",
               "openplaytest/core/telemetry.py",
               "openplaytest/core/batch.py",
+              "openplaytest/core/batch_metrics.py",
               "openplaytest/core/batch_report.py",
+              "openplaytest/core/batch_store.py",
               "openplaytest/core/report_assets/batch.html",
               "openplaytest/core/trend.py",
               "openplaytest/core/trend_report.py",
@@ -105,6 +108,13 @@ jobs:
           wheel = wheel.resolve()
           with ZipFile(wheel) as archive:
               missing = required.difference(archive.namelist())
+              metadata_path, = (p for p in archive.namelist() if p.endswith(".dist-info/METADATA"))
+              metadata = BytesParser().parsebytes(archive.read(metadata_path), headersonly=True)
+              if metadata["License-Expression"] != "Apache-2.0" or metadata.get_all("License-File") != ["LICENSE"]:
+                  raise SystemExit("Missing or incorrect wheel license metadata")
+              license_path = metadata_path.rsplit("/", 1)[0] + "/licenses/LICENSE"
+              if archive.read(license_path) != Path("LICENSE").read_bytes():
+                  raise SystemExit("Wheel license differs from repository LICENSE")
           if missing:
               raise SystemExit(f"{wheel} is missing: {sorted(missing)}")
 

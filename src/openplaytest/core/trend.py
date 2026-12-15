@@ -201,14 +201,28 @@ class QuarantineSteps(set[str]):
         super().__init__(names)
         self.scoped = scoped
 
+    @property
+    def unscoped(self) -> set[str]:
+        return self.difference(name for _, _, name in self.scoped)
+
+    @property
+    def migration_warning(self) -> str:
+        count = len(self.unscoped)
+        if not count:
+            return ""
+        return (
+            f"Legacy quarantine matches {count} step name(s) across all projects and suites. "
+            "Set distinct project_name values, collect fresh runs and regenerate with "
+            "openplaytest trend RUNS_DIR --export-quarantine scoped.json"
+        )
+
     def for_scope(self, scope: tuple[str, str]) -> set[str]:
-        scoped_names = {name for _, _, name in self.scoped}
-        return (set(self) - scoped_names) | {
+        return self.unscoped | {
             name for project, suite, name in self.scoped if (project, suite) == scope
         }
 
 
-def load_quarantine(path: str | Path) -> set[str]:
+def load_quarantine(path: str | Path) -> QuarantineSteps:
     data = json.loads(Path(path).read_text(encoding="utf-8"))
     if not isinstance(data, dict) or not isinstance(data.get("quarantined_steps"), list) or not all(
         isinstance(name, str) for name in data["quarantined_steps"]
@@ -225,8 +239,7 @@ def load_quarantine(path: str | Path) -> set[str]:
         for step in data.get("details", [])
         if {"project", "suite", "name"} <= step.keys()
     }
-    names = data["quarantined_steps"]
-    return QuarantineSteps(names, scoped) if scoped else set(names)
+    return QuarantineSteps(data["quarantined_steps"], scoped)
 
 
 def render_trend_markdown(report: TrendReport) -> str:
