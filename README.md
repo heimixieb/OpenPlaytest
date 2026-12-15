@@ -50,7 +50,14 @@ Report the RunStatus, artifact paths, and any steps needing manual verification.
 
 ## v0.6.0 · Resumable patrol batches
 
-After installing from source, try two offline rounds from the repository root. No game, GPU or network service is required.
+Install this release and measure checkpoint writes on your machine. This benchmark uses temporary files and needs no game or GPU.
+
+```shell
+python -m pip install --upgrade "openplaytest==0.6.0"
+openplaytest measure writes --rounds 32 33 --samples 3
+```
+
+From a [source checkout](https://github.com/heimixieb/OpenPlaytest/tree/v0.6.0), try two offline rounds using the sample configuration and log.
 
 ```shell
 openplaytest run examples/configs/long_patrol.toml --loop 2
@@ -59,14 +66,14 @@ openplaytest summarize runs/long-patrol --fail-on P0
 
 The first line prints the batch manifest. Open the matching HTML file for recurring findings and per-round evidence. After an interruption, use `openplaytest run game.toml --resume <manifest-path>` with your original configuration. It skips completed rounds and restarts the unfinished round. Final failures and inconclusive runs are terminal. When a directory contains multiple batches, pass the manifest to `summarize`.
 
-Keep the entire output directory, including any `.history` folder, until the batch has finished. [Recovery and CI gates](docs/guides/long-patrol.md#resume-a-batch) · [Measure checkpoint writes and clip storage](docs/guides/long-patrol.md#measure-checkpoint-writes-and-clip-storage)
+Keep the entire output directory, including any `.history` folder, until the batch has finished. [Recovery and CI gates](https://github.com/heimixieb/OpenPlaytest/blob/v0.6.0/docs/guides/long-patrol.md#resume-a-batch) · [Measure checkpoint writes and clip storage](https://github.com/heimixieb/OpenPlaytest/blob/v0.6.0/docs/guides/long-patrol.md#measure-checkpoint-writes-and-clip-storage)
 
 ### What's New in v0.5.0
 
 - Verify installed build digests before startup. Compare baseline and candidate versions in regression reports.
 - Group Python tracebacks across logs and adapters, filter known noise, and share clips within an action.
 - Preserve progress with atomic checkpoints. Report missing events, failed action coverage and session disconnects.
-- Run repeated patrols with CLI overrides and local exports. Try the [offline example and setup guide](docs/guides/long-patrol.md).
+- Run repeated patrols with CLI overrides and local exports. Try the [offline example and setup guide](https://github.com/heimixieb/OpenPlaytest/blob/v0.6.0/docs/guides/long-patrol.md).
 
 ### Highlights from v0.4.0
 
@@ -240,16 +247,16 @@ python deploy/colab/run_colab_playtest.py --probe-only --benchmark-json runs/col
 
 ## GitHub Actions Integration
 
-Drop the reusable Action into any workflow to run playtests, enforce release guardrails, upload HTML/Markdown/JSON reports, and upsert a clean summary comment on pull requests. Pin `uses` to the latest release commit SHA when updating this example.
+After checking out your repository, set `config` to your patrol file. The example runs twice using the offline fixture in this repository. Set `guardrail-dir` to your staged release directory only after your build has populated it. PR comments require `pull-requests: write`. Pin the Action to a reviewed commit SHA.
 
 ```yaml
-- uses: heimixieb/OpenPlaytest@15bd6adf6ffb8eba78d4315370e9c2ef73566a90 # v0.4.0
+- uses: heimixieb/OpenPlaytest@1c9a6004cbf8efd63c9cfaf5257361e86a8c8601
   with:
     mode: run
-    config: examples/configs/l2_demo_patrol.toml
+    config: examples/configs/long_patrol.toml
+    loop: "2"
     fail-on: P0
-    guardrail-dir: build/release
-    post-pr-comment: "true"
+    post-pr-comment: "false"
 ```
 
 ---
@@ -284,7 +291,7 @@ Drop the reusable Action into any workflow to run playtests, enforce release gua
 
 ## Guides & Integration Walkthroughs
 
-- [Long patrols, build checks and failure reports](docs/guides/long-patrol.md) · [Offline example](examples/configs/long_patrol.toml)
+- [Long patrols, build checks and failure reports](https://github.com/heimixieb/OpenPlaytest/blob/v0.6.0/docs/guides/long-patrol.md) · [Offline example](https://github.com/heimixieb/OpenPlaytest/blob/v0.6.0/examples/configs/long_patrol.toml)
 - [Real 3D MMO Automated QA Case Study (Field Report)](https://github.com/heimixieb/OpenPlaytest/blob/main/docs/guides/real-3d-mmo-case-study.md)
 - [Lumine 2 integration and automated QA for autonomous game agents](https://github.com/heimixieb/OpenPlaytest/blob/main/docs/guides/lumine2-integration.md)
 - [Headless AI game testing with Python, Windows VDD, PrintWindow, and Xvfb + Wine](https://github.com/heimixieb/OpenPlaytest/blob/main/docs/guides/headless-python-game-testing.md)

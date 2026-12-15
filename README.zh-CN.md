@@ -53,7 +53,14 @@ openplaytest export <run-dir> --format agent-brief 导出证据。
 
 ## v0.6.0 · 连续巡检与续跑
 
-从源码安装后，在仓库根目录试跑两轮。无需游戏进程、显卡或在线服务。
+安装此版本后即可测量本机的检查点写入开销。基准测试只使用临时文件，无需游戏或显卡。
+
+```shell
+python -m pip install --upgrade "openplaytest==0.6.0"
+openplaytest measure writes --rounds 32 33 --samples 3
+```
+
+也可以在[源码仓库](https://github.com/heimixieb/OpenPlaytest/tree/v0.6.0)根目录使用示例配置和日志，离线试跑两轮。
 
 ```shell
 openplaytest run examples/configs/long_patrol.toml --loop 2
@@ -243,16 +250,16 @@ python deploy/colab/run_colab_playtest.py --probe-only --benchmark-json runs/col
 
 ## 集成 GitHub Actions
 
-将可复用的 Action 加入任意工作流，即可运行游戏测试、执行发行防护检查、上传 HTML／Markdown／JSON 报告，并在拉取请求中创建或更新摘要评论。更新工作流时，请将 `uses` 固定到最新发行版的提交 SHA。
+检出仓库后，将 `config` 设为项目的巡检配置。下面的示例使用本仓库的离线样例运行两轮。如果要扫描发行产物，请在构建完成后将 `guardrail-dir` 指向已生成文件的目录。启用 PR 评论需要 `pull-requests: write` 权限。请将 Action 固定到已审查的提交 SHA。
 
 ```yaml
-- uses: heimixieb/OpenPlaytest@15bd6adf6ffb8eba78d4315370e9c2ef73566a90 # v0.4.0
+- uses: heimixieb/OpenPlaytest@1c9a6004cbf8efd63c9cfaf5257361e86a8c8601
   with:
     mode: run
-    config: examples/configs/l2_demo_patrol.toml
+    config: examples/configs/long_patrol.toml
+    loop: "2"
     fail-on: P0
-    guardrail-dir: build/release
-    post-pr-comment: "true"
+    post-pr-comment: "false"
 ```
 
 ---

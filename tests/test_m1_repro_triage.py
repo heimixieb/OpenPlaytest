@@ -144,15 +144,18 @@ def test_deadlock_probe_outcomes(tmp_path, monkeypatch, probe_hit, aborted, expe
 
 
 @pytest.mark.parametrize(
-    "failure",
+    "make_failure",
     [
-        ConnectionRefusedError(errno.ECONNREFUSED, "Connection refused"),
-        URLError(OSError(errno.ENETUNREACH, "Network is unreachable")),
-        HTTPError("http://localhost", 401, "Unauthorized", {}, None),
-        HTTPError("http://localhost", 403, "Forbidden", {}, None),
+        lambda: ConnectionRefusedError(errno.ECONNREFUSED, "Connection refused"),
+        lambda: URLError(OSError(errno.ENETUNREACH, "Network is unreachable")),
+        lambda: HTTPError("http://localhost", 401, "Unauthorized", {}, None),
+        lambda: HTTPError("http://localhost", 403, "Forbidden", {}, None),
     ],
+    ids=["refused", "unreachable", "unauthorized", "forbidden"],
 )
-def test_triage_endpoint_failure_stops_requests_and_preserves_report(tmp_path, monkeypatch, failure):
+def test_triage_endpoint_failure_stops_requests_and_preserves_report(
+    tmp_path, monkeypatch, make_failure
+):
     baseline = _patrol_result(tmp_path, [_finding("first"), _finding("second")])
     original = baseline.read_bytes()
     report = tmp_path / "report.html"
@@ -161,7 +164,7 @@ def test_triage_endpoint_failure_stops_requests_and_preserves_report(tmp_path, m
 
     def urlopen(request, *, timeout):
         attempts.append(request)
-        raise failure
+        raise make_failure()
 
     monkeypatch.setattr(llm_client, "urlopen", urlopen)
     result = triage.triage_run(

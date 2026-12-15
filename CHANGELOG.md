@@ -4,15 +4,23 @@ All notable changes to **OpenPlaytest** will be documented in this file.
 
 ## [Unreleased]
 
-### v0.6.0 candidate
+## [0.6.0] - 2026-12-15
 
-- Bound live batch checkpoint writes to the last 32 attempts. Resume and CI verify earlier pages by SHA-256. Finished batches keep the original single-manifest format.
-- Add [`openplaytest measure`](docs/guides/long-patrol.md#measure-checkpoint-writes-and-clip-storage) for offline checkpoint write benchmarks and per-batch clip storage totals.
-- Publish the Apache-2.0 SPDX expression and license file in distribution metadata. Source builds require setuptools 77.0.3 or newer.
-- Warn in summaries and diffs when legacy quarantine names match across projects and suites. Existing gate decisions are preserved.
-- Persist semantic snapshot trees for offline comparison, omitting plugin metadata and editable control text.
+### Added
+
 - Add resumable JSON-backed patrol batches, per-step checkpoints, build and configuration checks, exclusive resume locks and offline HTML, Markdown and JSON overviews.
 - Aggregate final rounds by fingerprint. Keep previous interruptions visible and separate from CI thresholds. The reusable Action accepts `loop` and `until-minutes` and uploads available evidence after a failed gate.
+- Add [`openplaytest measure`](docs/guides/long-patrol.md#measure-checkpoint-writes-and-clip-storage) for offline checkpoint write benchmarks and per-batch clip storage totals.
+- Persist semantic snapshot trees for offline comparison, omitting plugin metadata and editable control text.
+
+### Changed
+
+- Bound live batch checkpoint writes to the last 32 attempts. Resume and CI verify earlier pages by SHA-256. Finished batches keep the original single-manifest format.
+- Publish the Apache-2.0 SPDX expression and license file in distribution metadata. Source builds require setuptools 77.0.3 or newer.
+- Warn in summaries and diffs when legacy quarantine names match across projects and suites. Existing gate decisions are preserved.
+
+### Fixed
+
 - Reject contradictory or incomplete outcomes, enforce scoped step quarantine and exclude checkpoints and aborted attempts from trends. Finalize reports after process cleanup.
 - Fix triage regeneration with step data, role-specific agent overrides, configuration validation and missed runner exits. Keep zero mandatory dependencies.
 

@@ -177,12 +177,14 @@ class LLMClientTest(unittest.TestCase):
     def test_retry_limit_and_permanent_errors(self) -> None:
         for status, expected_attempts in ((503, 2), (401, 1), (400, 1)):
             with self.subTest(status=status):
-                transport = Mock(side_effect=[http_error(status), http_error(status)])
+                responses = [http_error(status) for _ in range(expected_attempts)]
+                transport = Mock(side_effect=responses)
                 client = OpenAICompatibleClient(LLMClientConfig(), transport=transport)
                 with patch("openplaytest.core.llm_client.time.sleep"):
                     with self.assertRaises(LLMClientError):
                         client.chat_completion([])
                 self.assertEqual(transport.call_count, expected_attempts)
+                self.assertTrue(all(response.closed for response in responses))
 
     def test_api_key_env(self) -> None:
         transport = Mock(return_value=completion("ok"))
